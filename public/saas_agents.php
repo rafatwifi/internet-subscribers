@@ -284,7 +284,7 @@ $viewLabel = array(
         </div>
     </form>
     <div class="table-wrap">
-        <table class="table-compact">
+        <table class="table-compact" id="saasAgentTable">
             <thead>
             <tr>
                 <th>#</th>
@@ -305,12 +305,12 @@ $viewLabel = array(
                 $tid = (int) $r['id'];
                 $st = isset($r['status']) ? $r['status'] : 'active';
                 ?>
-                <tr>
-                    <td><?php echo (int) $rowNo; ?></td>
-                    <td><?php echo e(!empty($r['owner_username']) ? $r['owner_username'] : $r['name']); ?><?php if (!empty($r['contact_phone'])): ?><br><small class="meta ltr"><?php echo e($r['contact_phone']); ?></small><?php endif; ?></td>
-                    <td><?php echo e(isset($r['owner_name']) && $r['owner_name'] !== '' ? $r['owner_name'] : '—'); ?><?php if (!empty($r['contact_email'])): ?><br><small class="meta ltr"><?php echo e($r['contact_email']); ?></small><?php endif; ?></td>
-                    <td><span class="sys-st st-<?php echo e($st); ?>"><?php echo e(isset($statusLabel[$st]) ? $statusLabel[$st] : $st); ?></span></td>
-                    <td class="ag-as-col">
+                <tr class="saas-agent-main">
+                    <td data-label="#"><?php echo (int) $rowNo; ?></td>
+                    <td data-label="<?php echo e($isEn ? 'Username' : 'اسم المستخدم'); ?>"><?php echo e(!empty($r['owner_username']) ? $r['owner_username'] : $r['name']); ?><?php if (!empty($r['contact_phone'])): ?><br><small class="meta ltr"><?php echo e($r['contact_phone']); ?></small><?php endif; ?></td>
+                    <td data-label="<?php echo e($isEn ? 'Owner' : 'المالك'); ?>"><?php echo e(isset($r['owner_name']) && $r['owner_name'] !== '' ? $r['owner_name'] : '—'); ?><?php if (!empty($r['contact_email'])): ?><br><small class="meta ltr"><?php echo e($r['contact_email']); ?></small><?php endif; ?></td>
+                    <td data-label="<?php echo e($isEn ? 'Status' : 'الحالة'); ?>"><span class="sys-st st-<?php echo e($st); ?>"><?php echo e(isset($statusLabel[$st]) ? $statusLabel[$st] : $st); ?></span></td>
+                    <td class="ag-as-col" data-label="<?php echo e($isEn ? 'Login-as' : 'دخول بـ'); ?>">
                         <?php
                         $asUid = !empty($r['owner_user_id']) ? (int) $r['owner_user_id'] : 0;
                         $asOn = !isset($r['owner_allow_login_as']) || (int) $r['owner_allow_login_as'] === 1;
@@ -346,7 +346,7 @@ $viewLabel = array(
                         </form>
                         <?php endif; ?>
                     </td>
-                    <td class="meta" style="font-size:12px">
+                    <td class="meta" style="font-size:12px" data-label="<?php echo e($isEn ? 'Trial / Sub' : 'تجريبي / اشتراك'); ?>">
                         <?php echo e($isEn ? 'Trial' : 'تجريبي'); ?>: <?php echo e(!empty($r['trial_ends_at']) ? $r['trial_ends_at'] : '—'); ?><br>
                         <?php echo e($isEn ? 'Until' : 'حتى'); ?>: <?php echo e(!empty($r['subscription_expires_at']) ? $r['subscription_expires_at'] : '—'); ?>
                         <?php
@@ -362,7 +362,7 @@ $viewLabel = array(
                         <?php endif; ?>
                         <?php endif; ?>
                     </td>
-                    <td class="ag-actions">
+                    <td class="ag-actions" data-label="">
                         <?php if ($st === 'pending'): ?>
                             <form method="post" class="inline-form">
                                 <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
@@ -492,6 +492,29 @@ $viewLabel = array(
 .ag-del-form { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
 .ag-del-form select { min-width:240px; max-width:360px; }
 .table-compact td { vertical-align:middle; }
+@media (max-width: 720px) {
+  #saasAgentTable thead { display: none; }
+  #saasAgentTable, #saasAgentTable tbody, #saasAgentTable tr.saas-agent-main, #saasAgentTable td {
+    display: block; width: 100%; box-sizing: border-box;
+  }
+  #saasAgentTable tr.saas-agent-main {
+    border: 1px solid #e2e8f0; border-radius: 14px; margin: 0 0 12px;
+    padding: 10px 12px; background: #fff;
+  }
+  #saasAgentTable tr.saas-agent-main td {
+    display: flex; justify-content: space-between; align-items: flex-start;
+    gap: 10px; border: 0; padding: 6px 0; white-space: normal;
+  }
+  #saasAgentTable tr.saas-agent-main td::before {
+    content: attr(data-label); font-weight: 800; color: #64748b; flex: 0 0 auto;
+  }
+  #saasAgentTable tr.saas-agent-main td.ag-actions {
+    flex-wrap: wrap; justify-content: flex-start; gap: 8px; padding-top: 10px;
+  }
+  #saasAgentTable tr.saas-agent-main td.ag-actions::before { content: none; }
+  #saasAgentTable tr.saas-agent-main td.ag-actions .inline-form,
+  #saasAgentTable tr.saas-agent-main td.ag-actions .btn { flex: 1 1 100%; }
+}
 </style>
 <script>
 (function () {

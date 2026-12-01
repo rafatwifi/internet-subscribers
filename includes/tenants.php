@@ -227,6 +227,12 @@ function tenants_migrate_sas_cache_pk($pdo)
     if ($pkDone && $pkOk) {
         return $pkOk;
     }
+    // مسار سريع: المفتاح المركّب جاهز — بدون SHOW COLUMNS / UPDATE كامل للكاش
+    if (tenants_sas_cache_pk_is_ok($pdo)) {
+        $pkDone = true;
+        $pkOk = true;
+        return true;
+    }
     if (function_exists('ensure_sas_users_cache_table')) {
         try {
             ensure_sas_users_cache_table($pdo);

@@ -75,6 +75,18 @@ function ensure_sas_users_cache_table($pdo)
         } catch (Exception $e) {
         }
     }
+    try {
+        $pdo->exec('ALTER TABLE sas_user_sessions ADD INDEX idx_sess_open (tenant_id, is_open)');
+    } catch (Exception $e) {
+    }
+    try {
+        $pdo->exec('ALTER TABLE sas_user_sessions ADD INDEX idx_sess_synced (is_open, synced_at)');
+    } catch (Exception $e) {
+    }
+    try {
+        $pdo->exec('ALTER TABLE sas_users_cache ADD INDEX idx_sas_tenant_online (tenant_id, is_online)');
+    } catch (Exception $e) {
+    }
     if (function_exists('app_schema_fresh') && app_schema_fresh('sas_cache')) {
         return;
     }
@@ -513,7 +525,16 @@ function sas_maybe_background_sync($pdo, $config, $forceIfNoExpire = false)
         $need = true;
     }
     $last = !empty($meta['last_ok_at']) ? strtotime((string) $meta['last_ok_at']) : 0;
-    if (!$last || (time() - $last) > 240) {
+    $cacheN = isset($meta['last_count']) ? (int) $meta['last_count'] : 0;
+    $bgStale = 300;
+    if ($cacheN >= 4000) {
+        $bgStale = 1200;
+    } elseif ($cacheN >= 2000) {
+        $bgStale = 900;
+    } elseif ($cacheN >= 800) {
+        $bgStale = 600;
+    }
+    if (!$last || (time() - $last) > $bgStale) {
         $need = true;
     }
     if ($forceIfNoExpire) {
@@ -1613,11 +1634,11 @@ function sas_ping_icmp_missing($pdo, $rows)
         try {
             $updAcc = $pdo->prepare(
                 'UPDATE sas_users_cache SET online_ping = :ms
-                 WHERE tenant_id = :t AND LOWER(username) = :u AND sas_account_id = :a'
+                 WHERE tenant_id = :t AND username = :u AND sas_account_id = :a'
             );
             $updSas = $pdo->prepare(
                 "UPDATE sas_users_cache SET online_ping = :ms
-                 WHERE tenant_id = :t AND LOWER(username) = :u
+                 WHERE tenant_id = :t AND username = :u
                    AND (provider IS NULL OR provider = '' OR provider = 'sas')"
             );
         } catch (Exception $e) {
@@ -1674,13 +1695,13 @@ function sas_cache_update_ping_row($pdo, $tenantId, $row, $ms)
         if ($aid > 0) {
             $pdo->prepare(
                 'UPDATE sas_users_cache SET online_ping = :ms
-                 WHERE tenant_id = :t AND LOWER(username) = :u AND sas_account_id = :a'
+                 WHERE tenant_id = :t AND username = :u AND sas_account_id = :a'
             )->execute(array(':ms' => $ms, ':t' => $tenantId, ':u' => $user, ':a' => $aid));
             return;
         }
         $pdo->prepare(
             "UPDATE sas_users_cache SET online_ping = :ms
-             WHERE tenant_id = :t AND LOWER(username) = :u
+             WHERE tenant_id = :t AND username = :u
                AND (provider IS NULL OR provider = '' OR provider = 'sas')"
         )->execute(array(':ms' => $ms, ':t' => $tenantId, ':u' => $user));
     } catch (Exception $e) {
@@ -2157,7 +2178,7 @@ function sas_refresh_online_flags($pdo, $config)
                     $stOv = $pdo->prepare(
                         'SELECT COUNT(*) FROM sas_users_cache
                          WHERE tenant_id = ' . (int) $tidOnline . '
-                           AND LOWER(username) IN (' . implode(',', $ph) . ')'
+                           AND username IN (' . implode(',', $ph) . ')'
                     );
                     $stOv->execute($bind);
                     $overlap = (int) $stOv->fetchColumn();
@@ -2191,10 +2212,10 @@ function sas_refresh_online_flags($pdo, $config)
             foreach ($chunks as $chunk) {
                 $in = array();
                 $bind = array();
-                $caseIp = 'CASE LOWER(username)';
-                $caseMac = 'CASE LOWER(username)';
-                $caseTr = 'CASE LOWER(username)';
-                $casePing = 'CASE LOWER(username)';
+                $caseIp = 'CASE username';
+                $caseMac = 'CASE username';
+                $caseTr = 'CASE username';
+                $casePing = 'CASE username';
                 $hasIp = false;
                 $hasMac = false;
                 $hasTr = false;
@@ -2245,7 +2266,7 @@ function sas_refresh_online_flags($pdo, $config)
                 // فقط غير إيرث — لا تكتب IP/MAC/أونلاين نور على صف إيرث لنفس اليوزر
                 $sqlUp = 'UPDATE sas_users_cache SET ' . $set
                     . ' WHERE tenant_id = ' . $tidOnline
-                    . ' AND LOWER(username) IN (' . implode(',', $in) . ')'
+                    . ' AND username IN (' . implode(',', $in) . ')'
                     . " AND IFNULL(provider, 'sas') <> 'earthlink'";
                 try {
                     $pdo->prepare($sqlUp)->execute($bind);
@@ -3299,6 +3320,11 @@ function sas_profiles_for_ui($api)
                 $price = (float) $p[$pk];
                 break;
             }
+        }
+        if (function_exists('sas_sanitize_money_price')) {
+            $price = sas_sanitize_money_price($price);
+        } elseif ($price >= 100000000) {
+            $price = 0;
         }
         $out[] = array('id' => $id, 'name' => $name !== '' ? $name : ('#' . $id), 'price' => $price);
     }
@@ -6981,6 +7007,132 @@ function sas_cache_store_created_at($pdo, $tenantId, $username, $row)
     }
 }
 
+/** كاش أعمدة sas_users_cache لمرّة واحدة لكل عملية PHP — يمنع SHOW COLUMNS لكل مشترك */
+function sas_cache_col_flags($pdo)
+{
+    static $flags = null;
+    if (is_array($flags)) {
+        return $flags;
+    }
+    $flags = array('provider' => false, 'company_id' => false);
+    try {
+        $flags['provider'] = (bool) $pdo->query("SHOW COLUMNS FROM sas_users_cache LIKE 'provider'")->fetch();
+        $flags['company_id'] = (bool) $pdo->query("SHOW COLUMNS FROM sas_users_cache LIKE 'company_id'")->fetch();
+    } catch (Exception $e) {
+    }
+    return $flags;
+}
+
+function sas_cache_same_str($a, $b)
+{
+    $a = ($a === null) ? '' : trim((string) $a);
+    $b = ($b === null) ? '' : trim((string) $b);
+    return $a === $b;
+}
+
+/** طابور لمسات synced_at — يُفرَّغ دفعة واحدة لتقليل ضغط InnoDB أثناء المزامنة */
+function sas_cache_touch_queue_add($tenantId, $accountId, $username, $syncedAt)
+{
+    if (!isset($GLOBALS['sas_cache_touch_q']) || !is_array($GLOBALS['sas_cache_touch_q'])) {
+        $GLOBALS['sas_cache_touch_q'] = array();
+    }
+    $GLOBALS['sas_cache_touch_q'][] = array(
+        't' => (int) $tenantId,
+        'a' => (int) $accountId,
+        'u' => (string) $username,
+        's' => (string) $syncedAt,
+    );
+    if (count($GLOBALS['sas_cache_touch_q']) >= 80) {
+        sas_cache_touch_queue_flush(isset($GLOBALS['pdo']) ? $GLOBALS['pdo'] : null);
+    }
+}
+
+function sas_cache_touch_queue_flush($pdo = null)
+{
+    if (empty($GLOBALS['sas_cache_touch_q']) || !is_array($GLOBALS['sas_cache_touch_q'])) {
+        $GLOBALS['sas_cache_touch_q'] = array();
+        return 0;
+    }
+    if (!$pdo && isset($GLOBALS['pdo'])) {
+        $pdo = $GLOBALS['pdo'];
+    }
+    $q = $GLOBALS['sas_cache_touch_q'];
+    $GLOBALS['sas_cache_touch_q'] = array();
+    if (!$pdo || !$q) {
+        return 0;
+    }
+    $n = 0;
+    foreach (array_chunk($q, 80) as $chunk) {
+        $syncedAt = $chunk[0]['s'];
+        $tenantId = (int) $chunk[0]['t'];
+        $accountId = (int) $chunk[0]['a'];
+        // نفس الموجة عادةً نفس tenant/account/synced_at
+        $sameMeta = true;
+        foreach ($chunk as $row) {
+            if ((int) $row['t'] !== $tenantId || (int) $row['a'] !== $accountId || (string) $row['s'] !== $syncedAt) {
+                $sameMeta = false;
+                break;
+            }
+        }
+        if ($sameMeta) {
+            $ph = array();
+            $bind = array(
+                ':s' => $syncedAt,
+                ':t' => $tenantId,
+                ':a' => $accountId,
+            );
+            foreach ($chunk as $i => $row) {
+                $ph[] = ':u' . $i;
+                $bind[':u' . $i] = $row['u'];
+            }
+            try {
+                $pdo->prepare(
+                    'UPDATE sas_users_cache SET synced_at = :s, sas_missing = 0
+                     WHERE tenant_id = :t AND sas_account_id = :a
+                       AND username IN (' . implode(',', $ph) . ')
+                       AND IFNULL(provider, \'sas\') <> \'earthlink\''
+                )->execute($bind);
+                $n += count($chunk);
+            } catch (Exception $e) {
+                foreach ($chunk as $row) {
+                    try {
+                        $pdo->prepare(
+                            'UPDATE sas_users_cache SET synced_at = :s, sas_missing = 0
+                             WHERE tenant_id = :t AND username = :u AND sas_account_id = :a
+                               AND IFNULL(provider, \'sas\') <> \'earthlink\''
+                        )->execute(array(
+                            ':s' => $row['s'],
+                            ':t' => (int) $row['t'],
+                            ':u' => $row['u'],
+                            ':a' => (int) $row['a'],
+                        ));
+                        $n++;
+                    } catch (Exception $e2) {
+                    }
+                }
+            }
+        } else {
+            foreach ($chunk as $row) {
+                try {
+                    $pdo->prepare(
+                        'UPDATE sas_users_cache SET synced_at = :s, sas_missing = 0
+                         WHERE tenant_id = :t AND username = :u AND sas_account_id = :a
+                           AND IFNULL(provider, \'sas\') <> \'earthlink\''
+                    )->execute(array(
+                        ':s' => $row['s'],
+                        ':t' => (int) $row['t'],
+                        ':u' => $row['u'],
+                        ':a' => (int) $row['a'],
+                    ));
+                    $n++;
+                } catch (Exception $e2) {
+                }
+            }
+        }
+    }
+    return $n;
+}
+
 function sas_cache_upsert_row($pdo, $row, $nowSql = null, $ins = null)
 {
     if (!is_array($row)) {
@@ -7081,12 +7233,16 @@ function sas_cache_upsert_row($pdo, $row, $nowSql = null, $ins = null)
     try {
         // صف هذا الحساب فقط — لا تكتب فوق صف إيرث/رسلر آخر بنفس اليوزر
         $ex = $pdo->prepare(
-            'SELECT 1 FROM sas_users_cache
+            'SELECT sas_user_id, firstname, lastname, display_name, phone, profile_id, profile_name,
+                    enabled, expire_at, parent_id, parent_name, city, email, company,
+                    framed_ip, mac_address, daily_traffic, IFNULL(sas_missing,0) AS sas_missing
+             FROM sas_users_cache
              WHERE tenant_id = :t AND username = :u AND sas_account_id = :a
              LIMIT 1'
         );
         $ex->execute(array(':t' => $tenantId, ':u' => $username, ':a' => $accountId));
-        $exists = (bool) $ex->fetchColumn();
+        $cur = $ex->fetch(PDO::FETCH_ASSOC);
+        $exists = is_array($cur) && $cur;
         // وكالة فرعية مطابقة: حدّث كاشها أيضاً — لكن لا تحذف من كاش الوكالة الحالية
         // حتى يبقى جدول الأب بنفس عدد لوحة الساس (كل المشتركين).
         if (function_exists('sas_cache_skip_owned_elsewhere')
@@ -7102,19 +7258,35 @@ function sas_cache_upsert_row($pdo, $row, $nowSql = null, $ins = null)
             // تابع الإدراج/التحديث للوكالة الحالية (لا return)
         }
         if ($exists) {
-            // تحديث صف هذا الحساب فقط + صفّر وسم إيرث إن كان هذا مسار ساس
-            $provClear = '';
-            try {
-                $hasProv = (bool) $pdo->query("SHOW COLUMNS FROM sas_users_cache LIKE 'provider'")->fetch();
-                $hasCo = (bool) $pdo->query("SHOW COLUMNS FROM sas_users_cache LIKE 'company_id'")->fetch();
-            } catch (Exception $eCol) {
-                $hasProv = false;
-                $hasCo = false;
+            $unchanged = (
+                (string) (int) $cur['sas_user_id'] === (string) (int) $params[':sas_user_id']
+                && sas_cache_same_str($cur['firstname'], $params[':firstname'])
+                && sas_cache_same_str($cur['lastname'], $params[':lastname'])
+                && sas_cache_same_str($cur['display_name'], $params[':display_name'])
+                && sas_cache_same_str($cur['phone'], $params[':phone'])
+                && (string) (int) $cur['profile_id'] === (string) (int) $params[':profile_id']
+                && sas_cache_same_str($cur['profile_name'], $params[':profile_name'])
+                && (int) $cur['enabled'] === (int) $params[':enabled']
+                && sas_cache_same_str($cur['expire_at'], $params[':expire_at'])
+                && (string) (int) $cur['parent_id'] === (string) (int) $params[':parent_id']
+                && sas_cache_same_str($cur['parent_name'], $params[':parent_name'])
+                && sas_cache_same_str($cur['city'], $params[':city'])
+                && sas_cache_same_str($cur['email'], $params[':email'])
+                && sas_cache_same_str($cur['company'], $params[':company'])
+            );
+            if ($unchanged) {
+                // لم تتغير البيانات — طابور لمسة synced_at (دفعة) بدل آلاف UPDATE منفردة
+                sas_cache_touch_queue_add($tenantId, $accountId, $username, $params[':synced_at']);
+                sas_cache_store_created_at($pdo, $tenantId, $username, $row);
+                return true;
             }
-            if ($hasProv) {
+            // تحديث صف هذا الحساب فقط + صفّر وسم إيرث إن كان هذا مسار ساس
+            $colFlags = sas_cache_col_flags($pdo);
+            $provClear = '';
+            if (!empty($colFlags['provider'])) {
                 $provClear .= ", provider = 'sas'";
             }
-            if ($hasCo) {
+            if (!empty($colFlags['company_id'])) {
                 $sasCoId = 0;
                 if (!empty($GLOBALS['sas_force_account']['company_id'])) {
                     $sasCoId = (int) $GLOBALS['sas_force_account']['company_id'];
@@ -7430,7 +7602,7 @@ function sas_mark_missing_users($pdo, $tenantId, $startedAt, $accountId = 0)
     $acc = $accountId > 0 ? (' AND sas_account_id = ' . $accountId) : '';
     $prov = " AND (provider IS NULL OR provider = '' OR provider = 'sas')";
     try {
-        $hasProv = (bool) $pdo->query("SHOW COLUMNS FROM sas_users_cache LIKE 'provider'")->fetch();
+        $hasProv = !empty(sas_cache_col_flags($pdo)['provider']);
     } catch (Exception $e) {
         $hasProv = false;
     }
@@ -7963,6 +8135,7 @@ function sas_sync_users_from_api($pdo, $config, $force = false, $reset = false)
                 $saved++;
             }
         }
+        sas_cache_touch_queue_flush($pdo);
         if ($rows && $saved <= 0) {
             $pkHint = '';
             if (function_exists('tenants_sas_cache_pk_is_ok') && !tenants_sas_cache_pk_is_ok($pdo)) {
@@ -8034,6 +8207,7 @@ function sas_sync_users_from_api($pdo, $config, $force = false, $reset = false)
                 sas_refresh_online_flags($pdo, $config);
             } catch (Exception $e) {
             }
+            sas_cache_touch_queue_flush($pdo);
             sas_sync_meta_save($pdo, array(
                 'syncing_at' => null,
                 'sync_offset' => 0,
@@ -8050,6 +8224,7 @@ function sas_sync_users_from_api($pdo, $config, $force = false, $reset = false)
             $start = ($pageNum - 1) * $pageSize;
             goto sas_warm_next_page;
         }
+        sas_cache_touch_queue_flush($pdo);
         sas_sync_meta_save($pdo, array(
             'syncing_at' => date('Y-m-d H:i:s'),
             'sync_offset' => $nextPage,
@@ -9012,11 +9187,12 @@ function sas_sessions_note_online($pdo, $rowByUser)
 {
     ensure_sas_users_cache_table($pdo);
     $tid = sas_session_tenant_id();
-    $pdo->prepare('UPDATE sas_user_sessions SET is_open = 0 WHERE tenant_id = :t AND is_open = 1')
-        ->execute(array(':t' => $tid));
     if (!is_array($rowByUser) || !$rowByUser) {
+        $pdo->prepare('UPDATE sas_user_sessions SET is_open = 0 WHERE tenant_id = :t AND is_open = 1')
+            ->execute(array(':t' => $tid));
         return;
     }
+    $keep = array();
     foreach ($rowByUser as $username => $row) {
         $username = sas_clip((string) $username, 80);
         if ($username === '' || !is_array($row)) {
@@ -9032,7 +9208,68 @@ function sas_sessions_note_online($pdo, $rowByUser)
             $pack['key'] = sas_clip('live:' . $username, 80);
         }
         sas_sessions_upsert($pdo, $username, array($pack));
+        $keep[$username] = 1;
     }
+    // أغلق فقط من خرج من قائمة الأونلاين — بدون مسح جماعي ثم إعادة كتابة
+    try {
+        $stOpen = $pdo->prepare(
+            'SELECT DISTINCT username FROM sas_user_sessions WHERE tenant_id = :t AND is_open = 1'
+        );
+        $stOpen->execute(array(':t' => $tid));
+        $toClose = array();
+        while ($ou = $stOpen->fetchColumn()) {
+            $ou = sas_clip((string) $ou, 80);
+            if ($ou !== '' && !isset($keep[$ou])) {
+                $toClose[] = $ou;
+            }
+        }
+        foreach (array_chunk($toClose, 100) as $chunk) {
+            $ph = array();
+            $bind = array(':t' => $tid);
+            foreach ($chunk as $i => $u) {
+                $ph[] = ':cu' . $i;
+                $bind[':cu' . $i] = $u;
+            }
+            $pdo->prepare(
+                'UPDATE sas_user_sessions SET is_open = 0
+                 WHERE tenant_id = :t AND is_open = 1
+                   AND username IN (' . implode(',', $ph) . ')'
+            )->execute($bind);
+        }
+    } catch (Exception $eClose) {
+        // لا نمس الأونلاين عند فشل الاستعلام — الجلسات الجديدة مكتوبة أعلاه
+    }
+}
+
+/** تنظيف جلسات قديمة مغلقة — يكفي الشهر الحالي لتقرير الاستهلاك الشهري */
+function sas_sessions_prune_old($pdo, $keepDays = 35, $limit = 8000)
+{
+    $limit = (int) $limit;
+    if ($limit < 500) {
+        $limit = 500;
+    }
+    if ($limit > 20000) {
+        $limit = 20000;
+    }
+    ensure_sas_users_cache_table($pdo);
+    $deleted = 0;
+    try {
+        // احذف المغلق قبل أول يوم من الشهر الحالي (الإبقاء على الأونلاين + جلسات هذا الشهر)
+        $st = $pdo->prepare(
+            'DELETE FROM sas_user_sessions
+             WHERE is_open = 0
+               AND (
+                    (started_at IS NOT NULL AND started_at < DATE_FORMAT(CURDATE(), \'%Y-%m-01\'))
+                    OR (started_at IS NULL AND synced_at < DATE_FORMAT(CURDATE(), \'%Y-%m-01\'))
+               )
+             LIMIT ' . $limit
+        );
+        $st->execute();
+        $deleted = (int) $st->rowCount();
+    } catch (Exception $e) {
+        $deleted = 0;
+    }
+    return $deleted;
 }
 
 function sas_sessions_mark_user_closed($pdo, $username)

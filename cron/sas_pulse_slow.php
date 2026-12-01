@@ -40,6 +40,13 @@ if (function_exists('sas_refresh_online_flags')) {
     } catch (Exception $e) {
     }
 }
+// تنظيف جلسات قديمة مغلقة — يقلل ضغط InnoDB دون تعطيل تتبع الجلسات
+if (function_exists('sas_sessions_prune_old')) {
+    try {
+        sas_sessions_prune_old($pdo, 35, 8000);
+    } catch (Exception $e) {
+    }
+}
 if (function_exists('sas_manager_reward_points')) {
     $GLOBALS['sas_points_force'] = 1;
     try {

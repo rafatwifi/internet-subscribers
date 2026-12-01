@@ -1466,6 +1466,27 @@ function admin_ui_prefs_save($pdo, $key, $value)
 {
     $prefs = admin_ui_prefs_load($pdo);
     $prefs[$key] = $value;
+    return admin_ui_prefs_write($pdo, $prefs);
+}
+
+/** حفظ عدة مفاتيح ثيم/واجهة دفعة واحدة (بدون سباق بين حفظات متتالية) */
+function admin_ui_prefs_save_many($pdo, $pairs)
+{
+    if (!is_array($pairs) || !$pairs) {
+        return true;
+    }
+    $prefs = admin_ui_prefs_load($pdo);
+    foreach ($pairs as $key => $value) {
+        $prefs[$key] = $value;
+    }
+    return admin_ui_prefs_write($pdo, $prefs);
+}
+
+function admin_ui_prefs_write($pdo, $prefs)
+{
+    if (!is_array($prefs)) {
+        $prefs = array();
+    }
     $_SESSION['ui_prefs'] = $prefs;
     $u = current_admin();
     $uid = $u ? (int) $u['id'] : 0;
@@ -1473,9 +1494,13 @@ function admin_ui_prefs_save($pdo, $key, $value)
         return true;
     }
     try {
+        $json = json_encode($prefs);
+        if ($json === false) {
+            $json = '{}';
+        }
         $st = $pdo->prepare('UPDATE admin_users SET ui_prefs = :p, updated_at = NOW() WHERE id = :id');
         $st->execute(array(
-            ':p' => json_encode($prefs),
+            ':p' => $json,
             ':id' => $uid,
         ));
         return true;
@@ -2793,10 +2818,24 @@ function impersonate_stop($pdo)
     }
 }
 
+/**
+ * توحيد الأرقام العربية/الفارسية إلى لاتينية (لوحة مفاتيح عربية)
+ */
+function admin_normalize_digits($text)
+{
+    $text = (string) $text;
+    if ($text === '') {
+        return $text;
+    }
+    $from = array('٠','١','٢','٣','٤','٥','٦','٧','٨','٩','۰','۱','۲','۳','۴','۵','۶','۷','۸','۹');
+    $to = array('0','1','2','3','4','5','6','7','8','9','0','1','2','3','4','5','6','7','8','9');
+    return str_replace($from, $to, $text);
+}
+
 function attempt_login($pdo, $config, $username, $password)
 {
-    $username = trim((string) $username);
-    $password = (string) $password;
+    $username = trim(admin_normalize_digits((string) $username));
+    $password = admin_normalize_digits((string) $password);
     if ($password === '') {
         return false;
     }

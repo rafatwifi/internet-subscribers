@@ -893,7 +893,13 @@ if ($mode === 'log') {
     if (function_exists('ensure_message_log_extra')) {
         ensure_message_log_extra($pdo);
     }
-    $where = '1=1 AND REPLACE(m.message_type, \'_retry\', \'\') NOT IN (\'card_transfer\', \'card_pull\')';
+    $cardLogTypes = array('card_transfer', 'card_pull', 'card_payment', 'card_debt_remind', 'card_return');
+    $wantCardLog = ($logType === 'cards' || in_array($logType, $cardLogTypes, true));
+    // افتراضياً نخفي إشعارات الكروت عن قائمة المشتركين — ونظهرها عند فلتر الكروت/نوع كارت
+    $where = '1=1';
+    if (!$wantCardLog) {
+        $where .= ' AND REPLACE(m.message_type, \'_retry\', \'\') NOT IN (\'card_transfer\', \'card_pull\', \'card_payment\', \'card_debt_remind\', \'card_return\')';
+    }
     $params = array();
     $mineSess = function_exists('whatsapp_session_id') ? whatsapp_session_id() : '';
     $waLogScope = ($mineSess !== '' && $mineSess !== 'default'
@@ -904,11 +910,16 @@ if ($mode === 'log') {
     if (strpos($waLogScope, '1=0') !== false) {
         $waLogScope = '';
     }
-    if ($waLogScope !== '') {
+    $logTid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 0;
+    if ($wantCardLog) {
+        // إشعارات الكروت غالباً بدون subscriber_id
+        if ($logTid > 0) {
+            $where .= ' AND (m.tenant_id = ' . $logTid . ' OR m.tenant_id IS NULL)';
+        }
+    } elseif ($waLogScope !== '') {
         $where .= ' AND m.subscriber_id IS NOT NULL' . $waLogScope;
     } elseif (function_exists('subscriber_agent_scope_sql')) {
         $scopeLog = subscriber_agent_scope_sql('s');
-        $logTid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 0;
         if (is_agent_user()) {
             $where .= ' AND m.subscriber_id IS NOT NULL' . $scopeLog;
         } elseif ($scopeLog !== '' && $logTid > 0) {
@@ -930,8 +941,16 @@ if ($mode === 'log') {
             $params[$k] = $t;
         }
         $where .= ' AND m.message_type IN (' . implode(',', $ins) . ')';
+    } elseif ($logType === 'cards') {
+        $ins = array();
+        foreach ($cardLogTypes as $i => $t) {
+            $k = ':ct' . $i;
+            $ins[] = $k;
+            $params[$k] = $t;
+        }
+        $where .= ' AND REPLACE(m.message_type, \'_retry\', \'\') IN (' . implode(',', $ins) . ')';
     } elseif ($logType !== '') {
-        $where .= ' AND m.message_type = :ltype';
+        $where .= ' AND REPLACE(m.message_type, \'_retry\', \'\') = :ltype';
         $params[':ltype'] = $logType;
     }
     if ($logStatus === '1') {
@@ -1797,8 +1816,11 @@ $sendFilters = array(
             <option value="reminder_debt"<?php echo $logType === 'reminder_debt' ? ' selected' : ''; ?>><?php echo e($isEnMsg ? 'Debt reminder' : 'تذكير دين'); ?></option>
             <option value="unpaid_overdue"<?php echo $logType === 'unpaid_overdue' ? ' selected' : ''; ?>><?php echo e($isEnMsg ? 'Unpaid / delay' : 'تأخير الدين'); ?></option>
             <option value="expiry_auto"<?php echo $logType === 'expiry_auto' ? ' selected' : ''; ?>><?php echo e($isEnMsg ? 'Expiry auto' : 'قرب الانتهاء'); ?></option>
+            <option value="cards"<?php echo $logType === 'cards' ? ' selected' : ''; ?>><?php echo e($isEnMsg ? 'Cards (all)' : 'الكروت (الكل)'); ?></option>
             <option value="card_transfer"<?php echo $logType === 'card_transfer' ? ' selected' : ''; ?>><?php echo e($isEnMsg ? 'Card transfer' : 'تحويل كروت'); ?></option>
             <option value="card_pull"<?php echo $logType === 'card_pull' ? ' selected' : ''; ?>><?php echo e($isEnMsg ? 'Card pull' : 'سحب كروت'); ?></option>
+            <option value="card_payment"<?php echo $logType === 'card_payment' ? ' selected' : ''; ?>><?php echo e($isEnMsg ? 'Card payment' : 'تسديد كروت'); ?></option>
+            <option value="card_return"<?php echo $logType === 'card_return' ? ' selected' : ''; ?>><?php echo e($isEnMsg ? 'Card return' : 'استرجاع كروت'); ?></option>
         </select>
         <select name="status">
             <option value=""><?php echo e($isEnMsg ? 'All statuses' : 'كل الحالات'); ?></option>

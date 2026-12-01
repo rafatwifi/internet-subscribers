@@ -402,54 +402,99 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $themePick = function_exists('ui_theme_normalize')
             ? ui_theme_normalize(post('ui_theme', 'classic'))
             : ((post('ui_theme', 'classic') === 'glass') ? 'glass' : 'classic');
-        if (function_exists('admin_ui_prefs_save')) {
-            admin_ui_prefs_save($pdo, 'ui_theme', $themePick);
-        }
         $meTheme = function_exists('current_admin') ? current_admin() : null;
         $meThemeId = $meTheme ? (int) $meTheme['id'] : 0;
         if (post('bg_clear') === '1' || post('glass_bg_remove') === '1') {
             if ($meThemeId > 0 && function_exists('ui_glass_bg_delete_files')) {
                 ui_glass_bg_delete_files($meThemeId);
             }
-            if (function_exists('admin_ui_prefs_save')) {
+            if (function_exists('admin_ui_prefs_save_many')) {
+                admin_ui_prefs_save_many($pdo, array(
+                    'glass_bg' => '',
+                    'app_bg_off' => 1,
+                    'ui_theme' => $themePick,
+                ));
+            } elseif (function_exists('admin_ui_prefs_save')) {
                 admin_ui_prefs_save($pdo, 'glass_bg', '');
                 admin_ui_prefs_save($pdo, 'app_bg_off', 1);
+                admin_ui_prefs_save($pdo, 'ui_theme', $themePick);
             }
-            if (function_exists('user_can') && user_can('settings') && function_exists('settings_save')) {
-                settings_save(array('bg_mode' => 'none', 'login_bg' => ''));
-                if (function_exists('login_bg_delete_files')) {
-                    login_bg_delete_files();
-                }
-            }
+            unset($_SESSION['ui_prefs']);
             flash('success', $lang === 'en' ? 'Background removed' : 'تم حذف الخلفية');
             redirect('settings.php?tab=theme');
         }
-        if ($meThemeId > 0 && function_exists('ui_glass_bg_store_upload')) {
-            if (!empty($_FILES['glass_bg_file']['tmp_name'])) {
-                $bgFail = '';
-                $savedBg = ui_glass_bg_store_upload($_FILES['glass_bg_file'], $meThemeId, $bgFail);
-                if ($savedBg === false) {
+        $fileMeta = (isset($_FILES['glass_bg_file']) && is_array($_FILES['glass_bg_file']))
+            ? $_FILES['glass_bg_file']
+            : null;
+        $fileErr = ($fileMeta && isset($fileMeta['error'])) ? (int) $fileMeta['error'] : UPLOAD_ERR_NO_FILE;
+        $fileName = ($fileMeta && isset($fileMeta['name'])) ? trim((string) $fileMeta['name']) : '';
+        if ($fileErr !== UPLOAD_ERR_NO_FILE || $fileName !== '') {
+            if ($meThemeId <= 0 || !function_exists('ui_glass_bg_store_upload')) {
+                flash('error', $lang === 'en' ? 'Cannot save background for this account.' : 'ما نقدر نحفظ الخلفية لهذا الحساب.');
+                redirect('settings.php?tab=theme');
+            }
+            $bgFail = '';
+            $savedBg = false;
+            if ($fileErr !== UPLOAD_ERR_OK) {
+                if ($fileErr === UPLOAD_ERR_INI_SIZE || $fileErr === UPLOAD_ERR_FORM_SIZE) {
+                    $bgFail = 'size';
+                } elseif ($fileErr === UPLOAD_ERR_PARTIAL) {
+                    $bgFail = 'upload';
+                } else {
+                    $bgFail = 'php_' . $fileErr;
+                }
+            } else {
+                $savedBg = ui_glass_bg_store_upload($fileMeta, $meThemeId, $bgFail);
+            }
+            if ($savedBg === false) {
+                $msg = $lang === 'en'
+                    ? 'Background upload failed. Use JPG/PNG/GIF/WEBP up to 8MB.'
+                    : 'فشل رفع الخلفية. استخدم JPG/PNG/GIF/WEBP بحد 8MB.';
+                if ($bgFail === 'writable' || $bgFail === 'mkdir') {
                     $msg = $lang === 'en'
-                        ? 'Background upload failed. Use JPG/PNG/GIF/WEBP up to 8MB.'
-                        : 'فشل رفع الخلفية. استخدم JPG/PNG/GIF/WEBP بحد 8MB.';
-                    if ($bgFail === 'writable' || $bgFail === 'mkdir') {
-                        $msg = $lang === 'en'
-                            ? 'Uploads folder is not writable (public/uploads).'
-                            : 'مجلد الرفع غير قابل للكتابة (public/uploads).';
-                    } elseif ($bgFail === 'size') {
-                        $msg = $lang === 'en' ? 'Background image is too large (max 8MB).' : 'صورة الخلفية كبيرة (الحد 8MB).';
-                    } elseif ($bgFail === 'type') {
-                        $msg = $lang === 'en' ? 'Unsupported background image type.' : 'نوع صورة الخلفية غير مدعوم.';
-                    }
-                    flash('error', $msg);
-                    redirect('settings.php?tab=theme');
+                        ? 'Uploads folder is not writable (public/uploads).'
+                        : 'مجلد الرفع غير قابل للكتابة (public/uploads).';
+                } elseif ($bgFail === 'size') {
+                    $msg = $lang === 'en' ? 'Background image is too large (max 8MB).' : 'صورة الخلفية كبيرة (الحد 8MB).';
+                } elseif ($bgFail === 'type') {
+                    $msg = $lang === 'en' ? 'Unsupported background image type.' : 'نوع صورة الخلفية غير مدعوم.';
+                } elseif ($bgFail === 'upload' || strpos($bgFail, 'php_') === 0) {
+                    $msg = $lang === 'en' ? 'Upload did not complete. Try a smaller image.' : 'الرفع ما اكتمل. جرّب صورة أصغر.';
                 }
-                if (function_exists('admin_ui_prefs_save')) {
-                    admin_ui_prefs_save($pdo, 'glass_bg', $savedBg);
-                    admin_ui_prefs_save($pdo, 'app_bg_off', 0);
-                }
+                flash('error', $msg);
+                redirect('settings.php?tab=theme');
+            }
+            // صورة خلفية الزجاج تظهر فقط مع الثيم الزجاجي — احفظ دفعة واحدة
+            $themePick = 'glass';
+            if (function_exists('admin_ui_prefs_save_many')) {
+                admin_ui_prefs_save_many($pdo, array(
+                    'glass_bg' => $savedBg,
+                    'app_bg_off' => 0,
+                    'ui_theme' => 'glass',
+                ));
+            } elseif (function_exists('admin_ui_prefs_save')) {
+                admin_ui_prefs_save($pdo, 'glass_bg', $savedBg);
+                admin_ui_prefs_save($pdo, 'app_bg_off', 0);
+                admin_ui_prefs_save($pdo, 'ui_theme', 'glass');
+            }
+            // أفرغ كاش الجلسة ثم أعد التحميل من قاعدة البيانات في الصفحة التالية
+            unset($_SESSION['ui_prefs']);
+            flash('success', $lang === 'en' ? 'Glass theme and background saved' : 'انحفظ الثيم الزجاجي والخلفية');
+            redirect('settings.php?tab=theme');
+        }
+        if (function_exists('admin_ui_prefs_save_many')) {
+            $pairs = array('ui_theme' => $themePick);
+            if ($themePick === 'glass') {
+                $pairs['app_bg_off'] = 0;
+            }
+            admin_ui_prefs_save_many($pdo, $pairs);
+        } elseif (function_exists('admin_ui_prefs_save')) {
+            admin_ui_prefs_save($pdo, 'ui_theme', $themePick);
+            if ($themePick === 'glass') {
+                admin_ui_prefs_save($pdo, 'app_bg_off', 0);
             }
         }
+        unset($_SESSION['ui_prefs']);
         flash('success', $lang === 'en' ? 'Theme saved for your account' : 'انحفظ الثيم لحسابك');
         redirect('settings.php?tab=theme');
     }
@@ -1794,7 +1839,9 @@ $prefActAfter = (isset($userWorkPrefs['activate_after']) && $userWorkPrefs['acti
             <label class="theme-card<?php echo $uiThemeNow === 'glass' ? ' is-on' : ''; ?>">
                 <input type="radio" name="ui_theme" value="glass" <?php echo $uiThemeNow === 'glass' ? 'checked' : ''; ?>>
                 <span class="theme-card-preview theme-prev-glass" aria-hidden="true"<?php
-                    echo $glassBgNow !== '' ? (' style="background-image:url(' . e($glassBgNow) . ')"') : '';
+                    echo $glassBgNow !== ''
+                        ? (' style="background-image:url(\'' . e($glassBgNow) . '\') !important"')
+                        : '';
                 ?>>
                     <span class="tp-side"></span>
                     <span class="tp-main">
@@ -1815,7 +1862,7 @@ $prefActAfter = (isset($userWorkPrefs['activate_after']) && $userWorkPrefs['acti
                     : 'لحسابك فقط. JPG/PNG/GIF/WEBP حتى 8MB. تخلي الشفافية أوضح.'); ?>
             </small>
             <?php if ($glassBgNow !== ''): ?>
-                <div class="login-bg-preview" style="margin-top:10px;height:88px;border-radius:12px;background-image:url(<?php echo e($glassBgNow); ?>);background-size:cover;background-position:center"></div>
+                <div class="login-bg-preview" style="margin-top:10px;height:88px;border-radius:12px;background-image:url('<?php echo e($glassBgNow); ?>') !important;background-size:cover !important;background-position:center !important;background-repeat:no-repeat !important"></div>
             <?php endif; ?>
         </div>
         <div class="actions" style="margin-top:12px">
@@ -1871,7 +1918,11 @@ $prefActAfter = (isset($userWorkPrefs['activate_after']) && $userWorkPrefs['acti
 .theme-prev-classic .tp-boxes i:nth-child(2) { background: linear-gradient(145deg,#4ade80,#15803d); }
 .theme-prev-classic .tp-boxes i:nth-child(3) { background: linear-gradient(145deg,#fb7185,#be123c); }
 .theme-prev-glass {
-  background: url('assets/glass-bg.jpg?v=1') center/cover;
+  background-color: #1a1f2a;
+  background-image: url('assets/glass-bg.jpg?v=2');
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
 }
 .theme-prev-glass .tp-side { background: rgba(255,255,255,.12); backdrop-filter: blur(6px); }
 .theme-prev-glass .tp-main { background: transparent; }

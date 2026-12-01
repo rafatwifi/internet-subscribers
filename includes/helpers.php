@@ -59,12 +59,16 @@ function ui_glass_bg_url($pdo = null, $settings = null)
         $path = $dir . DIRECTORY_SEPARATOR . $file;
         if (is_file($path)) {
             $v = @filemtime($path);
-            return 'uploads/' . rawurlencode($file) . ($v ? ('?v=' . (int) $v) : '');
+            $base = function_exists('app_web_dir') ? app_web_dir() : '';
+            return $base . 'uploads/' . rawurlencode($file) . ($v ? ('?v=' . (int) $v) : '');
         }
     }
     if (is_array($settings) && function_exists('login_bg_url') && function_exists('app_bg_mode') && app_bg_mode($settings) === 'image') {
         $sys = login_bg_url($settings);
         if ($sys !== '') {
+            if ($sys[0] !== '/' && strpos($sys, 'uploads/') === 0 && function_exists('app_web_dir')) {
+                return app_web_dir() . $sys;
+            }
             return $sys;
         }
     }
@@ -111,10 +115,35 @@ function ui_glass_bg_store_upload($fileInfo, $userId, &$failReason = null)
         return false;
     }
     if (!empty($fileInfo['error']) && (int) $fileInfo['error'] !== 0) {
-        $failReason = 'php_' . (int) $fileInfo['error'];
+        $err = (int) $fileInfo['error'];
+        if ($err === 1 || $err === 2) {
+            $failReason = 'size';
+        } else {
+            $failReason = 'php_' . $err;
+        }
         return false;
     }
-    if ((int) $fileInfo['size'] > 8 * 1024 * 1024) {
+    $maxBytes = 8 * 1024 * 1024;
+    if (function_exists('ini_get')) {
+        $ini = trim((string) ini_get('upload_max_filesize'));
+        if ($ini !== '') {
+            $unit = strtolower(substr($ini, -1));
+            $num = (float) $ini;
+            $mul = 1;
+            if ($unit === 'g') {
+                $mul = 1024 * 1024 * 1024;
+            } elseif ($unit === 'm') {
+                $mul = 1024 * 1024;
+            } elseif ($unit === 'k') {
+                $mul = 1024;
+            }
+            $iniBytes = (int) ($num * $mul);
+            if ($iniBytes > 0 && $iniBytes < $maxBytes) {
+                $maxBytes = $iniBytes;
+            }
+        }
+    }
+    if ((int) $fileInfo['size'] > $maxBytes) {
         $failReason = 'size';
         return false;
     }
@@ -172,6 +201,23 @@ function ui_glass_bg_store_upload($fileInfo, $userId, &$failReason = null)
     }
     @chmod($dest, 0644);
     return $name;
+}
+
+/** مجلد الواجهة على الويب مثل /albawaba/ — لروابط uploads/assets الثابتة */
+function app_web_dir()
+{
+    static $cached = null;
+    if ($cached !== null) {
+        return $cached;
+    }
+    $script = isset($_SERVER['SCRIPT_NAME']) ? str_replace('\\', '/', (string) $_SERVER['SCRIPT_NAME']) : '';
+    $dir = str_replace('\\', '/', dirname($script));
+    if ($dir === '/' || $dir === '\\' || $dir === '.' || $dir === '') {
+        $cached = '/';
+    } else {
+        $cached = rtrim($dir, '/') . '/';
+    }
+    return $cached;
 }
 
 function app_public_url($path)
@@ -871,6 +917,9 @@ function message_type_title($type)
         'text' => $en ? 'message' : 'رسالة',
         'card_transfer' => $en ? 'card transfer' : 'تحويل كروت',
         'card_pull' => $en ? 'card pull' : 'سحب كروت',
+        'card_payment' => $en ? 'card payment' : 'تسديد كروت',
+        'card_debt_remind' => $en ? 'card debt reminder' : 'تذكير دين كروت',
+        'card_return' => $en ? 'card return' : 'استرجاع كروت',
     );
     $type = message_type_base($type);
     return isset($map[$type]) ? $map[$type] : ($en ? 'message' : 'رسالة');

@@ -2523,6 +2523,22 @@ function account_has_card_downline($pdo, $userId)
     }
 }
 
+/**
+ * أسعار SAS الوهمية (مثل 999999999) = صفر — مو سعر حقيقي.
+ */
+function sas_sanitize_money_price($v)
+{
+    $n = is_numeric($v) ? (float) $v : 0.0;
+    if ($n <= 0) {
+        return 0.0;
+    }
+    // عتبة فوق أي سعر باقة عراقي منطقي + القيمة الشائعة من قائمة الساس بلا تسعير
+    if ($n >= 100000000 || abs($n - 999999999) < 0.5) {
+        return 0.0;
+    }
+    return $n;
+}
+
 function account_sas_list_price($name, $sasId)
 {
     $sasId = (int) $sasId;
@@ -2536,6 +2552,11 @@ function account_sas_list_price($name, $sasId)
             continue;
         }
         $price = isset($row['price']) ? (float) $row['price'] : 0;
+        if (function_exists('sas_sanitize_money_price')) {
+            $price = sas_sanitize_money_price($price);
+        } elseif ($price >= 100000000) {
+            $price = 0;
+        }
         if ($price <= 0) {
             continue;
         }

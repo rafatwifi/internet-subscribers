@@ -138,6 +138,55 @@ function sas_ownership_parent_owner_id($idx, $parentName)
 }
 
 /**
+ * خريطة يوزر→وكالة للكاش الشقيق — تُحمَّل مرة لكل موجة مزامنة بدل آلاف SELECT.
+ */
+function sas_ownership_sibling_user_map($pdo, $idx)
+{
+    static $maps = array();
+    if (!$pdo || empty($idx['siblings']) || !is_array($idx['siblings'])) {
+        return array();
+    }
+    $ids = array();
+    foreach ($idx['siblings'] as $sid) {
+        $sid = (int) $sid;
+        if ($sid > 1) {
+            $ids[$sid] = $sid;
+        }
+    }
+    if (!$ids) {
+        return array();
+    }
+    $sig = implode(',', $ids);
+    if (isset($maps[$sig]) && is_array($maps[$sig])) {
+        return $maps[$sig];
+    }
+    $map = array();
+    try {
+        $st = $pdo->query(
+            'SELECT username, tenant_id FROM sas_users_cache
+             WHERE tenant_id IN (' . $sig . ')
+               AND (sas_missing = 0 OR sas_missing IS NULL)'
+        );
+        if ($st) {
+            while ($row = $st->fetch(PDO::FETCH_ASSOC)) {
+                $u = strtolower(trim((string) $row['username']));
+                $hid = (int) $row['tenant_id'];
+                if ($u === '' || $hid <= 1) {
+                    continue;
+                }
+                if (!isset($map[$u])) {
+                    $map[$u] = $hid;
+                }
+            }
+        }
+    } catch (Exception $e) {
+        $map = array();
+    }
+    $maps[$sig] = $map;
+    return $map;
+}
+
+/**
  * إن كان اليوزر أصلاً بكاش وكالة ثانية على نفس الهوست — لا تنسخه للحساب الحالي.
  */
 function sas_ownership_existing_owner_id($pdo, $idx, $username)
@@ -146,6 +195,12 @@ function sas_ownership_existing_owner_id($pdo, $idx, $username)
     if ($username === '' || !$pdo || empty($idx['siblings']) || !is_array($idx['siblings'])) {
         return 0;
     }
+    $map = sas_ownership_sibling_user_map($pdo, $idx);
+    if (isset($map[$username])) {
+        $hid = (int) $map[$username];
+        return $hid > 1 ? $hid : 0;
+    }
+    // مسار احتياطي مفهرس (بدون LOWER حتى يُستخدم PRIMARY/idx_sas_user)
     $ids = array();
     foreach ($idx['siblings'] as $sid) {
         $sid = (int) $sid;
@@ -161,7 +216,7 @@ function sas_ownership_existing_owner_id($pdo, $idx, $username)
         $st = $pdo->prepare(
             'SELECT tenant_id FROM sas_users_cache
              WHERE tenant_id IN (' . $in . ')
-               AND LOWER(username) = :u
+               AND username = :u
                AND (sas_missing = 0 OR sas_missing IS NULL)
              ORDER BY synced_at DESC, tenant_id ASC
              LIMIT 1'

@@ -263,6 +263,56 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 } catch (Exception $e) {
                 }
             }
+            // ورّث أسعار الأب للوكيل الجديد — لا تتركه على أسعار ساس الوهمية (999999999)
+            if ($newId > 0 && function_exists('agent_card_prices_list') && function_exists('agent_card_price_save')) {
+                $parentId = 0;
+                try {
+                    $parentId = (int) $pdo->query(
+                        'SELECT reports_to_user_id FROM admin_users WHERE id = ' . (int) $newId . ' LIMIT 1'
+                    )->fetchColumn();
+                } catch (Exception $eP) {
+                    $parentId = 0;
+                }
+                if ($parentId <= 0 && $meId > 0
+                    && !(function_exists('is_super_admin_user') && is_super_admin_user())
+                ) {
+                    $parentId = $meId;
+                }
+                if ($parentId > 0) {
+                    foreach (agent_card_prices_list($pdo, $parentId) as $prRow) {
+                        if (!is_array($prRow)) {
+                            continue;
+                        }
+                        $pname = isset($prRow['profile_name']) ? trim((string) $prRow['profile_name']) : '';
+                        if ($pname === '') {
+                            continue;
+                        }
+                        $cost = 0.0;
+                        if (isset($prRow['subagent_price']) && (float) $prRow['subagent_price'] > 0) {
+                            $cost = (float) $prRow['subagent_price'];
+                        } elseif (isset($prRow['agent_price']) && (float) $prRow['agent_price'] > 0) {
+                            $cost = (float) $prRow['agent_price'];
+                        }
+                        if (function_exists('sas_sanitize_money_price')) {
+                            $cost = sas_sanitize_money_price($cost);
+                        } elseif ($cost >= 100000000) {
+                            $cost = 0;
+                        }
+                        if ($cost <= 0) {
+                            continue;
+                        }
+                        $retail = isset($prRow['retail_price']) ? (float) $prRow['retail_price'] : $cost;
+                        if (function_exists('sas_sanitize_money_price')) {
+                            $retail = sas_sanitize_money_price($retail);
+                        }
+                        if ($retail < $cost) {
+                            $retail = $cost;
+                        }
+                        $pid = isset($prRow['profile_id']) ? (int) $prRow['profile_id'] : 0;
+                        agent_card_price_save($pdo, $newId, $pid, $pname, $cost, $cost, $retail, $cost);
+                    }
+                }
+            }
             $holdId = (int) post('restore_hold_id', '0');
             if ($holdId > 0 && $newId > 0 && function_exists('user_hold_restore')) {
                 user_hold_restore($pdo, $holdId, $newId);
@@ -1165,12 +1215,12 @@ render_header($accOnly ? ($isEn ? 'Accountant' : 'المحاسب') : ($isEn ? 'A
             $span = (function_exists('is_admin_user') && is_admin_user()) ? 8 : 7;
             ?>
         <tr class="agent-main" data-find="<?php echo e(strtolower((string) $a['username'] . ' ' . (string) $a['display_name'] . ' ' . (isset($a['phone']) ? $a['phone'] : ''))); ?>">
-            <td class="agent-no"><?php echo (int) $agNo; ?></td>
-            <td class="ltr"><?php echo e($a['username']); ?></td>
-            <td><?php echo e($a['display_name']); ?></td>
-            <td><?php echo isset($counts[$aid]) ? (int) $counts[$aid] : 0; ?></td>
-            <td><span class="<?php echo $active ? 'sas-logged' : 'sas-logged-off'; ?>"><?php echo e($active ? ($isEn ? 'Active' : 'فعال') : ($isEn ? 'Off' : 'موقوف')); ?></span></td>
-            <td class="ag-cards-cell" data-ag-cards="<?php echo (int) $aid; ?>">
+            <td class="agent-no" data-label="#"><?php echo (int) $agNo; ?></td>
+            <td class="ltr" data-label="<?php echo e($isEn ? 'Username' : 'اسم الدخول'); ?>"><?php echo e($a['username']); ?></td>
+            <td data-label="<?php echo e($isEn ? 'Name' : 'الاسم'); ?>"><?php echo e($a['display_name']); ?></td>
+            <td data-label="<?php echo e($isEn ? 'Subscribers' : 'المشتركين'); ?>"><?php echo isset($counts[$aid]) ? (int) $counts[$aid] : 0; ?></td>
+            <td data-label="<?php echo e($isEn ? 'Status' : 'الحالة'); ?>"><span class="<?php echo $active ? 'sas-logged' : 'sas-logged-off'; ?>"><?php echo e($active ? ($isEn ? 'Active' : 'فعال') : ($isEn ? 'Off' : 'موقوف')); ?></span></td>
+            <td class="ag-cards-cell" data-label="<?php echo e($isEn ? 'Cards' : 'الكروت'); ?>" data-ag-cards="<?php echo (int) $aid; ?>">
                 <?php
                 $cardLines = function_exists('card_agent_category_lines')
                     ? card_agent_category_lines(
@@ -1183,7 +1233,7 @@ render_header($accOnly ? ($isEn ? 'Accountant' : 'المحاسب') : ($isEn ? 'A
                 ?>
             </td>
             <?php if (function_exists('is_admin_user') && is_admin_user()): ?>
-            <td class="ag-as-col">
+            <td class="ag-as-col" data-label="<?php echo e($isEn ? 'Login-as' : 'دخول بـ'); ?>">
                 <?php if ($canSetAs): ?>
                 <form method="post" class="ag-as-form">
                     <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
@@ -1198,7 +1248,7 @@ render_header($accOnly ? ($isEn ? 'Accountant' : 'المحاسب') : ($isEn ? 'A
                 <?php endif; ?>
             </td>
             <?php endif; ?>
-            <td class="ag-actions">
+            <td class="ag-actions" data-label="">
                 <?php if (!empty($childCounts[$aid]) && $active && function_exists('is_admin_user') && is_admin_user() && !$isPortal): ?>
                 <form method="post" action="impersonate.php" class="inline-form">
                     <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
@@ -1843,6 +1893,33 @@ render_header($accOnly ? ($isEn ? 'Accountant' : 'المحاسب') : ($isEn ? 'A
     .ag-del-form select { min-width:240px; max-width:360px; }
     .del-row td, .edit-row td { background:#f8fafc; }
     .table-compact td { vertical-align:middle; }
+    @media (max-width: 720px) {
+      #agentTable thead { display: none; }
+      #agentTable, #agentTable tbody, #agentTable tr.agent-main, #agentTable td {
+        display: block; width: 100%; box-sizing: border-box;
+      }
+      #agentTable tr.agent-main {
+        border: 1px solid #e2e8f0; border-radius: 14px; margin: 0 0 12px;
+        padding: 10px 12px; background: #fff;
+      }
+      #agentTable tr.agent-main td {
+        display: flex; justify-content: space-between; align-items: flex-start;
+        gap: 10px; border: 0; padding: 6px 0; white-space: normal;
+      }
+      #agentTable tr.agent-main td::before {
+        content: attr(data-label); font-weight: 800; color: #64748b; flex: 0 0 auto;
+      }
+      #agentTable tr.agent-main td.ag-actions {
+        flex-wrap: wrap; justify-content: flex-start; gap: 8px; padding-top: 10px;
+      }
+      #agentTable tr.agent-main td.ag-actions::before { content: none; }
+      #agentTable tr.agent-main td.ag-cards-cell { flex-direction: column; align-items: stretch; }
+      #agentTable tr#agentNone td::before { content: none; }
+      #agentTable tr.edit-row, #agentTable tr.del-row { display: block; width: 100%; }
+      #agentTable tr.edit-row td, #agentTable tr.del-row td {
+        display: block; width: 100%; border: 0; padding: 8px 0;
+      }
+    }
     .sas-acc-list { display:flex; flex-direction:column; gap:10px; }
     .sas-acc-card { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; border:1px solid #e6ebf2; border-radius:14px; padding:12px 14px; background:#fff; }
     .sas-acc-name { font-weight:800; }

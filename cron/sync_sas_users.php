@@ -14,6 +14,18 @@ if (!$isCli) {
     }
 }
 
+// منع تداخل النسخ: الكرون كل دقيقة بينما الجولة قد تطول → بدون قفل يختنق MySQL
+$lockPath = dirname(__DIR__) . '/storage/cache/sync_sas_users.lock';
+$lockDir = dirname($lockPath);
+if (!is_dir($lockDir)) {
+    @mkdir($lockDir, 0775, true);
+}
+$lockFp = @fopen($lockPath, 'c');
+if (!$lockFp || !@flock($lockFp, LOCK_EX | LOCK_NB)) {
+    echo "busy\n";
+    exit(0);
+}
+
 if (!function_exists('sas_sync_users_from_api')) {
     echo "sas_cache missing\n";
     exit(1);
@@ -61,7 +73,8 @@ foreach ($tenants as $row) {
     $syncingAt = !empty($row['syncing_at']) ? strtotime((string) $row['syncing_at']) : 0;
     $lastOk = !empty($row['last_ok_at']) ? strtotime((string) $row['last_ok_at']) : 0;
 
-    if ($syncingAt > 0 && (time() - $syncingAt) > 1800 && $offset <= 0) {
+    // علم syncing بدون offset = عالق/منتهي — لا يُعدّ جولة جارية (كان يعيد المزامنة فوراً)
+    if ($offset <= 0 && $syncingAt > 0) {
         try {
             if (function_exists('sas_sync_meta_save')) {
                 $GLOBALS['portal_warm_tenant_id'] = $tid;
@@ -69,10 +82,21 @@ foreach ($tenants as $row) {
             }
         } catch (Exception $eClr) {
         }
+        $syncingAt = 0;
     }
 
-    $inProgress = ($offset > 0) || ($syncingAt > 0 && (time() - $syncingAt) < 1800);
-    $stale = (!$lastOk || (time() - $lastOk) >= 300);
+    $cacheN = isset($row['n']) ? (int) $row['n'] : 0;
+    // شركات كبيرة: نفس المزامنة، لكن بفواصل أطول حتى لا يختنق MySQL
+    $staleSec = 300;
+    if ($cacheN >= 4000) {
+        $staleSec = 1200;
+    } elseif ($cacheN >= 2000) {
+        $staleSec = 900;
+    } elseif ($cacheN >= 800) {
+        $staleSec = 600;
+    }
+    $inProgress = ($offset > 0);
+    $stale = (!$lastOk || (time() - $lastOk) >= $staleSec);
     if (!$inProgress && !$stale) {
         continue;
     }
@@ -83,12 +107,22 @@ foreach ($tenants as $row) {
         continue;
     }
 
+    // صفحات أكثر لكل جولة = أقل إعادة دخول للساس، وكتابة مرتبة بدل طوفان عمليات قصيرة
+    if ($cacheN >= 2000) {
+        $GLOBALS['sas_warm_pages'] = 4;
+    } elseif ($cacheN >= 800) {
+        $GLOBALS['sas_warm_pages'] = 3;
+    } else {
+        $GLOBALS['sas_warm_pages'] = 2;
+    }
+
     $reset = (!$inProgress && $stale);
     $guard = 0;
     $ok = false;
     $count = 0;
     $mode = 'error';
     $meta = array();
+    $maxGuards = ($cacheN >= 2000) ? 12 : 24;
     do {
         if (time() >= $deadline) {
             break;
@@ -96,10 +130,16 @@ foreach ($tenants as $row) {
         list($ok, $count, $mode, $meta) = sas_sync_users_from_api($pdo, $config, true, $reset);
         $reset = false;
         $guard++;
-    } while ($ok && $mode === 'progress' && $guard < 40 && time() < $deadline);
+    } while ($ok && $mode === 'progress' && $guard < $maxGuards && time() < $deadline);
+    unset($GLOBALS['sas_warm_pages']);
 
     $err = (!empty($meta['last_error'])) ? (' err=' . $meta['last_error']) : '';
     $out[] = 't' . $tid . '=' . ($ok ? 'OK' : 'FAIL') . ' mode=' . $mode . ' count=' . (int) $count . $err;
+
+    // بعد جولة على شركة كبيرة: أوقف باقي الشركات في نفس الدقيقة — يمنع تداخل الكتابة على MySQL
+    if ($cacheN >= 800) {
+        break;
+    }
 }
 
 unset($GLOBALS['portal_warm_tenant_id']);

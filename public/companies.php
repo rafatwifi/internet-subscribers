@@ -111,6 +111,9 @@ if (function_exists('dash_platform_company_pings')) {
         }
     }
 }
+$subsByCompany = function_exists('platform_company_subscriber_counts')
+    ? platform_company_subscriber_counts($pdo)
+    : array();
 
 render_header($isEn ? 'Companies' : 'الشركات', 'companies');
 ?>
@@ -124,6 +127,7 @@ render_header($isEn ? 'Companies' : 'الشركات', 'companies');
                 <th>#</th>
                 <th><?php echo e($isEn ? 'Logo' : 'اللوكو'); ?></th>
                 <th><?php echo e($isEn ? 'Company name' : 'اسم الشركة'); ?></th>
+                <th><?php echo e($isEn ? 'Users' : 'اليوزرات'); ?></th>
                 <th><?php echo e($isEn ? 'Type' : 'النوع'); ?></th>
                 <th><?php echo e($isEn ? 'Host' : 'الهوست'); ?></th>
                 <th><?php echo e($isEn ? 'Ping' : 'البنك'); ?></th>
@@ -133,12 +137,13 @@ render_header($isEn ? 'Companies' : 'الشركات', 'companies');
             </thead>
             <tbody>
             <?php if (!$list): ?>
-                <tr><td colspan="8" class="msg-empty"><?php echo e($isEn ? 'No companies yet' : 'ماكو شركات بعد'); ?></td></tr>
+                <tr><td colspan="9" class="msg-empty"><?php echo e($isEn ? 'No companies yet' : 'ماكو شركات بعد'); ?></td></tr>
             <?php endif; ?>
             <?php foreach ($list as $t):
                 $prov = platform_company_normalize_provider(isset($t['provider_type']) ? $t['provider_type'] : 'sas');
                 $logoUrl = function_exists('platform_company_logo_url') ? platform_company_logo_url($t) : '';
                 $cid = (int) $t['id'];
+                $userN = isset($subsByCompany[$cid]) ? (int) $subsByCompany[$cid] : 0;
                 $pingMs = null;
                 if (isset($pingById[$cid]['ms']) && $pingById[$cid]['ms'] !== null && $pingById[$cid]['ms'] !== '') {
                     $pingMs = (float) $pingById[$cid]['ms'];
@@ -169,6 +174,7 @@ render_header($isEn ? 'Companies' : 'الشركات', 'companies');
                             </div>
                         <?php endif; ?>
                     </td>
+                    <td class="ltr" style="font-weight:800"><?php echo number_format($userN); ?></td>
                     <td><?php echo e($prov === 'earthlink' ? 'Earthlink' : 'SAS'); ?></td>
                     <td class="ltr"><?php echo e($t['sas_host']); ?></td>
                     <td>

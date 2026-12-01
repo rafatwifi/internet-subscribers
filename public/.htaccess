@@ -1,5 +1,16 @@
 # الرابط الظاهر بلا .php والملف نفسه يبقى PHP
 # المسار الرسمي: /albawaba/... (بدون /public)
+
+# رفع خلفية الثيم وغيرها — كان الافتراضي 2M فيفشل بصمت فوق الحد
+<IfModule mod_php7.c>
+    php_value upload_max_filesize 8M
+    php_value post_max_size 12M
+</IfModule>
+<IfModule mod_php.c>
+    php_value upload_max_filesize 8M
+    php_value post_max_size 12M
+</IfModule>
+
 <IfModule mod_rewrite.c>
     RewriteEngine On
 

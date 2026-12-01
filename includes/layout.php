@@ -115,6 +115,14 @@ function render_header($title, $active = '', $subtitle = '', $titleAfter = '', $
         : '';
     $uiTheme = function_exists('ui_theme_current') ? ui_theme_current(isset($pdo) ? $pdo : null) : 'classic';
     $uiTheme = ($uiTheme === 'glass') ? 'glass' : 'classic';
+    $prefsBgEarly = array();
+    if (isset($pdo) && function_exists('admin_ui_prefs_load')) {
+        $prefsBgEarly = admin_ui_prefs_load($pdo);
+        if (!is_array($prefsBgEarly)) {
+            $prefsBgEarly = array();
+        }
+    }
+    $webDir = function_exists('app_web_dir') ? app_web_dir() : '';
     ?>
 <!DOCTYPE html>
 <html lang="<?php echo e($lang); ?>" dir="<?php echo $isEn ? 'ltr' : 'rtl'; ?>">
@@ -129,26 +137,34 @@ function render_header($title, $active = '', $subtitle = '', $titleAfter = '', $
     <link rel="icon" href="assets/favicon.png?v=2" type="image/png" sizes="32x32">
     <?php endif; ?>
     <link rel="apple-touch-icon" href="<?php echo e($brandIcon !== '' ? $brandIcon : 'assets/apple-touch-icon.png?v=2'); ?>">
-    <link rel="stylesheet" href="assets/style.css?v=ui27">
+    <link rel="stylesheet" href="assets/style.css?v=ui31">
     <?php
-    // خلفية صورة حتى يشتغل blur — شخصي ثم نظام ثم الافتراضي
-    $bgOff = ($bgMode === 'none');
-    if (!$bgOff && isset($pdo) && function_exists('admin_ui_prefs_load')) {
-        $prefsBg = admin_ui_prefs_load($pdo);
-        if (is_array($prefsBg) && !empty($prefsBg['app_bg_off'])) {
-            $bgOff = true;
+    // خلفية الثيم الزجاجي: شخصية أولاً — لا يلغيها bg_mode=none الخاص بنظام الكلاسيك
+    $userGlassOff = (is_array($prefsBgEarly) && !empty($prefsBgEarly['app_bg_off']));
+    $bgOff = ($bgMode === 'none') || $userGlassOff;
+    $glassBgSrc = '';
+    if ($uiTheme === 'glass' && !$userGlassOff) {
+        $glassCustom = function_exists('ui_glass_bg_url')
+            ? ui_glass_bg_url(isset($pdo) ? $pdo : null, is_array($settings) ? $settings : null)
+            : '';
+        if ($glassCustom !== '') {
+            $glassBgSrc = $glassCustom;
+        } elseif ($bgMode === 'image' && $bgUrl !== '') {
+            $glassBgSrc = $bgUrl;
+            if ($glassBgSrc !== '' && $glassBgSrc[0] !== '/' && strpos($glassBgSrc, 'uploads/') === 0) {
+                $glassBgSrc = $webDir . $glassBgSrc;
+            }
+        } else {
+            $glassBgSrc = $webDir . 'assets/glass-bg.jpg?v=2';
         }
-    }
-    $glassBgSrc = $bgOff ? '' : 'assets/glass-bg.jpg?v=1';
-    $glassCustom = function_exists('ui_glass_bg_url')
-        ? ui_glass_bg_url(isset($pdo) ? $pdo : null, is_array($settings) ? $settings : null)
-        : '';
-    if ($bgOff) {
-        $glassBgSrc = '';
-    } elseif ($glassCustom !== '') {
-        $glassBgSrc = $glassCustom;
-    } elseif ($bgUrl !== '') {
-        $glassBgSrc = $bgUrl;
+    } elseif (!$bgOff) {
+        // كلاسيك مع خلفية نظام (إن وُجدت)
+        if ($bgMode === 'image' && $bgUrl !== '') {
+            $glassBgSrc = $bgUrl;
+            if ($glassBgSrc !== '' && $glassBgSrc[0] !== '/' && strpos($glassBgSrc, 'uploads/') === 0) {
+                $glassBgSrc = $webDir . $glassBgSrc;
+            }
+        }
     }
     ?>
     <style>
@@ -246,7 +262,7 @@ function render_header($title, $active = '', $subtitle = '', $titleAfter = '', $
             box-shadow: 0 8px 28px rgba(15, 23, 42, 0.12);
             color: #0f172a;
         }
-        /* زجاج أشفّ — أقل بياض، نص غامق مقروء */
+        /* زجاج أشفّ — خلفية صورة واضحة + بطاقات شفافة فوقها */
         body.theme-glass {
             --glass-bg: rgba(248, 250, 252, 0.52);
             --glass-bg-soft: rgba(248, 250, 252, 0.4);
@@ -271,6 +287,7 @@ function render_header($title, $active = '', $subtitle = '', $titleAfter = '', $
             --blur: none;
             background: #eef2f6 !important;
             background-image: none !important;
+            background-attachment: scroll !important;
         }
         body.theme-classic .bg-bubbles { display: none !important; }
         body.theme-classic .panel,
@@ -453,14 +470,43 @@ function render_header($title, $active = '', $subtitle = '', $titleAfter = '', $
         body.theme-glass .debts-toolbar,
         body.theme-glass .debts-add,
         body.theme-glass .ping-mode,
-        body.theme-glass .theme-card,
-        body.theme-glass .login-bg-preview {
+        body.theme-glass .theme-card {
             background: var(--glass-bg-soft) !important;
             border-color: rgba(15, 23, 42, 0.1) !important;
             color: var(--glass-ink) !important;
             backdrop-filter: none !important;
             -webkit-backdrop-filter: none !important;
             border-radius: 16px !important;
+        }
+        /* لا تلمس background-image لمعاينة صورة الخلفية */
+        body.theme-glass .login-bg-preview {
+            border-color: rgba(15, 23, 42, 0.1) !important;
+            border-radius: 16px !important;
+            background-color: transparent !important;
+            background-size: cover !important;
+            background-position: center center !important;
+            background-repeat: no-repeat !important;
+        }
+        body.theme-glass .theme-prev-glass {
+            background-color: #1a1f2a !important;
+            background-size: cover !important;
+            background-position: center center !important;
+            background-repeat: no-repeat !important;
+        }
+        .ui-glass-photo {
+            position: fixed;
+            inset: 0;
+            z-index: 0;
+            pointer-events: none;
+            background-color: #1a1f2a;
+            background-size: cover;
+            background-position: center center;
+            background-repeat: no-repeat;
+        }
+        body.theme-glass .app,
+        body.theme-glass .bg-bubbles {
+            position: relative;
+            z-index: 1;
         }
         body.theme-glass .msg-compose {
             overflow: hidden !important;
@@ -1058,6 +1104,9 @@ function render_header($title, $active = '', $subtitle = '', $titleAfter = '', $
         echo ' app-bg-color';
     }
 ?>">
+<?php if ($uiTheme === 'glass' && $glassBgSrc !== ''): ?>
+<div class="ui-glass-photo" style="background-image:url('<?php echo e($glassBgSrc); ?>')" aria-hidden="true"></div>
+<?php endif; ?>
 <div class="bg-bubbles" aria-hidden="true">
     <span></span><span></span><span></span><span></span><span></span>
 </div>

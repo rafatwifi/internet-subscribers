@@ -599,9 +599,24 @@ function whatsapp_notify_agent_card($pdo, $config, $senderId, $agentId, $profile
     $unit = (float) $unit;
     $kind = ($kind === 'pull') ? 'pull' : 'transfer';
     $case = ($kind === 'pull') ? 'card_pull' : 'card_transfer';
-    $logNotice = function ($ok, $phone, $body, $note) use ($pdo, $case) {
-        // إشعار الكروت يطلع بصفحة الوكيل (وارد + منبثق)، مو بسجل رسائل واتساب
-        return;
+    $logNotice = function ($ok, $phone, $body, $note) use ($pdo, $case, $config) {
+        if (!function_exists('log_message')) {
+            return;
+        }
+        $pack = array(
+            'success' => !empty($ok),
+            'phone' => (string) $phone,
+            'body' => (string) $body,
+            'type' => $case,
+            'response' => ($note !== '' ? (string) $note : ($ok ? 'sent' : 'failed')),
+        );
+        if (is_array($config) && isset($config['tenant_id'])) {
+            $pack['tenant_id'] = (int) $config['tenant_id'];
+        }
+        try {
+            log_message($pdo, 0, $pack);
+        } catch (Exception $eLog) {
+        }
     };
     if ($senderId <= 0 || $agentId <= 0 || $qty < 1 || $unit <= 0 || !$pdo || !function_exists('whatsapp_send')) {
         return 'no_price';
@@ -1737,6 +1752,21 @@ function ensure_message_log_extra($pdo)
         }
     } catch (Exception $e) {
     }
+    // يسرّع كشف التكرار (JOIN على subscriber_id + success) بدون تغيير السلوك
+    try {
+        $idx2 = $pdo->query("SHOW INDEX FROM message_logs WHERE Key_name = 'idx_msg_sub_succ'")->fetch();
+        if (!$idx2) {
+            $pdo->exec('ALTER TABLE message_logs ADD INDEX idx_msg_sub_succ (subscriber_id, success, id)');
+        }
+    } catch (Exception $e) {
+    }
+    try {
+        $idx3 = $pdo->query("SHOW INDEX FROM message_logs WHERE Key_name = 'idx_msg_fail_created'")->fetch();
+        if (!$idx3) {
+            $pdo->exec('ALTER TABLE message_logs ADD INDEX idx_msg_fail_created (success, created_at, retry_hold)');
+        }
+    } catch (Exception $e) {
+    }
     message_log_backfill_tenant($pdo);
 }
 
@@ -2742,6 +2772,16 @@ function wa_retry_release($pdo, $config)
     if (!$pdo) {
         return 0;
     }
+    // قفل غير حاجز: الميزة تبقى شغّالة، لكن نسخة واحدة فقط حتى لا يختنق MySQL
+    $lockDir = dirname(__DIR__) . '/storage/cache';
+    if (!is_dir($lockDir)) {
+        @mkdir($lockDir, 0775, true);
+    }
+    $lockPath = $lockDir . '/wa_retry_release.lock';
+    $lockFp = @fopen($lockPath, 'c');
+    if (!$lockFp || !@flock($lockFp, LOCK_EX | LOCK_NB)) {
+        return 0;
+    }
     ensure_message_log_extra($pdo);
     $released = 0;
     try {
@@ -2882,23 +2922,29 @@ function wa_retry_release($pdo, $config)
     } catch (Exception $e) {
     }
     $readyCache = array();
-    try {
-        $pdo->exec(
-            "UPDATE message_logs m1
-             INNER JOIN message_logs m2
-               ON m2.subscriber_id = m1.subscriber_id
-              AND m2.success = 1
-              AND m2.id > m1.id
-              AND (
-                    m2.body = m1.body
-                    OR REPLACE(m2.message_type, '_retry', '') = REPLACE(m1.message_type, '_retry', '')
-                  )
-             SET m1.retry_hold = 'dup', m1.next_retry_at = NULL, m1.queued_at = NULL
-             WHERE m1.success = 0
-               AND m1.created_at >= DATE_SUB(NOW(), INTERVAL 14 DAY)
-               AND (m1.retry_hold IS NULL OR m1.retry_hold = '' OR m1.retry_hold IN ('wait_link', 'wait_net', 'wait_on'))"
-        );
-    } catch (Exception $e) {
+    // نفس منطق إلغاء التكرار — كل 3 دقائق كحد أقصى (ما يلغي الخاصية، يمنع JOIN الثقيل على MySQL)
+    $dupStamp = dirname(__DIR__) . '/storage/cache/wa_retry_dup.stamp';
+    $dupDue = !is_file($dupStamp) || (time() - (int) @filemtime($dupStamp)) >= 180;
+    if ($dupDue) {
+        try {
+            $pdo->exec(
+                "UPDATE message_logs m1
+                 INNER JOIN message_logs m2
+                   ON m2.subscriber_id = m1.subscriber_id
+                  AND m2.success = 1
+                  AND m2.id > m1.id
+                  AND (
+                        m2.body = m1.body
+                        OR REPLACE(m2.message_type, '_retry', '') = REPLACE(m1.message_type, '_retry', '')
+                      )
+                 SET m1.retry_hold = 'dup', m1.next_retry_at = NULL, m1.queued_at = NULL
+                 WHERE m1.success = 0
+                   AND m1.created_at >= DATE_SUB(NOW(), INTERVAL 14 DAY)
+                   AND (m1.retry_hold IS NULL OR m1.retry_hold = '' OR m1.retry_hold IN ('wait_link', 'wait_net', 'wait_on'))"
+            );
+            @touch($dupStamp);
+        } catch (Exception $e) {
+        }
     }
     try {
         $stWait = $pdo->query(
@@ -3002,6 +3048,10 @@ function wa_retry_release($pdo, $config)
             $released++;
         }
     } catch (Exception $e) {
+    }
+    if (!empty($lockFp)) {
+        @flock($lockFp, LOCK_UN);
+        @fclose($lockFp);
     }
     return $released;
 }

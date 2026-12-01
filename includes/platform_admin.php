@@ -28,6 +28,59 @@ function platform_portal_subscribers_total($pdo)
 }
 
 /**
+ * عدد المشتركين الحقيقي لكل شركة منصة (من كاش الساس، بدون المفقودين).
+ * @return array<int,int> company_id => count
+ */
+function platform_company_subscriber_counts($pdo)
+{
+    $out = array();
+    if (!$pdo) {
+        return $out;
+    }
+    try {
+        $sql = "SELECT
+                    CASE
+                      WHEN c.company_id IS NOT NULL AND c.company_id > 0 THEN c.company_id
+                      WHEN a.company_id IS NOT NULL AND a.company_id > 0 THEN a.company_id
+                      ELSE 0
+                    END AS cid,
+                    COUNT(DISTINCT LOWER(c.username)) AS n
+                FROM sas_users_cache c
+                LEFT JOIN tenant_sas_accounts a
+                  ON a.id = c.sas_account_id AND a.tenant_id = c.tenant_id
+                WHERE c.tenant_id > 1
+                  AND c.username IS NOT NULL AND c.username <> ''
+                  AND (c.sas_missing = 0 OR c.sas_missing IS NULL)
+                GROUP BY cid
+                HAVING cid > 0";
+        foreach ($pdo->query($sql) as $row) {
+            $cid = isset($row['cid']) ? (int) $row['cid'] : 0;
+            if ($cid > 0) {
+                $out[$cid] = isset($row['n']) ? (int) $row['n'] : 0;
+            }
+        }
+    } catch (Exception $e) {
+        try {
+            foreach ($pdo->query(
+                "SELECT company_id AS cid, COUNT(DISTINCT LOWER(username)) AS n
+                 FROM sas_users_cache
+                 WHERE tenant_id > 1 AND company_id > 0
+                   AND username IS NOT NULL AND username <> ''
+                   AND (sas_missing = 0 OR sas_missing IS NULL)
+                 GROUP BY company_id"
+            ) as $row) {
+                $cid = isset($row['cid']) ? (int) $row['cid'] : 0;
+                if ($cid > 0) {
+                    $out[$cid] = isset($row['n']) ? (int) $row['n'] : 0;
+                }
+            }
+        } catch (Exception $e2) {
+        }
+    }
+    return $out;
+}
+
+/**
  * إحصائيات لوحة أدمن المنصة (مو لوحة مشتركين الوكالة)
  */
 function platform_admin_dashboard_stats($pdo, $config)

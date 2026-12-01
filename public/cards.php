@@ -676,12 +676,23 @@ function cards_execute_pending_transfer($pdo, $config, $pendingId, $homeId, $lan
     if ($notifyOn) {
         $noticeAgent = 0;
         $noticeKind = '';
+        $noticeSender = (int) $homeId;
         if ((int) $fromAgentId === (int) $homeId && (int) $toAgentId > 0 && (int) $toAgentId !== (int) $homeId) {
             $noticeAgent = (int) $toAgentId;
             $noticeKind = 'transfer';
+            $noticeSender = (int) $homeId;
         } elseif ((int) $fromAgentId > 0 && (int) $fromAgentId !== (int) $homeId && (int) $toAgentId === (int) $homeId) {
             $noticeAgent = (int) $fromAgentId;
             $noticeKind = 'pull';
+            $noticeSender = (int) $homeId;
+        } elseif ((int) $fromAgentId > 0 && (int) $toAgentId > 0
+            && (int) $fromAgentId !== (int) $homeId && (int) $toAgentId !== (int) $homeId
+            && (int) $fromAgentId !== (int) $toAgentId
+        ) {
+            // وكيل → وكيل: أبلغ المستلم
+            $noticeAgent = (int) $toAgentId;
+            $noticeKind = 'transfer';
+            $noticeSender = (int) $homeId;
         }
         $unitNote = 0.0;
         if ($noticeAgent > 0 && function_exists('account_package_rates')) {
@@ -689,6 +700,14 @@ function cards_execute_pending_transfer($pdo, $config, $pendingId, $homeId, $lan
             if (!empty($ratesNote['found'])) {
                 $unitNote = (float) $ratesNote['cost'];
             }
+        }
+        if ($unitNote <= 0 && $agentPrice > 0) {
+            $unitNote = (float) $agentPrice;
+        }
+        if ($unitNote > 0 && function_exists('sas_sanitize_money_price')) {
+            $unitNote = sas_sanitize_money_price($unitNote);
+        } elseif ($unitNote >= 100000000) {
+            $unitNote = 0;
         }
         $noticeQty = (int) $qty;
         if (!empty($move['ranges']) && is_array($move['ranges'])) {
@@ -711,7 +730,7 @@ function cards_execute_pending_transfer($pdo, $config, $pendingId, $homeId, $lan
             $waCode = whatsapp_notify_agent_card(
                 $pdo,
                 $config,
-                (int) $homeId,
+                $noticeSender > 0 ? $noticeSender : (int) $homeId,
                 $noticeAgent,
                 $profileName,
                 $noticeQty,

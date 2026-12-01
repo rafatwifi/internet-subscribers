@@ -281,8 +281,18 @@ function portal_warm_run($pdo, $config)
         $age = $last ? (time() - $last) : 999999;
         $pullFile = portal_warm_cache_dir() . '/sas_pull_now_t' . (int) $tid . '.txt';
         $pullNow = is_file($pullFile);
-        if ($pullNow || $offset > 0 || $age > 180) {
-            $GLOBALS['sas_warm_pages'] = $pullNow ? 8 : 2;
+        $cacheN = isset($meta['last_count']) ? (int) $meta['last_count'] : 0;
+        // نفس فواصل الكرون: الشركات الكبيرة لا تُعاد مزامنتها كل 3 دقائق (كان يخنق MySQL)
+        $staleSec = 300;
+        if ($cacheN >= 4000) {
+            $staleSec = 1200;
+        } elseif ($cacheN >= 2000) {
+            $staleSec = 900;
+        } elseif ($cacheN >= 800) {
+            $staleSec = 600;
+        }
+        if ($pullNow || $offset > 0 || $age > $staleSec) {
+            $GLOBALS['sas_warm_pages'] = $pullNow ? 8 : (($cacheN >= 2000) ? 4 : 2);
             $mode = 'error';
             try {
                 list($ok, $n, $mode, $meta2) = sas_sync_users_from_api($pdo, $config, $pullNow, false);
