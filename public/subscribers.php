@@ -302,6 +302,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if (function_exists('log_subscriber_phone_change')) {
                     log_subscriber_phone_change($pdo, $sid, $oldPhone, $phone, 'جدول المشتركين');
                 }
+                if (function_exists('wa_on_subscriber_phone_changed')) {
+                    try {
+                        wa_on_subscriber_phone_changed($pdo, $sid, $oldPhone, $phone);
+                    } catch (Exception $eWaPhone) {
+                    }
+                }
                 echo json_encode(array('ok' => true, 'value' => format_phone_display($phone), 'raw' => $phone));
                 exit;
             }

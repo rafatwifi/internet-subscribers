@@ -63,6 +63,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (function_exists('log_subscriber_phone_change')) {
                 log_subscriber_phone_change($pdo, $id, $oldPhone, $phone, 'صفحة المشترك');
             }
+            if (function_exists('wa_on_subscriber_phone_changed')) {
+                try {
+                    wa_on_subscriber_phone_changed($pdo, $id, $oldPhone, $phone);
+                } catch (Exception $eWaPhone) {
+                }
+            }
             $diff = array();
             if ($prev) {
                 $line = activity_diff_line('الاسم', isset($prev['name']) ? $prev['name'] : '', $name);

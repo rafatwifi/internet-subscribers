@@ -2334,8 +2334,19 @@ function retry_failed_message($pdo, $config, $logId, $subscriberId = 0, $manual 
     if (!$log) {
         return array(false, 'الرسالة غير موجودة بالسجل. حدّث الصفحة وحاول مرة ثانية.');
     }
-    if (!empty($log['success'])) {
+    // إعادة الإرسال اليدوي تسمح بإعادة الناجح بعد تغيير الرقم (manual_resend)
+    $manualResend = ($manual && isset($log['response_json']) && (string) $log['response_json'] === 'manual_resend');
+    if (!empty($log['success']) && !$manualResend) {
         return array(true, 'already');
+    }
+    if (!empty($log['success']) && $manualResend) {
+        try {
+            $pdo->prepare(
+                'UPDATE message_logs SET success = 0, attempt = 1, queued_at = NOW(), next_retry_at = NULL WHERE id = :id'
+            )->execute(array(':id' => $logId));
+            $log['success'] = 0;
+        } catch (Exception $eReset) {
+        }
     }
     $body = trim((string) $log['body']);
     if ($body === '') {
@@ -2702,6 +2713,26 @@ function wa_on_subscriber_phone_changed($pdo, $subscriberId, $oldPhone, $newPhon
     }
     ensure_message_log_extra($pdo);
     $released = 0;
+    // حدّث الرقم على الرسائل الناجحة أيضاً حتى إعادة الإرسال اليدوي تستخدم الرقم الجديد
+    try {
+        $pdo->prepare(
+            "UPDATE message_logs
+             SET phone = :phone
+             WHERE subscriber_id = :sid
+               AND created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)
+               AND (
+                    phone IS NULL OR phone = '' OR phone = :old1 OR phone = :old2
+                    OR REPLACE(REPLACE(IFNULL(phone,''), '+', ''), ' ', '') = :oldn
+               )"
+        )->execute(array(
+            ':phone' => $newPhone,
+            ':sid' => $subscriberId,
+            ':old1' => (string) $oldPhone,
+            ':old2' => (string) $oldNorm,
+            ':oldn' => (string) $oldNorm,
+        ));
+    } catch (Exception $ePhoneAll) {
+    }
     try {
         $st = $pdo->prepare(
             "SELECT id, attempt, fail_reason, response_json, retry_hold
@@ -3366,7 +3397,18 @@ function wa_resend_enqueue($pdo, $logIds, $adminId, $sessionId)
             $seenBody[$subKey] = true;
         }
         $st = $pdo->prepare('SELECT id, subscriber_id, phone, body, success, queued_at, message_type FROM message_logs WHERE id = :id LIMIT 1');
-        $mark = $pdo->prepare('UPDATE message_logs SET queued_at = NOW(), next_retry_at = NULL WHERE id = :id AND success = 0');
+        $mark = $pdo->prepare(
+            'UPDATE message_logs
+             SET success = 0,
+                 phone = IF(:p = \'\', phone, :p2),
+                 retry_hold = NULL,
+                 fail_reason = \'\',
+                 response_json = \'manual_resend\',
+                 attempt = 1,
+                 queued_at = NOW(),
+                 next_retry_at = NULL
+             WHERE id = :id'
+        );
         foreach ($ids as $id) {
             if (!empty($have[$id])) {
                 $box['dup']++;
@@ -3382,12 +3424,9 @@ function wa_resend_enqueue($pdo, $logIds, $adminId, $sessionId)
                 $box['missing']++;
                 continue;
             }
-            if (!empty($row['success'])) {
-                $box['dup']++;
-                continue;
-            }
+            $wasOk = !empty($row['success']);
             $qat = isset($row['queued_at']) ? (string) $row['queued_at'] : '';
-            if ($qat !== '') {
+            if (!$wasOk && $qat !== '') {
                 $ts = strtotime($qat);
                 if ($ts && $ts <= (time() + 120) && $ts >= (time() - 180)) {
                     $box['dup']++;
@@ -3396,15 +3435,31 @@ function wa_resend_enqueue($pdo, $logIds, $adminId, $sessionId)
             }
             $body = (string) $row['body'];
             $sub = isset($row['subscriber_id']) ? (int) $row['subscriber_id'] : 0;
-            $key = $sub . '|' . $body;
+            $phoneNow = isset($row['phone']) ? (string) $row['phone'] : '';
+            if ($sub > 0) {
+                try {
+                    $pst = $pdo->prepare('SELECT phone FROM subscribers WHERE id = :id LIMIT 1');
+                    $pst->execute(array(':id' => $sub));
+                    $subPhone = trim((string) $pst->fetchColumn());
+                    if ($subPhone !== '' && (!function_exists('phone_is_placeholder') || !phone_is_placeholder($subPhone))) {
+                        $phoneNow = function_exists('normalize_phone') ? normalize_phone($subPhone) : $subPhone;
+                        if ($phoneNow === '') {
+                            $phoneNow = $subPhone;
+                        }
+                    }
+                } catch (Exception $ePhone) {
+                }
+            }
+            $key = $sub . '|' . $body . '|' . $phoneNow;
             if ($sub > 0 && $body !== '' && isset($seenBody[$key])) {
                 $box['dup']++;
                 continue;
             }
-            if (wa_recent_same_sent($pdo, $sub, isset($row['phone']) ? (string) $row['phone'] : '', $body, $id)) {
+            // لا نعتبر «مُرسلة مسبقاً» مانعاً عند إعادة الإرسال اليدوي بعد تغيير الرقم
+            if (!$wasOk && wa_recent_same_sent($pdo, $sub, $phoneNow, $body, $id)) {
                 message_log_apply_result($pdo, $id, array(
                     'success' => true,
-                    'phone' => isset($row['phone']) ? (string) $row['phone'] : '',
+                    'phone' => $phoneNow,
                     'body' => $body,
                     'type' => isset($row['message_type']) ? (string) $row['message_type'] : 'text',
                     'response' => 'already_sent',
@@ -3413,7 +3468,7 @@ function wa_resend_enqueue($pdo, $logIds, $adminId, $sessionId)
                 continue;
             }
             try {
-                $mark->execute(array(':id' => $id));
+                $mark->execute(array(':id' => $id, ':p' => $phoneNow, ':p2' => $phoneNow));
                 if ($mark->rowCount() < 1) {
                     $box['dup']++;
                     continue;

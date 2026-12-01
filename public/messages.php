@@ -894,12 +894,10 @@ if ($mode === 'log') {
         ensure_message_log_extra($pdo);
     }
     $cardLogTypes = array('card_transfer', 'card_pull', 'card_payment', 'card_debt_remind', 'card_return');
-    $wantCardLog = ($logType === 'cards' || in_array($logType, $cardLogTypes, true));
-    // افتراضياً نخفي إشعارات الكروت عن قائمة المشتركين — ونظهرها عند فلتر الكروت/نوع كارت
+    $wantCardOnly = ($logType === 'cards' || in_array($logType, $cardLogTypes, true));
+    $cardTypeSql = "'card_transfer','card_pull','card_payment','card_debt_remind','card_return'";
+    // السجل الافتراضي = رسائل المشتركين + تحويل/سحب/تسديد الكروت
     $where = '1=1';
-    if (!$wantCardLog) {
-        $where .= ' AND REPLACE(m.message_type, \'_retry\', \'\') NOT IN (\'card_transfer\', \'card_pull\', \'card_payment\', \'card_debt_remind\', \'card_return\')';
-    }
     $params = array();
     $mineSess = function_exists('whatsapp_session_id') ? whatsapp_session_id() : '';
     $waLogScope = ($mineSess !== '' && $mineSess !== 'default'
@@ -911,21 +909,23 @@ if ($mode === 'log') {
         $waLogScope = '';
     }
     $logTid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 0;
-    if ($wantCardLog) {
-        // إشعارات الكروت غالباً بدون subscriber_id
+    $cardScope = ($logTid > 0)
+        ? '(m.subscriber_id IS NULL AND REPLACE(m.message_type, \'_retry\', \'\') IN (' . $cardTypeSql . ') AND (m.tenant_id = ' . $logTid . ' OR m.tenant_id IS NULL))'
+        : '(m.subscriber_id IS NULL AND REPLACE(m.message_type, \'_retry\', \'\') IN (' . $cardTypeSql . '))';
+    if ($wantCardOnly) {
         if ($logTid > 0) {
             $where .= ' AND (m.tenant_id = ' . $logTid . ' OR m.tenant_id IS NULL)';
         }
     } elseif ($waLogScope !== '') {
-        $where .= ' AND m.subscriber_id IS NOT NULL' . $waLogScope;
+        $where .= ' AND ((m.subscriber_id IS NOT NULL' . $waLogScope . ') OR ' . $cardScope . ')';
     } elseif (function_exists('subscriber_agent_scope_sql')) {
         $scopeLog = subscriber_agent_scope_sql('s');
         if (is_agent_user()) {
-            $where .= ' AND m.subscriber_id IS NOT NULL' . $scopeLog;
+            $where .= ' AND ((m.subscriber_id IS NOT NULL' . $scopeLog . ') OR ' . $cardScope . ')';
         } elseif ($scopeLog !== '' && $logTid > 0) {
-            $where .= ' AND ((m.subscriber_id IS NOT NULL' . $scopeLog . ') OR (m.subscriber_id IS NULL AND m.tenant_id = ' . $logTid . '))';
+            $where .= ' AND ((m.subscriber_id IS NOT NULL' . $scopeLog . ') OR (m.subscriber_id IS NULL AND m.tenant_id = ' . $logTid . ') OR ' . $cardScope . ')';
         } elseif ($logTid > 0) {
-            $where .= ' AND (m.tenant_id = ' . $logTid . ' OR (m.tenant_id IS NULL AND s.tenant_id = ' . $logTid . '))';
+            $where .= ' AND ((m.tenant_id = ' . $logTid . ') OR (m.tenant_id IS NULL AND s.tenant_id = ' . $logTid . ') OR ' . $cardScope . ')';
         }
     }
     if ($logQ !== '') {
@@ -999,16 +999,34 @@ if ($mode === 'log') {
     }
     if ($needAgentName) {
         try {
-            $nameTid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 0;
-            $stAg = $pdo->prepare('SELECT phone, display_name, username FROM admin_users WHERE tenant_id = :t AND phone IS NOT NULL AND phone <> ""');
-            $stAg->execute(array(':t' => $nameTid));
-            $agRows = $stAg ? $stAg->fetchAll(PDO::FETCH_ASSOC) : array();
+            // وكيل الاستلام قد يكون بشركة ثانية (مثل wifi@rjm) — طابق بالرقم مو فقط tenant السجل
+            $phonesNeed = array();
+            foreach ($logRows as $lrPhone) {
+                if (!empty($lrPhone['subscriber_id'])) {
+                    continue;
+                }
+                $pk = preg_replace('/\D+/', '', (string) (isset($lrPhone['phone']) ? $lrPhone['phone'] : ''));
+                if (strlen($pk) >= 10) {
+                    $pk = substr($pk, -10);
+                }
+                if ($pk !== '') {
+                    $phonesNeed[$pk] = $pk;
+                }
+            }
+            $agRows = array();
+            if ($phonesNeed) {
+                $stAg = $pdo->query(
+                    'SELECT phone, display_name, username FROM admin_users
+                     WHERE phone IS NOT NULL AND phone <> \'\''
+                );
+                $agRows = $stAg ? $stAg->fetchAll(PDO::FETCH_ASSOC) : array();
+            }
             foreach ($agRows as $ar) {
                 $pk = preg_replace('/\D+/', '', (string) $ar['phone']);
                 if (strlen($pk) >= 10) {
                     $pk = substr($pk, -10);
                 }
-                if ($pk === '') {
+                if ($pk === '' || !isset($phonesNeed[$pk])) {
                     continue;
                 }
                 $nm = trim((string) $ar['display_name']);
@@ -2007,9 +2025,10 @@ $sendFilters = array(
                         <div class="msg-log-clip"><?php echo e($bodyShort); ?></div>
                     </td>
                     <td class="acts-cell">
-                        <?php if (!$ok && !$resolved): ?>
+                        <?php if ($ok || (!$ok && !$resolved)): ?>
                             <button class="link-act" type="submit" value="<?php echo (int) $row['id']; ?>" onclick="document.getElementById('logBulkAction').value='retry_log'; document.getElementById('logRetryId').value=this.value; var bf=document.getElementById('msgLogBulkForm'); if(bf) bf.setAttribute('data-no-wait','1');" title="<?php echo e($isEnMsg ? 'Resend' : 'إعادة إرسال'); ?>">↻</button>
                         <?php elseif ($resolved): ?>
+                            <button class="link-act" type="submit" value="<?php echo (int) $row['id']; ?>" onclick="document.getElementById('logBulkAction').value='retry_log'; document.getElementById('logRetryId').value=this.value; var bf=document.getElementById('msgLogBulkForm'); if(bf) bf.setAttribute('data-no-wait','1');" title="<?php echo e($isEnMsg ? 'Resend' : 'إعادة إرسال'); ?>">↻</button>
                             <span class="msg-resolved-arrow acts-resolved" title="<?php echo e($failText !== '' ? $failText : ($isEnMsg ? 'Failure reason is not stored' : 'ماكو سبب محفوظ')); ?>">→</span>
                         <?php endif; ?>
                     </td>
