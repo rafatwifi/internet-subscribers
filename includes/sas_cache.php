@@ -4049,6 +4049,32 @@ function sas_inventory_ensure_free_pins($api, $groups)
     return $groups;
 }
 
+function sas_cache_store_file($path, $json)
+{
+    $path = (string) $path;
+    $dir = dirname($path);
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0775, true);
+    }
+    $ok = @file_put_contents($path, $json, LOCK_EX);
+    if ($ok === false && is_file($path) && !is_writable($path)
+        && function_exists('posix_geteuid') && posix_geteuid() === 0) {
+        @unlink($path);
+        $ok = @file_put_contents($path, $json, LOCK_EX);
+    }
+    if ($ok !== false && function_exists('posix_geteuid') && posix_geteuid() === 0 && function_exists('posix_getpwnam')) {
+        $web = posix_getpwnam('www-data');
+        if (is_array($web) && isset($web['uid'])) {
+            @chown($path, (int) $web['uid']);
+            if (isset($web['gid'])) {
+                @chgrp($path, (int) $web['gid']);
+            }
+            @chmod($path, 0664);
+        }
+    }
+    return $ok !== false;
+}
+
 function sas_cards_inventory_save_persisted($groups)
 {
     if (!is_array($groups)) {
@@ -4064,7 +4090,7 @@ function sas_cards_inventory_save_persisted($groups)
     if ($json === false) {
         return false;
     }
-    return @file_put_contents(sas_cards_inventory_cache_path(), $json, LOCK_EX) !== false;
+    return sas_cache_store_file(sas_cards_inventory_cache_path(), $json);
 }
 
 function sas_cards_inventory_forget()

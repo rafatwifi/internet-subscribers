@@ -935,11 +935,14 @@ function cards_page_fetch_inventory($config, $force = false)
     if (!is_array($groups)) {
         $groups = array();
     }
-    if ($api && function_exists('sas_inventory_ensure_free_pins')) {
-        $groups = sas_inventory_ensure_free_pins($api, $groups);
-    }
     if (function_exists('sas_cards_inventory_save_persisted')) {
         sas_cards_inventory_save_persisted($groups);
+    }
+    if ($api && function_exists('sas_inventory_ensure_free_pins')) {
+        $groups = sas_inventory_ensure_free_pins($api, $groups);
+        if (function_exists('sas_cards_inventory_save_persisted')) {
+            sas_cards_inventory_save_persisted($groups);
+        }
     }
     if (function_exists('sas_dash_groups_from_inventory') && function_exists('sas_store_dash_card_groups')) {
         sas_store_dash_card_groups(sas_dash_groups_from_inventory($groups), 'inventory');
@@ -1453,10 +1456,12 @@ if (isset($_SERVER['REQUEST_METHOD']) && strtoupper((string) $_SERVER['REQUEST_M
 }
 if ($sasReady) {
     if (function_exists('sas_cards_inventory_load_persisted')) {
-        $invOpen = sas_cards_inventory_load_persisted(0);
+        $invOpen = sas_cards_inventory_load_persisted(90);
         if ($invOpen && !empty($invOpen['groups']) && is_array($invOpen['groups'])) {
             $groups = $invOpen['groups'];
             $fromCache = true;
+        } else {
+            list($groups, $fromCache) = cards_page_fetch_inventory($config, true);
         }
     }
     if (!$groups && function_exists('sas_dash_cards_load_persisted')) {

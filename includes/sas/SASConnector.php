@@ -2480,7 +2480,7 @@ class SASConnector
             return array();
         }
         $maxSeries = max(1, min(30, (int) $maxSeries));
-        // فقط سلاسل مالك الجلسة — بدون فئات فارغة من كل بروفايلات الشركة
+        // كل سلاسل المالك ضمن الصفحات، مو أول $maxSeries فقط
         $groups = array();
 
         $payload = array(
@@ -2490,10 +2490,12 @@ class SASConnector
             'direction' => 'desc',
             'search' => '',
         );
-        $series = $this->sasCardFetchPaged(array('index/series', 'index/card', 'index/cards', 'index/cardSeries'), $payload, 1);
+        $pages = max(1, (int) ceil($maxSeries / 5));
+        if ($pages > 6) {
+            $pages = 6;
+        }
+        $series = $this->sasCardFetchPaged(array('index/series', 'index/card', 'index/cards', 'index/cardSeries'), $payload, $pages);
         $me = $this->loggedManagerId();
-        $ownUnused = array();
-        $tried = 0;
         foreach ($series as $srow) {
             if (!is_array($srow)) {
                 continue;
@@ -2516,22 +2518,11 @@ class SASConnector
             if ($name === '') {
                 $name = 'كروت';
             }
-            $ownKey = strtolower($name);
             $hint = $this->sasCardSeriesUnusedCount($srow);
             if ($hint < 0) {
                 $hint = 0;
             }
-            if (!isset($ownUnused[$ownKey])) {
-                $ownUnused[$ownKey] = array('name' => $name, 'n' => 0);
-            }
-            $ownUnused[$ownKey]['n'] += $hint;
-            $sid = (isset($srow['id']) && is_numeric($srow['id'])) ? (int) $srow['id'] : 0;
-            $scode = $this->sasCardSeriesCode($srow);
             $sPid = $this->sasCardSeriesProfileId($srow);
-            if ($tried >= $maxSeries) {
-                continue;
-            }
-            $tried++;
             $usedN = (isset($srow['used']) && is_numeric($srow['used'])) ? (int) $srow['used'] : 0;
             $key = strtolower($name);
             if (!isset($groups[$key])) {
@@ -2553,7 +2544,6 @@ class SASConnector
             if ($sPid > 0 && empty($groups[$key]['profile_id'])) {
                 $groups[$key]['profile_id'] = $sPid;
             }
-            unset($sid, $scode);
         }
         foreach ($groups as &$g) {
             if (isset($g['_nu'])) {
