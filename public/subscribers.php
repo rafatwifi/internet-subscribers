@@ -589,6 +589,10 @@ function subscribers_search_where($q, &$params)
         return $where;
     }
     $qDigits = preg_replace('/\D+/', '', $q);
+    $hasLetters = preg_match('/[A-Za-z\x{0600}-\x{06FF}]/u', $q) === 1;
+    if ($hasLetters || strlen($qDigits) < 3) {
+        $qDigits = '';
+    }
     $qNorm = $qDigits !== '' ? normalize_phone($qDigits) : '';
     $where .= ' AND (
         s.name LIKE :q

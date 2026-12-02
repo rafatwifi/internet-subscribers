@@ -801,6 +801,7 @@ function accountant_widget_catalog()
         'subscribers' => array('ar' => 'المشتركين', 'en' => 'Subscribers', 'tone' => 'tone-blue', 'perm' => 'subscribers', 'nav' => 'sas'),
         'active' => array('ar' => 'فعال', 'en' => 'Active', 'tone' => 'tone-green', 'perm' => 'subscribers', 'nav' => ''),
         'online' => array('ar' => 'متصل حاليا', 'en' => 'Online', 'tone' => 'tone-aqua', 'perm' => 'subscribers', 'nav' => ''),
+        'offline' => array('ar' => 'غير المتصلين', 'en' => 'Offline', 'tone' => 'tone-navy', 'perm' => 'subscribers', 'nav' => ''),
         'expired' => array('ar' => 'منتهي', 'en' => 'Expired', 'tone' => 'tone-red', 'perm' => 'subscribers', 'nav' => ''),
         'soon' => array('ar' => 'على وشك الانتهاء', 'en' => 'About to expire', 'tone' => 'tone-yellow', 'perm' => 'subscribers', 'nav' => ''),
         'today' => array('ar' => 'ينتهي اليوم', 'en' => 'Expiring today', 'tone' => 'tone-teal', 'perm' => 'subscribers', 'nav' => ''),

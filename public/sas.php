@@ -4113,6 +4113,17 @@ body:has(#sasActModal:not(.hidden)) .sidebar-toggle-bar {
   box-sizing: border-box;
   overflow: hidden;
 }
+.sas-radius-page #subsTable td.status-cell { position: relative; }
+.sas-radius-page #subsTable td.status-cell .sub-act-mark {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  margin: 0;
+  transform: translate(-50%, -50%);
+  z-index: 3;
+  background: #fff;
+  border-radius: 50%;
+}
 .sas-radius-page #subsTable th.status-cell .sr-only {
   position: absolute;
   width: 1px;
@@ -5327,6 +5338,7 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
             <select name="sub">
                 <option value=""><?php echo e($lang === 'en' ? 'Any' : 'الكل'); ?></option>
                 <option value="active"<?php echo $subFilter === 'active' ? ' selected' : ''; ?>><?php echo e($lang === 'en' ? 'Active' : 'فعال'); ?></option>
+                <option value="offline"<?php echo $subFilter === 'offline' ? ' selected' : ''; ?>><?php echo e($lang === 'en' ? 'Active offline' : 'فعال وغير متصل'); ?></option>
                 <option value="expired"<?php echo $subFilter === 'expired' ? ' selected' : ''; ?>><?php echo e($lang === 'en' ? 'Expired' : 'منتهي'); ?></option>
                 <option value="disabled"<?php echo $subFilter === 'disabled' ? ' selected' : ''; ?>><?php echo e($lang === 'en' ? 'Disabled' : 'معطل'); ?></option>
                 <option value="soon"<?php echo $subFilter === 'soon' ? ' selected' : ''; ?>><?php echo e($lang === 'en' ? 'Expiring soon' : 'قرب ينتهي'); ?></option>

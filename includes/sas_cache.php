@@ -5147,6 +5147,7 @@ function sas_dash_counts_from_cache($pdo, $scope = '')
         'total' => 0,
         'active' => 0,
         'online' => 0,
+        'offline' => 0,
         'expired' => 0,
         'soon' => 0,
         'today' => 0,
@@ -5161,6 +5162,11 @@ function sas_dash_counts_from_cache($pdo, $scope = '')
         $out['total'] = (int) $pdo->query('SELECT ' . $countExpr . ' FROM sas_users_cache c WHERE 1=1' . $scope)->fetchColumn();
         $out['disabled'] = (int) $pdo->query('SELECT ' . $countExpr . ' FROM sas_users_cache c WHERE c.enabled = 0' . $scope)->fetchColumn();
         $out['online'] = (int) $pdo->query('SELECT ' . $countExpr . ' FROM sas_users_cache c WHERE c.is_online = 1' . $scope)->fetchColumn();
+        $out['offline'] = (int) $pdo->query(
+            'SELECT ' . $countExpr . ' FROM sas_users_cache c
+             WHERE c.enabled = 1 AND (c.expire_at IS NULL OR c.expire_at >= NOW())
+               AND (c.is_online = 0 OR c.is_online IS NULL)' . $scope
+        )->fetchColumn();
         // فعّال: مفعّل وما منتهي (NULL = فعّال، مهم لإيرث)
         $out['active'] = (int) $pdo->query(
             'SELECT ' . $countExpr . ' FROM sas_users_cache c
@@ -5217,6 +5223,7 @@ function sas_dash_live_refresh($pdo, $config, $force = false, $withSoon = null)
         'active' => (int) $db['active'],
         'expired' => (int) $db['expired'],
         'online' => (int) $db['online'],
+        'offline' => (int) $db['offline'],
         'today' => (int) $db['today'],
         'soon' => (int) $db['soon'],
         'at' => time(),
@@ -7602,7 +7609,18 @@ function sas_cache_pull_search($pdo, $config, $q)
     }
     $n = 0;
     if (!empty($page['rows']) && is_array($page['rows'])) {
+        $tid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 1;
+        if ($tid <= 0) {
+            $tid = 1;
+        }
         foreach ($page['rows'] as $row) {
+            $user = function_exists('sas_cache_username') ? sas_cache_username($row) : '';
+            $parent = function_exists('sas_cache_parent_name') ? sas_cache_parent_name($row) : '';
+            if (function_exists('sas_cache_skip_owned_elsewhere')
+                && sas_cache_skip_owned_elsewhere($pdo, $tid, $user, $parent)
+            ) {
+                continue;
+            }
             if (sas_cache_upsert_row($pdo, $row)) {
                 $n++;
             }
@@ -8306,24 +8324,29 @@ function sas_cache_search_sql($q, &$params)
         return $where;
     }
     $qDigits = preg_replace('/\D+/', '', $q);
+    $hasLetters = preg_match('/[A-Za-z\x{0600}-\x{06FF}]/u', $q) === 1;
+    $like = str_replace(array('\\', '%', '_'), array('\\\\', '\\%', '\\_'), $q);
+    $likeNs = str_replace(array('\\', '%', '_'), array('\\\\', '\\%', '\\_'), preg_replace('/[\s\-]+/', '', $q));
     $where .= ' AND (
-        c.display_name LIKE :q
-        OR c.username LIKE :q
-        OR c.phone LIKE :q
-        OR c.firstname LIKE :q
-        OR c.lastname LIKE :q
-        OR c.profile_name LIKE :q
-        OR c.parent_name LIKE :q
-        OR IFNULL(NULLIF(c.parent_name, ""), :selflab) LIKE :q
-        OR CONCAT(IFNULL(c.firstname,""), " ", IFNULL(c.lastname,"")) LIKE :q
-        OR CONCAT(IFNULL(c.lastname,""), " ", IFNULL(c.firstname,"")) LIKE :q
-        OR REPLACE(REPLACE(IFNULL(c.display_name,""), " ", ""), "-", "") LIKE :qns
+        c.display_name LIKE :q ESCAPE \'\\\\\'
+        OR c.username LIKE :q ESCAPE \'\\\\\'
+        OR c.phone LIKE :q ESCAPE \'\\\\\'
+        OR c.firstname LIKE :q ESCAPE \'\\\\\'
+        OR c.lastname LIKE :q ESCAPE \'\\\\\'
+        OR c.profile_name LIKE :q ESCAPE \'\\\\\'
+        OR c.parent_name LIKE :q ESCAPE \'\\\\\'
+        OR IFNULL(NULLIF(c.parent_name, ""), :selflab) LIKE :q ESCAPE \'\\\\\'
+        OR CONCAT(IFNULL(c.firstname,""), " ", IFNULL(c.lastname,"")) LIKE :q ESCAPE \'\\\\\'
+        OR CONCAT(IFNULL(c.lastname,""), " ", IFNULL(c.firstname,"")) LIKE :q ESCAPE \'\\\\\'
+        OR REPLACE(REPLACE(IFNULL(c.display_name,""), " ", ""), "-", "") LIKE :qns ESCAPE \'\\\\\'
+        OR REPLACE(IFNULL(c.username,""), " ", "") LIKE :qns ESCAPE \'\\\\\'
     ';
-    $params[':q'] = '%' . $q . '%';
-    $params[':qns'] = '%' . preg_replace('/[\s\-]+/', '', $q) . '%';
+    $params[':q'] = '%' . $like . '%';
+    $params[':qns'] = '%' . $likeNs . '%';
     $params[':selflab'] = function_exists('sas_owner_parent_label') ? sas_owner_parent_label() : '';
-    if ($qDigits !== '') {
-        $where .= ' OR c.username LIKE :qd OR c.phone LIKE :qd';
+    // أرقام فقط (هاتف). يوزر فيه حرف ورقم مثل r1@rjm ما يتوسع لرقم 1 فيطابق الكل
+    if (!$hasLetters && $qDigits !== '' && strlen($qDigits) >= 3) {
+        $where .= ' OR c.username LIKE :qd OR c.phone LIKE :qd OR REPLACE(REPLACE(REPLACE(IFNULL(c.phone,\'\'),\' \',\'\'),\'-\',\'\'),\'+\',\'\') LIKE :qd';
         $params[':qd'] = '%' . $qDigits . '%';
     }
     $rentIds = function_exists('rental_device_ids_matching_query')
@@ -8349,6 +8372,9 @@ function sas_cache_filter_sql($subFilter)
     }
     if ($subFilter === 'online') {
         return ' AND c.is_online = 1';
+    }
+    if ($subFilter === 'offline') {
+        return ' AND c.enabled = 1 AND (c.expire_at IS NULL OR c.expire_at >= NOW()) AND (c.is_online = 0 OR c.is_online IS NULL)';
     }
     if ($subFilter === 'disabled') {
         return ' AND c.enabled = 0';

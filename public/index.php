@@ -569,6 +569,7 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'dash_stats') {
         'total' => 0,
         'active' => 0,
         'online' => 0,
+        'offline' => 0,
         'expired' => 0,
         'soon' => 0,
         'today' => 0,
@@ -577,7 +578,7 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'dash_stats') {
     if (function_exists('sas_dash_user_counts')) {
         $counts = sas_dash_user_counts($pdo);
         if (is_array($counts)) {
-            foreach (array('total', 'active', 'online', 'expired', 'soon', 'today') as $sk) {
+            foreach (array('total', 'active', 'online', 'offline', 'expired', 'soon', 'today') as $sk) {
                 if (isset($counts[$sk])) {
                     $stats[$sk] = (int) $counts[$sk];
                 }
@@ -1645,6 +1646,7 @@ if ($isAccDash) {
             dash_sas_box('sas.php?sub=active', 'tone-green', $en ? 'Active users' : 'فعال', '', (string) (int) $sasCounts['active'], 'active', 'dashActive');
         } elseif ($wid === 'online') {
             dash_sas_box('sas.php?sub=online', 'tone-aqua', $en ? 'Online users' : 'متصل حاليا', $en ? 'Connected' : '', (string) (int) $sasCounts['online'], 'online', 'dashOnline');
+            dash_sas_box('sas.php?sub=offline', 'tone-navy', $en ? 'Offline' : 'غير المتصلين', $en ? 'Active, not connected' : 'فعال وغير متصل', (string) (int) (isset($sasCounts['offline']) ? $sasCounts['offline'] : 0), 'offline', 'dashOffline', '', 'offline');
         } elseif ($wid === 'expired') {
             dash_sas_box('sas.php?sub=expired', 'tone-red', $en ? 'Expired users' : 'منتهي', '', (string) (int) $sasCounts['expired'], 'expired', 'dashExpired');
         } elseif ($wid === 'soon') {
@@ -1704,6 +1706,7 @@ if (!$accLocked || $showWid('subscribers')) {
         dash_sas_box($usersHome, 'tone-blue', $en ? 'Total users' : 'كل المشتركين', $en ? 'Registered users' : 'مسجّلين', (string) (int) $sasCounts['total'], 'users', 'dashUsers', '', 'subscribers');
         dash_sas_box('sas.php?sub=active', 'tone-green', $en ? 'Active users' : 'فعال', $en ? 'Running line' : 'خط شغال', (string) (int) $sasCounts['active'], 'active', 'dashActive', '', 'active');
         dash_sas_box('sas.php?sub=online', 'tone-aqua', $en ? 'Online users' : 'متصل حاليا', $en ? 'Connected' : 'على الخط', (string) (int) $sasCounts['online'], 'online', 'dashOnline', '', 'online');
+        dash_sas_box('sas.php?sub=offline', 'tone-navy', $en ? 'Offline' : 'غير المتصلين', $en ? 'Active, not connected' : 'فعال وغير متصل', (string) (int) (isset($sasCounts['offline']) ? $sasCounts['offline'] : 0), 'offline', 'dashOffline', '', 'offline');
         dash_sas_box('sas.php?sub=expired', 'tone-red', $en ? 'Expired users' : 'منتهي', $en ? 'Ended' : 'انتهى الخط', (string) (int) $sasCounts['expired'], 'expired', 'dashExpired', '', 'expired');
         dash_sas_box('sas.php?sub=soon', 'tone-yellow', $en ? 'About to expire' : 'على وشك الانتهاء', $en ? 'In 3 days' : 'خلال 3 أيام', (string) (int) $sasCounts['soon'], 'soon', 'dashSoon', '', 'soon');
         dash_sas_box('sas.php?sub=today', 'tone-teal', $en ? 'Expiring today' : 'ينتهي اليوم', $en ? 'Today' : 'اليوم', (string) (int) $sasCounts['today'], 'today', 'dashToday', '', 'today');
@@ -1931,6 +1934,7 @@ if (!$accLocked) {
     setVal('dashUsersVal', d.total);
     setVal('dashActiveVal', d.active);
     setVal('dashOnlineVal', d.online);
+    setVal('dashOfflineVal', d.offline);
     setVal('dashExpiredVal', d.expired);
     setVal('dashSoonVal', d.soon);
     setVal('dashTodayVal', d.today);

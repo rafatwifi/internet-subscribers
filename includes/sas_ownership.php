@@ -121,16 +121,27 @@ function sas_ownership_parent_owner_id($idx, $parentName)
     usort($keys, function ($a, $b) {
         return strlen((string) $b) - strlen((string) $a);
     });
+    $tail = $parentName;
+    $at = strrpos($parentName, '@');
+    if ($at !== false) {
+        $tail = substr($parentName, $at + 1);
+    }
     foreach ($keys as $login) {
         $login = strtolower(trim((string) $login));
-        if ($login === '' || strpos($login, '@') !== false) {
-            // login فيه @ — طابق بادئة login@ أو تطابق تام (فوق)
+        if ($login === '' || strlen($login) < 4) {
+            continue;
+        }
+        if (strpos($login, '@') !== false) {
             if ($parentName === $login || strpos($parentName, $login . '@') === 0) {
                 return (int) $idx['logins'][$login];
             }
             continue;
         }
         if (strpos($parentName, $login . '@') === 0 || strpos($parentName, $login . '_') === 0) {
+            return (int) $idx['logins'][$login];
+        }
+        // (2025-09-09)DMR02FDT01@ispsmartT3 يتبع وكالة ispsmart وليس بداية الاسم
+        if ($tail === $login || strpos($tail, $login) === 0) {
             return (int) $idx['logins'][$login];
         }
     }
@@ -484,61 +495,12 @@ function sas_ownership_hide_sql($alias)
     return '';
 }
 
-/** صفحات الوكالات المرخّصة على نفس الساس، للبحث فقط */
+/** البحث يبقى داخل الوكالة الحالية. وكالة ثانية على نفس الساس ما تنعرض. */
 function sas_ownership_search_tenant_ids($pdo)
 {
     $cur = function_exists('current_tenant_id') ? (int) current_tenant_id() : 1;
     if ($cur <= 0) {
         $cur = 1;
     }
-    $ids = array($cur => $cur);
-    if (!$pdo || (function_exists('is_agent_user') && is_agent_user()) || (function_exists('is_group_manager_user') && is_group_manager_user())) {
-        return array_values($ids);
-    }
-    $idx = sas_ownership_index($pdo, $cur);
-    $readyIds = array();
-    if (!empty($idx['ready']) && is_array($idx['ready'])) {
-        foreach ($idx['ready'] as $hid => $yes) {
-            $hid = (int) $hid;
-            if ($hid > 1 && $yes) {
-                $readyIds[$hid] = $hid;
-            }
-        }
-    }
-    if (!$readyIds) {
-        return array_values($ids);
-    }
-    $probe = $readyIds;
-    $probe[$cur] = $cur;
-    $inSql = implode(',', array_map('intval', array_values($probe)));
-    $mine = 0;
-    $larger = false;
-    try {
-        $st = $pdo->query('SELECT tenant_id, COUNT(*) AS c FROM sas_users_cache WHERE tenant_id IN (' . $inSql . ') GROUP BY tenant_id');
-        $rows = $st ? $st->fetchAll(PDO::FETCH_ASSOC) : array();
-        foreach ($rows as $row) {
-            $tid = isset($row['tenant_id']) ? (int) $row['tenant_id'] : 0;
-            if ($tid === $cur) {
-                $mine = isset($row['c']) ? (int) $row['c'] : 0;
-                break;
-            }
-        }
-        foreach ($rows as $row) {
-            $tid = isset($row['tenant_id']) ? (int) $row['tenant_id'] : 0;
-            $c = isset($row['c']) ? (int) $row['c'] : 0;
-            if ($tid !== $cur && $c > $mine) {
-                $larger = true;
-                break;
-            }
-        }
-    } catch (Exception $e) {
-        return array_values($ids);
-    }
-    if ($larger) {
-        return array_values($ids);
-    }
-    foreach ($readyIds as $hid) {
-        $ids[$hid] = $hid;
-    }
-    return array_values($ids);
+    return array($cur);
 }
