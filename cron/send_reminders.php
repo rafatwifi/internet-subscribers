@@ -121,6 +121,13 @@ $summary = array(
     'time' => date('Y-m-d H:i:s'),
 );
 
+try {
+    if (isset($pdo, $config)) {
+        require_once __DIR__ . '/../includes/device_watch.php';
+        device_watch_cron_slice($pdo, $config);
+    }
+} catch (Exception $eDw) {
+}
 $json = json_encode($summary);
 if ($isCli) {
     echo $json . PHP_EOL;

@@ -1158,6 +1158,7 @@ function user_apply_wa_pack_to_config(&$config, $pdo = null, $userId = 0)
         'card_transfer' => '',
         'card_pull' => '',
         'account_created' => 'account_created',
+        'phone_added' => 'phone_added',
         'auto_activate_on' => 'auto_activate_on',
     );
     $config['wa_cases'] = array();

@@ -139,6 +139,10 @@ if ($action === 'check') {
         $sid = wa_proxy_resolve_subscriber_id($pdo, $subRaw);
         if ($sid > 0 && function_exists('user_can_access_subscriber') && user_can_access_subscriber($pdo, $sid)) {
             wa_apply_phone_check_result($pdo, $sid, $phone, !empty($result['exists']));
+            if (!empty($GLOBALS['wa_phone_check_extra']) && is_array($GLOBALS['wa_phone_check_extra'])) {
+                $result['welcome'] = !empty($GLOBALS['wa_phone_check_extra']['welcome']) ? 1 : 0;
+                $result['queued'] = isset($GLOBALS['wa_phone_check_extra']['queued']) ? (int) $GLOBALS['wa_phone_check_extra']['queued'] : 0;
+            }
         }
     }
     $http = !empty($result['success']) ? 200 : (isset($result['code']) && $result['code'] === 'gateway_down' ? 502 : 400);

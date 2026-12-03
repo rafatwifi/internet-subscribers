@@ -1902,6 +1902,7 @@ $sortMap = array(
     'debt' => 'debt',
     'rent' => 's.rental_device_id',
     'ip' => 'c.framed_ip',
+    'uptime' => 'c.online_since',
     'msg' => 'last_msg_at',
     'traf' => function_exists('sas_daily_traffic_order_sql')
         ? sas_daily_traffic_order_sql('c')
@@ -1917,6 +1918,10 @@ if ($sortKey === 'name') {
 }
 if ($sortKey === 'traf') {
     $orderSql = $sortMap['traf'] . ' ' . strtoupper($sortDir) . ', c.username ASC';
+}
+if ($sortKey === 'uptime') {
+    $sinceDir = ($sortDir === 'desc') ? 'ASC' : 'DESC';
+    $orderSql = '(c.is_online = 0 OR c.online_since IS NULL) ASC, c.online_since ' . $sinceDir . ', c.username ASC';
 }
 // افتراضي: الفعّالين أولاً، ثم الأكبر تاريخ انتهاء
 if ($sortKey === 'active_expire' || !$hasSortParam) {
@@ -2206,7 +2211,7 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'live_online') {
                 $i++;
             }
             $stLive = $pdo->prepare(
-                'SELECT username, is_online, framed_ip, mac_address, daily_traffic, online_ping
+                'SELECT username, is_online, framed_ip, mac_address, daily_traffic, online_ping, online_since
                  FROM sas_users_cache
                  WHERE tenant_id = :t AND username IN (' . implode(',', $ph) . ')'
             );
@@ -2228,6 +2233,10 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'live_online') {
                         (function_exists('sas_ping_user_is_na') && sas_ping_user_is_na($un))
                         || ($pingKnown && $pingMs <= 0)
                     )) ? 1 : 0;
+                    $upTxt = '';
+                    if ($on && !empty($lr['online_since']) && function_exists('sas_ago_label')) {
+                        $upTxt = sas_ago_label($lr['online_since'], (isset($lang) && $lang === 'en'));
+                    }
                     $liveMap[$un] = array(
                         'on' => $on,
                         'ip' => $ip,
@@ -2235,6 +2244,7 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'live_online') {
                         'traf' => $traf,
                         'ping' => ($pingMs > 0) ? $pingMs : null,
                         'ping_na' => $pingNa,
+                        'up' => $upTxt,
                     );
                 }
             }
@@ -2298,7 +2308,7 @@ function sas_sort_link($key, $label, $currentKey, $currentDir, $q, $perPageRaw, 
 {
     if ($currentKey === $key) {
         $nextDir = ($currentDir === 'asc') ? 'desc' : 'asc';
-    } elseif ($key === 'debt' || $key === 'days' || $key === 'id' || $key === 'rent' || $key === 'traf') {
+    } elseif ($key === 'debt' || $key === 'days' || $key === 'id' || $key === 'rent' || $key === 'traf' || $key === 'uptime') {
         $nextDir = 'desc';
     } else {
         $nextDir = 'asc';
@@ -4403,6 +4413,18 @@ body:has(#sasActModal:not(.hidden)) .sidebar-toggle-bar {
 .sas-radius-page #subsTable .sas-fn-rest { display: none; }
 html.sas-ln-off .sas-radius-page #subsTable .sas-fn-rest,
 .sas-radius-page #subsTable.ln-off .sas-fn-rest { display: inline; }
+.sas-radius-page #subsTable th.col-uptime,
+.sas-radius-page #subsTable td.col-uptime {
+  white-space: nowrap;
+  text-align: center !important;
+  width: 52px !important;
+  min-width: 52px !important;
+  max-width: 64px !important;
+  padding: 4px 2px !important;
+  font-size: 11px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
 .sas-radius-page #subsTable .sas-rent-mini {
   position: static;
   flex: 0 0 auto;
@@ -5060,6 +5082,7 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
                 <th class="col-num">#</th>
                 <th class="status-cell col-status" title="<?php echo e($lang === 'en' ? 'Status' : 'الحالة'); ?>"><span class="status-col-ico" aria-hidden="true"><svg viewBox="0 0 16 16" focusable="false"><circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="8" cy="8" r="3.4" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="8" cy="8" r="1.35" fill="currentColor"/></svg></span><span class="sr-only"><?php echo e($lang === 'en' ? 'Status' : 'الحالة'); ?></span></th>
                 <th class="col-ping" title="<?php echo e($lang === 'en' ? 'Ping while online, last connection while offline' : 'البنك للمتصل، وآخر اتصال للفاصل'); ?>">ms</th>
+                <th class="col-uptime" title="<?php echo e($lang === 'en' ? 'Uptime since connect' : 'مدة الاتصال'); ?>"><?php echo sas_sort_link('uptime', $lang === 'en' ? 'Up' : 'ابتايم', $sortKey, $sortDir, $q, $perPageRaw, $subFilter); ?></th>
                 <th class="col-user"><?php echo sas_sort_link('username', $lang === 'en' ? 'Username' : 'اسم الدخول', $sortKey, $sortDir, $q, $perPageRaw, $subFilter); ?></th>
                 <th class="col-ip"><?php echo sas_sort_link('ip', 'IP Address', $sortKey, $sortDir, $q, $perPageRaw, $subFilter); ?></th>
                 <th class="col-mac" title="<?php echo e($lang === 'en' ? 'MAC while online, last MAC while offline' : 'الماك للمتصل، وآخر ماك للفاصل'); ?>">MAC</th>
@@ -5236,6 +5259,12 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
     <div class="cols-check ops-item" data-col-row="ping">
         <span class="cols-handle" draggable="true" title="<?php echo e($lang === 'en' ? 'Drag to reorder' : 'اسحب للترتيب'); ?>">⋮⋮</span>
         <label><input type="checkbox" data-col="ping" checked> PING</label>
+        <button type="button" class="cols-shift" data-dir="-1" aria-label="up">▲</button>
+        <button type="button" class="cols-shift" data-dir="1" aria-label="down">▼</button>
+    </div>
+    <div class="cols-check ops-item" data-col-row="uptime">
+        <span class="cols-handle" draggable="true" title="<?php echo e($lang === 'en' ? 'Drag to reorder' : 'اسحب للترتيب'); ?>">⋮⋮</span>
+        <label><input type="checkbox" data-col="uptime" checked><?php echo e($lang === 'en' ? 'Uptime' : 'ابتايم'); ?></label>
         <button type="button" class="cols-shift" data-dir="-1" aria-label="up">▲</button>
         <button type="button" class="cols-shift" data-dir="1" aria-label="down">▼</button>
     </div>
@@ -5833,7 +5862,7 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
   var liveBusy = false;
   var COLS_KEY = 'sas_table_cols_v1';
   var ORDER_KEY = 'sas_table_col_order_v1';
-  var DEFAULT_COL_ORDER = ['num','status','ping','user','ip','mac','fn','ln','phone','exp','parent','pkg','rent','debt','traf','grace','days','msg'];
+  var DEFAULT_COL_ORDER = ['num','status','ping','uptime','user','ip','mac','fn','ln','phone','exp','parent','pkg','rent','debt','traf','grace','days','msg'];
   function loadLocalCols() {
     try {
       var raw = localStorage.getItem(COLS_KEY);
@@ -8816,9 +8845,17 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
           var trafCell = tr.querySelector('.col-traf');
           if (trafCell && info.traf && trafCell.textContent !== info.traf) trafCell.textContent = info.traf;
           paintPingCell(tr, info);
+          paintUptime(tr, info);
         });
       })
       .catch(function () { liveOnlineBusy = false; });
+  }
+  function paintUptime(tr, info) {
+    if (!tr) return;
+    var cell = tr.querySelector('.col-uptime');
+    if (!cell) return;
+    var txt = (info && info.on && info.up) ? String(info.up) : '—';
+    if (cell.textContent !== txt) cell.textContent = txt;
   }
   function paintPingCell(tr, info) {
     if (!tr || !info || !info.on) return;
@@ -9477,40 +9514,50 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
     function clearPhoneWaMarks(el) {
       var td = el && el.closest ? el.closest('td') : null;
       if (!td) return null;
-      var old = td.querySelectorAll('.wa-miss, .wa-check-spin');
+      var old = td.querySelectorAll('.wa-miss, .wa-check-spin, .wa-box-note');
       for (var i = 0; i < old.length; i++) {
         if (old[i].parentNode) old[i].parentNode.removeChild(old[i]);
       }
+      if (el && el.classList) el.classList.remove('wa-box', 'is-checking', 'is-ok', 'is-bad');
       return td;
+    }
+    function paintPhoneBox(el, state) {
+      if (!el) return;
+      el.classList.add('wa-box');
+      el.classList.remove('is-checking', 'is-ok', 'is-bad');
+      if (state) el.classList.add(state);
     }
     function runPhoneWaCheck(el, phone, id) {
       var td = clearPhoneWaMarks(el);
       if (!td) return;
       var digits = String(phone || '').replace(/\D/g, '');
       if (digits.length < 10) return;
-      var spin = document.createElement('span');
-      spin.className = 'wa-check-spin';
-      spin.setAttribute('title', <?php echo json_encode($lang === 'en' ? 'Checking WhatsApp…' : 'جاري فحص واتساب…'); ?>);
-      spin.setAttribute('aria-label', spin.getAttribute('title'));
-      td.appendChild(spin);
+      paintPhoneBox(el, 'is-checking');
       var url = 'wa_proxy.php?action=check&phone=' + encodeURIComponent(digits)
         + '&sub=' + encodeURIComponent(id || '')
         + '&_=' + Date.now();
+      var noWaTxt = <?php echo json_encode($lang === 'en' ? 'WhatsApp is not available on this number' : 'لا يتوفر واتساب بهذا الرقم'); ?>;
       fetch(url, { credentials: 'same-origin', cache: 'no-store' })
         .then(function (r) { return r.json(); })
         .then(function (data) {
-          if (spin.parentNode) spin.parentNode.removeChild(spin);
-          if (!data || !data.success) return;
-          if (data.exists === false) {
-            var miss = document.createElement('span');
-            miss.className = 'wa-miss';
-            miss.title = <?php echo json_encode($lang === 'en' ? 'Warning: number exists but has no WhatsApp' : 'تحذير: الرقم موجود بس مو على واتساب'); ?>;
-            miss.textContent = '⊘';
-            td.appendChild(miss);
+          if (!data || !data.success) {
+            if (el.classList) el.classList.remove('wa-box', 'is-checking');
+            return;
           }
+          if (data.exists === false) {
+            paintPhoneBox(el, 'is-bad');
+            var note = document.createElement('span');
+            note.className = 'wa-box-note';
+            note.textContent = noWaTxt;
+            td.appendChild(note);
+            if (window.showAppToast) window.showAppToast(noWaTxt, 'error');
+            else if (window.showCornerToast) window.showCornerToast(noWaTxt, 'error');
+            return;
+          }
+          paintPhoneBox(el, 'is-ok');
         })
         .catch(function () {
-          if (spin.parentNode) spin.parentNode.removeChild(spin);
+          if (el.classList) el.classList.remove('wa-box', 'is-checking');
         });
     }
     function saveField(el, field, id, value) {

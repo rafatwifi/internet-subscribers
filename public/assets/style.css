@@ -3640,6 +3640,39 @@ th.status-cell {
   line-height: 1;
   cursor: help;
 }
+.cell-edit.wa-box {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 2px solid #94a3b8;
+  line-height: 1.35;
+}
+.cell-edit.wa-box.is-checking {
+  border-color: #2563eb;
+  animation: wa-box-pulse 0.9s ease-in-out infinite;
+}
+.cell-edit.wa-box.is-ok {
+  animation: none;
+  border-color: #16a34a;
+  box-shadow: 0 0 0 2px rgba(22, 163, 74, .22);
+}
+.cell-edit.wa-box.is-bad {
+  animation: none;
+  border-color: #dc2626;
+  box-shadow: 0 0 0 2px rgba(220, 38, 38, .2);
+}
+.wa-box-note {
+  display: inline-block;
+  margin-inline-start: 6px;
+  color: #b91c1c;
+  font-size: 11px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+@keyframes wa-box-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(37, 99, 235, .12); }
+  50% { box-shadow: 0 0 0 4px rgba(37, 99, 235, .38); }
+}
 .wa-check-spin {
   display: inline-block;
   width: 12px;

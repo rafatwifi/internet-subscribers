@@ -27,6 +27,7 @@ function render_settings_tabs($current = 'general')
     <?php endif; ?>
     <?php if ($can('settings') || $can('devices')): ?>
     <a class="<?php echo $current === 'devices' ? 'on' : ''; ?>" href="settings.php?tab=devices"><?php echo e($isEn ? 'Network devices' : 'أجهزة الشبكة'); ?></a>
+    <a class="<?php echo $current === 'watch' ? 'on' : ''; ?>" href="devices.php?tab=watch"><?php echo e($isEn ? 'Watch & alerts' : 'مراقبة الأجهزة والإشعار'); ?></a>
     <?php endif; ?>
     <?php if ($can('settings')): ?>
     <a class="<?php echo $current === 'whatsapp' ? 'on' : ''; ?>" href="settings.php?tab=whatsapp"><?php echo e(t('settings_whatsapp')); ?></a>

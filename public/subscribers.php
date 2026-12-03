@@ -2561,40 +2561,50 @@ window.DEBT_ENTRY = {
     function clearPhoneWaMarks(el) {
       var td = el && el.closest ? el.closest('td') : null;
       if (!td) return null;
-      var old = td.querySelectorAll('.wa-miss, .wa-check-spin');
+      var old = td.querySelectorAll('.wa-miss, .wa-check-spin, .wa-box-note');
       for (var i = 0; i < old.length; i++) {
         if (old[i].parentNode) old[i].parentNode.removeChild(old[i]);
       }
+      if (el && el.classList) el.classList.remove('wa-box', 'is-checking', 'is-ok', 'is-bad');
       return td;
+    }
+    function paintPhoneBox(el, state) {
+      if (!el) return;
+      el.classList.add('wa-box');
+      el.classList.remove('is-checking', 'is-ok', 'is-bad');
+      if (state) el.classList.add(state);
     }
     function runPhoneWaCheck(el, phone, id) {
       var td = clearPhoneWaMarks(el);
       if (!td) return;
       var digits = String(phone || '').replace(/\D/g, '');
       if (digits.length < 10) return;
-      var spin = document.createElement('span');
-      spin.className = 'wa-check-spin';
-      spin.setAttribute('title', <?php echo json_encode($lang === 'en' ? 'Checking WhatsApp…' : 'جاري فحص واتساب…'); ?>);
-      spin.setAttribute('aria-label', spin.getAttribute('title'));
-      td.appendChild(spin);
+      paintPhoneBox(el, 'is-checking');
       var url = 'wa_proxy.php?action=check&phone=' + encodeURIComponent(digits)
         + '&sub=' + encodeURIComponent(id || '')
         + '&_=' + Date.now();
+      var noWaTxt = <?php echo json_encode($lang === 'en' ? 'WhatsApp is not available on this number' : 'لا يتوفر واتساب بهذا الرقم'); ?>;
       fetch(url, { credentials: 'same-origin', cache: 'no-store' })
         .then(function (r) { return r.json(); })
         .then(function (data) {
-          if (spin.parentNode) spin.parentNode.removeChild(spin);
-          if (!data || !data.success) return;
-          if (data.exists === false) {
-            var miss = document.createElement('span');
-            miss.className = 'wa-miss';
-            miss.title = <?php echo json_encode($lang === 'en' ? 'Warning: number exists but has no WhatsApp' : 'تحذير: الرقم موجود بس مو على واتساب'); ?>;
-            miss.textContent = '⊘';
-            td.appendChild(miss);
+          if (!data || !data.success) {
+            if (el.classList) el.classList.remove('wa-box', 'is-checking');
+            return;
           }
+          if (data.exists === false) {
+            paintPhoneBox(el, 'is-bad');
+            var note = document.createElement('span');
+            note.className = 'wa-box-note';
+            note.textContent = noWaTxt;
+            td.appendChild(note);
+            if (window.showAppToast) window.showAppToast(noWaTxt, 'error');
+            else if (window.showCornerToast) window.showCornerToast(noWaTxt, 'error');
+            return;
+          }
+          paintPhoneBox(el, 'is-ok');
         })
         .catch(function () {
-          if (spin.parentNode) spin.parentNode.removeChild(spin);
+          if (el.classList) el.classList.remove('wa-box', 'is-checking');
         });
     }
     function saveField(el, field, id, value) {

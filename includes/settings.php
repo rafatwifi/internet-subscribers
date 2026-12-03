@@ -463,6 +463,7 @@ function wa_legacy_tpl_field_map()
         'expiry_soon' => 'tpl_expiry_soon',
         'schedule_cut' => 'tpl_schedule_cut',
         'account_created' => 'tpl_account_created',
+        'phone_added' => 'tpl_phone_added',
         'auto_activate_on' => 'tpl_auto_activate_on',
     );
 }
@@ -483,6 +484,7 @@ function wa_default_template_labels($lang = 'ar')
         'unpaid_overdue' => $en ? 'Late after activation' : 'تأخير الدفع بعد التفعيل',
         'schedule_cut' => $en ? 'Cut after grace' : 'قطع بعد انتهاء السماح',
         'account_created' => $en ? 'Account created' : 'إنشاء حساب',
+        'phone_added' => $en ? 'Phone number added' : 'إضافة رقم الهاتف',
         'auto_activate_on' => $en ? 'Auto-activate enabled' : 'تفعيل التجديد التلقائي',
     );
 }
@@ -608,6 +610,17 @@ function apply_settings_to_config($config, $settings)
                 : 'تفعيل آجل + ديون قديمة';
         }
     }
+    if (!isset($config['templates']['phone_added'])
+        || trim((string) $config['templates']['phone_added']) === '') {
+        $config['templates']['phone_added'] =
+            "تمت إضافة رقم الهاتف بنجاح.\nشركة واي فاي لخدمات الانترنت";
+        if (empty($config['template_labels']['phone_added'])) {
+            $labs = wa_default_template_labels($langTpl);
+            $config['template_labels']['phone_added'] = isset($labs['phone_added'])
+                ? $labs['phone_added']
+                : 'إضافة رقم الهاتف';
+        }
+    }
     if (!isset($config['templates']['account_created'])
         || trim((string) $config['templates']['account_created']) === '') {
         $config['templates']['account_created'] =
@@ -638,6 +651,7 @@ function apply_settings_to_config($config, $settings)
         'reminder_auto' => 'debt_remind',
         'schedule_cut' => 'schedule_cut',
         'account_created' => 'account_created',
+        'phone_added' => 'phone_added',
         'card_transfer' => '',
         'card_pull' => '',
     );

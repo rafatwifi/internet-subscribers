@@ -25,6 +25,13 @@ function ensure_sas_users_cache_table($pdo)
     } catch (Exception $e) {
     }
     try {
+        $sinceCol = $pdo->query("SHOW COLUMNS FROM sas_users_cache LIKE 'online_since'")->fetch();
+        if (!$sinceCol) {
+            $pdo->exec('ALTER TABLE sas_users_cache ADD COLUMN online_since DATETIME NULL DEFAULT NULL');
+        }
+    } catch (Exception $e) {
+    }
+    try {
         $macCol = $pdo->query("SHOW COLUMNS FROM sas_users_cache LIKE 'mac_address'")->fetch();
         if (!$macCol) {
             $pdo->exec('ALTER TABLE sas_users_cache ADD COLUMN mac_address VARCHAR(32) NULL DEFAULT NULL');
@@ -157,6 +164,7 @@ function ensure_sas_users_cache_table($pdo)
         'daily_traffic' => 'VARCHAR(60) NULL DEFAULT NULL',
         'framed_ip' => 'VARCHAR(45) NULL DEFAULT NULL',
         'online_ping' => 'SMALLINT UNSIGNED NULL DEFAULT NULL',
+        'online_since' => 'DATETIME NULL DEFAULT NULL',
         'mac_address' => 'VARCHAR(32) NULL DEFAULT NULL',
         'sas_missing' => 'TINYINT(1) NOT NULL DEFAULT 0',
     );
@@ -2273,6 +2281,25 @@ function sas_refresh_online_flags($pdo, $config)
                 } catch (Exception $eProvUp) {
                     // لا تحدّث كل المزودين — تجاهل عند فشل الشرط الآمن
                 }
+            }
+        }
+        if (!$skipOnlineWipe) {
+            try {
+                $pdo->exec(
+                    "UPDATE sas_users_cache SET online_since = NOW()
+                     WHERE tenant_id = " . (int) $tidOnline . "
+                       AND is_online = 1
+                       AND online_since IS NULL
+                       AND IFNULL(provider, 'sas') <> 'earthlink'"
+                );
+                $pdo->exec(
+                    "UPDATE sas_users_cache SET online_since = NULL
+                     WHERE tenant_id = " . (int) $tidOnline . "
+                       AND is_online = 0
+                       AND online_since IS NOT NULL
+                       AND IFNULL(provider, 'sas') <> 'earthlink'"
+                );
+            } catch (Exception $eSince) {
             }
         }
         $radDir = dirname(__DIR__) . '/storage/cache';
@@ -8752,6 +8779,11 @@ function sas_render_table_row($row, $n, $config, $lang)
         }
     }
     $html .= '<td class="col-ping">' . $pingHtml . '</td>';
+    $upTxt = '—';
+    if ($isOnline && !empty($row['online_since'])) {
+        $upTxt = sas_ago_label($row['online_since'], $lang === 'en');
+    }
+    $html .= '<td class="col-uptime ltr" dir="ltr">' . e($upTxt) . '</td>';
     $copyTip = $lang === 'en' ? 'Copy username' : 'نسخ اسم الدخول';
     $coLogoHtml = '';
     $coIdRow = isset($row['company_id']) ? (int) $row['company_id'] : 0;
@@ -8818,10 +8850,6 @@ function sas_render_table_row($row, $n, $config, $lang)
         ? ($lang === 'en' ? 'Connected MAC' : 'ماك الاتصال الحالي')
         : ($lang === 'en' ? 'Last MAC' : 'آخر ماك');
     $html .= '<td class="col-mac" dir="ltr" title="' . e($macTitle) . '">' . ($macShow !== '' ? e($macShow) : '—') . '</td>';
-    $rentBadge = '';
-    if (function_exists('subscriber_has_rental') && subscriber_has_rental($rentSub) && function_exists('rental_badge_html')) {
-        $rentBadge = rental_badge_html($rentSub);
-    }
     $lnExtra = '';
     if ($ln !== '' && ($fnText === '' || (function_exists('mb_strpos') ? mb_strpos($fnText, $ln, 0, 'UTF-8') === false : strpos($fnText, $ln) === false))) {
         $lnExtra = $ln;
@@ -8832,12 +8860,11 @@ function sas_render_table_row($row, $n, $config, $lang)
     $fullName = trim($fnText . ' ' . $lnExtra);
     $fnFull = ($fnText !== '' ? $fnText : $fullName);
     $lnFull = ($ln !== '' ? $ln : '');
-    $html .= '<td class="col-fn"><span class="sas-fn-wrap' . ($rentBadge !== '' ? ' has-rent' : '') . '">'
+    $html .= '<td class="col-fn"><span class="sas-fn-wrap">'
         . '<a class="sas-link sas-fn-link" href="' . e($detailUrl) . '" title="' . e($fullName) . '">'
         . '<span class="sas-fn-text" data-full="' . e($fnFull) . '">' . e($fnFull) . '</span>'
         . ($lnExtra !== '' ? '<span class="sas-fn-rest" data-full="' . e($lnExtra) . '"> ' . e($lnExtra) . '</span>' : '')
         . '</a>'
-        . ($rentBadge !== '' ? '<span class="sas-rent-mini" title="' . e($rentDevName) . '">' . $rentBadge . '</span>' : '')
         . '</span></td>';
     $html .= '<td class="col-ln"><span class="cell-edit" tabindex="0" data-edit="lastname" data-allow-empty="1" data-id="'
         . e($username) . '" data-value="' . e($ln) . '" data-full="' . e($lnFull !== '' ? $lnFull : '-') . '" title="'

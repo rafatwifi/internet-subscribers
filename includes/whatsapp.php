@@ -2537,6 +2537,130 @@ function message_log_live_html($row, $lang = 'ar')
         . '<b>' . e($pack['label']) . '</b></span>';
 }
 
+function wa_phone_added_body($pdo, $subscriberId, $config)
+{
+    $name = '';
+    $subscriberId = (int) $subscriberId;
+    if ($pdo && $subscriberId > 0) {
+        try {
+            $st = $pdo->prepare('SELECT name FROM subscribers WHERE id = :id LIMIT 1');
+            $st->execute(array(':id' => $subscriberId));
+            $name = trim((string) $st->fetchColumn());
+        } catch (Exception $e) {
+            $name = '';
+        }
+    }
+    $default = "تمت إضافة رقم الهاتف بنجاح.\nشركة واي فاي لخدمات الانترنت";
+    if (!is_array($config)) {
+        return ($name !== '' ? ("مرحباً " . $name . "\n") : '') . $default;
+    }
+    $key = '';
+    if (isset($config['wa_cases']['phone_added'])) {
+        $key = trim((string) $config['wa_cases']['phone_added']);
+    }
+    if ($key !== '' && function_exists('wa_template_is_on') && !wa_template_is_on($config, $key)) {
+        return '';
+    }
+    $tpl = '';
+    if ($key !== '' && isset($config['templates'][$key])) {
+        $tpl = trim((string) $config['templates'][$key]);
+    }
+    if ($tpl === '' && isset($config['templates']['phone_added'])) {
+        $tpl = trim((string) $config['templates']['phone_added']);
+    }
+    if ($tpl === '') {
+        $tpl = $default;
+    }
+    if (function_exists('tpl_fill')) {
+        return tpl_fill($tpl, array('name' => $name));
+    }
+    return str_replace('{name}', $name, $tpl);
+}
+
+/** بعد ما يتأكد الرقم على واتساب: رسالة واحدة، وجدولة خفيفة للفاشل القديم. */
+function wa_phone_verified_followup($pdo, $subscriberId, $phone, $config)
+{
+    $subscriberId = (int) $subscriberId;
+    $out = array('welcome' => 0, 'queued' => 0);
+    if ($subscriberId <= 0 || !$pdo || !is_array($config)) {
+        return $out;
+    }
+    $phone = function_exists('normalize_phone') ? normalize_phone($phone) : preg_replace('/\D+/', '', (string) $phone);
+    if ($phone === '') {
+        return $out;
+    }
+    try {
+        $dup = $pdo->prepare(
+            "SELECT id FROM message_logs
+             WHERE subscriber_id = :sid AND message_type = 'phone_added' AND phone = :phone
+               AND success = 1 AND created_at >= DATE_SUB(NOW(), INTERVAL 1 DAY)
+             LIMIT 1"
+        );
+        $dup->execute(array(':sid' => $subscriberId, ':phone' => $phone));
+        $already = (int) $dup->fetchColumn();
+    } catch (Exception $e) {
+        $already = 0;
+    }
+    if ($already <= 0 && function_exists('whatsapp_send')) {
+        $body = wa_phone_added_body($pdo, $subscriberId, $config);
+        if ($body !== '') {
+            $send = whatsapp_send($config, $phone, $body, 'phone_added', function_exists('whatsapp_session_id') ? whatsapp_session_id() : '');
+            if (function_exists('log_message')) {
+                log_message($pdo, $subscriberId, $send);
+            }
+            if (!empty($send['success'])) {
+                $out['welcome'] = 1;
+            }
+        }
+    }
+    try {
+        $st = $pdo->prepare(
+            "SELECT id FROM message_logs
+             WHERE subscriber_id = :sid AND success = 0
+               AND message_type NOT IN ('wa_check', 'phone_added')
+               AND created_at >= DATE_SUB(NOW(), INTERVAL 45 DAY)
+             ORDER BY id DESC
+             LIMIT 8"
+        );
+        $st->execute(array(':sid' => $subscriberId));
+        $ids = $st->fetchAll(PDO::FETCH_COLUMN);
+    } catch (Exception $e) {
+        $ids = array();
+    }
+    if ($ids) {
+        $mark = $pdo->prepare(
+            "UPDATE message_logs
+             SET phone = :phone, retry_hold = NULL, queued_at = NULL,
+                 next_retry_at = :next, attempt = IF(attempt >= 3, 1, attempt),
+                 response_json = 'phone_changed_retry'
+             WHERE id = :id AND success = 0"
+        );
+        $i = 0;
+        foreach ($ids as $id) {
+            $id = (int) $id;
+            if ($id <= 0) {
+                continue;
+            }
+            $nextAt = date('Y-m-d H:i:s', time() + 8 + ($i * 12));
+            try {
+                $mark->execute(array(':phone' => $phone, ':next' => $nextAt, ':id' => $id));
+                if ($mark->rowCount() > 0) {
+                    $out['queued']++;
+                    $i++;
+                }
+            } catch (Exception $e) {
+            }
+        }
+        if ($out['queued'] > 0 && function_exists('wa_retry_due_batch')) {
+            try {
+                @wa_retry_due_batch($pdo, $config, 1);
+            } catch (Exception $e) {
+            }
+        }
+    }
+    return $out;
+}
+
 /**
  * نتيجة فحص الرقم على واتساب (بدون إرسال): يحفظها عشان علامة ⊘ تظهر/تختفي بعد تحديث الصفحة.
  */
@@ -2576,6 +2700,8 @@ function wa_apply_phone_check_result($pdo, $subscriberId, $phone, $exists)
                  LIMIT 40"
             );
             $st->execute(array(':sid' => $subscriberId));
+            $cfg = (isset($GLOBALS['config']) && is_array($GLOBALS['config'])) ? $GLOBALS['config'] : array();
+            $GLOBALS['wa_phone_check_extra'] = wa_phone_verified_followup($pdo, $subscriberId, $phone, $cfg);
             return true;
         }
         $resp = json_encode(array(
@@ -2753,15 +2879,15 @@ function wa_on_subscriber_phone_changed($pdo, $subscriberId, $oldPhone, $newPhon
     $mark = $pdo->prepare(
         "UPDATE message_logs
          SET phone = :phone,
-             retry_hold = NULL,
+             retry_hold = 'wait_check',
              queued_at = NULL,
-             next_retry_at = :next,
+             next_retry_at = NULL,
              attempt = IF(attempt >= 3, 1, attempt),
              fail_reason = '',
              response_json = :resp
-         WHERE id = :id AND success = 0"
+         WHERE id = :id AND success = 0
+           AND message_type NOT IN ('wa_check', 'phone_added')"
     );
-    $slot = 0;
     foreach ($rows as $row) {
         $id = (int) $row['id'];
         if ($id <= 0) {
@@ -2771,24 +2897,15 @@ function wa_on_subscriber_phone_changed($pdo, $subscriberId, $oldPhone, $newPhon
         if ($hold === 'dup') {
             continue;
         }
-        $nextAt = date('Y-m-d H:i:s', time() + ($slot * 4));
         try {
             $mark->execute(array(
                 ':phone' => $newPhone,
-                ':next' => $nextAt,
                 ':resp' => 'phone_changed_retry',
                 ':id' => $id,
             ));
             if ($mark->rowCount() > 0) {
                 $released++;
-                $slot++;
             }
-        } catch (Exception $e) {
-        }
-    }
-    if ($released > 0 && function_exists('wa_retry_due_batch') && isset($GLOBALS['config'])) {
-        try {
-            @wa_retry_due_batch($pdo, $GLOBALS['config'], 2);
         } catch (Exception $e) {
         }
     }
@@ -3780,6 +3897,7 @@ function wa_case_labels($lang = 'ar')
         'expiry_soon' => $en ? 'Expiry soon (auto cron)' : 'قرب الانتهاء (تلقائي)',
         'schedule_cut' => $en ? 'Auto-cut after grace' : 'القطع التلقائي بعد السماح',
         'account_created' => $en ? 'New account created' : 'إنشاء حساب جديد',
+        'phone_added' => $en ? 'Phone number added' : 'إضافة رقم الهاتف',
         'card_transfer' => $en ? 'Card transfer to an agent' : 'تحويل كروت لوكيل',
         'card_pull' => $en ? 'Pull cards from an agent' : 'سحب كروت من وكيل',
         'auto_activate_on' => $en ? 'Auto-activate enabled' : 'تفعيل التجديد التلقائي',
@@ -3913,6 +4031,15 @@ function wa_system_cases($lang = 'ar')
                         : 'تُرسل تلقائياً عند إنشاء مشترك ساس جديد (يلزم رقم هاتف).',
                     'required' => false,
                 ),
+                array(
+                    'key' => 'phone_added',
+                    'label' => isset($labels['phone_added']) ? $labels['phone_added'] : ($en ? 'Phone number added' : 'إضافة رقم الهاتف'),
+                    'vars' => '{name}',
+                    'hint' => $en
+                        ? 'Test notice after a new phone is saved and WhatsApp is confirmed. Edit the text in templates.'
+                        : 'رسالة تجريبية بعد حفظ رقم جديد والتأكد أنه على واتساب. النص قابل للتعديل من القوالب.',
+                    'required' => false,
+                ),
             ),
         ),
         array(
@@ -3958,7 +4085,7 @@ function wa_system_cases($lang = 'ar')
 function wa_case_optional($case)
 {
     return $case === 'card_transfer' || $case === 'card_pull'
-        || $case === 'account_created' || $case === 'auto_activate_on';
+        || $case === 'account_created' || $case === 'auto_activate_on' || $case === 'phone_added';
 }
 
 function wa_case_issue_message($issue, $caseLabel, $lang = 'ar')
@@ -4033,6 +4160,7 @@ function wa_case_template_key($config, $case)
         'expiry_soon' => 'expiry_soon',
         'schedule_cut' => 'schedule_cut',
         'account_created' => 'account_created',
+        'phone_added' => 'phone_added',
         'auto_activate_on' => 'auto_activate_on',
     );
     return isset($fallback[$case]) ? $fallback[$case] : $case;

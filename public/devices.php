@@ -13,6 +13,11 @@ if (function_exists('devices_system_is_on') && !devices_system_is_on()) {
 ensure_network_devices_schema($pdo);
 $isEn = (isset($lang) && $lang === 'en');
 
+if (isset($_GET['tab']) && (string) $_GET['tab'] === 'watch') {
+    require __DIR__ . '/device_watch_ui.php';
+    exit;
+}
+
 if (isset($_GET['ajax'])) {
     header('Content-Type: application/json; charset=utf-8');
     $op = (string) $_GET['ajax'];
@@ -64,19 +69,7 @@ if (isset($_GET['ajax'])) {
             'status' => isset($_GET['status']) ? (string) $_GET['status'] : '',
             'agent' => isset($_GET['agent']) ? (string) $_GET['agent'] : '',
         );
-        $doPoll = isset($_GET['poll']) && (string) $_GET['poll'] === '1';
         $rows = devices_list($pdo, $filters);
-        if ($doPoll) {
-            $n = 0;
-            foreach ($rows as $row) {
-                devices_poll($pdo, $row);
-                $n++;
-                if ($n >= 20) {
-                    break;
-                }
-            }
-            $rows = devices_list($pdo, $filters);
-        }
         $out = array();
         foreach ($rows as $r) {
             $out[] = devices_row_public($r);
@@ -86,6 +79,35 @@ if (isset($_GET['ajax'])) {
             'rows' => $out,
             'stats' => devices_count_by_status($pdo),
         ));
+        exit;
+    }
+    if ($op === 'clients') {
+        $id = isset($_GET['id']) ? (int) $_GET['id'] : 0;
+        $row = devices_get($pdo, $id);
+        if (!$row) {
+            echo json_encode(array('ok' => false));
+            exit;
+        }
+        if (!isset($_GET['poll']) || (string) $_GET['poll'] !== '0') {
+            devices_poll($pdo, $row);
+            $row = devices_get($pdo, $id);
+        }
+        $pub = $row ? devices_row_public($row) : array();
+        $clients = devices_clients_for($pdo, $id, false);
+        $outC = array();
+        foreach ($clients as $c) {
+            $outC[] = array(
+                'name' => isset($c['sta_name']) ? (string) $c['sta_name'] : '',
+                'mac' => isset($c['mac']) ? (string) $c['mac'] : '',
+                'signal' => isset($c['signal_dbm']) && $c['signal_dbm'] !== null && $c['signal_dbm'] !== '' ? (float) $c['signal_dbm'] : null,
+                'ccq' => isset($c['ccq']) && $c['ccq'] !== null && $c['ccq'] !== '' ? (float) $c['ccq'] : null,
+                'sinr' => isset($c['sinr']) && $c['sinr'] !== null && $c['sinr'] !== '' ? (float) $c['sinr'] : null,
+                'uptime' => isset($c['uptime_txt']) ? (string) $c['uptime_txt'] : '',
+                'online' => !empty($c['online']) ? 1 : 0,
+                'last_seen' => isset($c['last_seen_at']) ? (string) $c['last_seen_at'] : '',
+            );
+        }
+        echo json_encode(array('ok' => true, 'device' => $pub, 'clients' => $outC));
         exit;
     }
     echo json_encode(array('ok' => false, 'error' => 'bad_op'));
@@ -101,12 +123,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     if ($action === 'save') {
         $id = (int) post('id', '0');
-        $devType = post('device_type', 'nanostation');
+        $devType = post('device_type', 'ubiquiti');
         $fields = array(
             'name' => post('name', ''),
             'device_type' => $devType,
             'device_role' => post('device_role', 'ap'),
             'mgmt_ip' => post('mgmt_ip', ''),
+            'mgmt_port' => (int) post('mgmt_port', '0'),
             'username' => ($devType === 'mimosa') ? '' : post('username', ''),
             'password' => post('password', ''),
             'mac' => '',
@@ -145,6 +168,109 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         flash('error', $msg);
         redirect('devices.php' . ($id > 0 ? ('?edit=' . $id) : '?new=1'));
+    }
+
+    if ($action === 'discover') {
+        $hits = array();
+        $err = 'ip';
+        if (function_exists('devices_scan_range')) {
+            list($hits, $err) = devices_scan_range(
+                $pdo,
+                post('device_type', 'ubiquiti'),
+                post('range_from', ''),
+                post('range_to', ''),
+                post('username', ''),
+                post('password', ''),
+                (int) post('mgmt_port', '0')
+            );
+        }
+        if ($err !== '') {
+            flash('error', $isEn ? 'Check the IP range' : 'تأكد من رنج الآيبي');
+            redirect('devices.php?new=1');
+        }
+        $_SESSION['dev_scan'] = array(
+            'type' => function_exists('devices_canonical_type') ? devices_canonical_type(post('device_type', 'ubiquiti')) : post('device_type', 'ubiquiti'),
+            'port' => (int) post('mgmt_port', '0'),
+            'user' => post('username', ''),
+            'pass' => post('password', ''),
+            'role' => post('device_role', 'ap'),
+            'hits' => $hits,
+        );
+        if (!$hits) {
+            flash('error', $isEn ? 'Nothing answered on that range' : 'ماكو جهاز رد على هذا الرنج');
+        }
+        redirect('devices.php?new=1&found=1');
+    }
+
+    if ($action === 'add_found') {
+        $scan = (isset($_SESSION['dev_scan']) && is_array($_SESSION['dev_scan'])) ? $_SESSION['dev_scan'] : array();
+        $allowed = array();
+        if (!empty($scan['hits']) && is_array($scan['hits'])) {
+            foreach ($scan['hits'] as $h) {
+                if (!empty($h['ip']) && empty($h['exists'])) {
+                    $allowed[(string) $h['ip']] = $h;
+                }
+            }
+        }
+        $picked = (isset($_POST['pick']) && is_array($_POST['pick'])) ? $_POST['pick'] : array();
+        $names = (isset($_POST['dev_name']) && is_array($_POST['dev_name'])) ? $_POST['dev_name'] : array();
+        $devType = function_exists('devices_canonical_type')
+            ? devices_canonical_type(post('device_type', isset($scan['type']) ? $scan['type'] : 'ubiquiti'))
+            : post('device_type', 'ubiquiti');
+        $n = 0;
+        foreach ($picked as $ipRaw) {
+            $ip = trim((string) $ipRaw);
+            if ($ip === '' || !isset($allowed[$ip])) {
+                continue;
+            }
+            $nameKey = str_replace('.', '_', $ip);
+            $name = isset($names[$nameKey]) ? trim((string) $names[$nameKey]) : '';
+            if ($name === '') {
+                $name = $ip;
+            }
+            list($ok) = devices_save($pdo, 0, array(
+                'name' => $name,
+                'device_type' => $devType,
+                'device_role' => post('device_role', 'ap'),
+                'mgmt_ip' => $ip,
+                'mgmt_port' => (int) post('mgmt_port', '0'),
+                'username' => ($devType === 'mimosa') ? '' : post('username', ''),
+                'password' => post('password', ''),
+                'mac' => '',
+                'notes' => post('notes', ''),
+                'agent_user_id' => (int) post('agent_user_id', '0'),
+            ));
+            if ($ok) {
+                $n++;
+            }
+        }
+        unset($_SESSION['dev_scan']);
+        flash($n > 0 ? 'success' : 'error', $n > 0
+            ? (($isEn ? 'Added ' : 'انضاف ') . (int) $n)
+            : ($isEn ? 'Nothing selected' : 'ما اخترت جهاز'));
+        redirect('devices.php');
+    }
+
+    if ($action === 'delete_many') {
+        $ids = (isset($_POST['ids']) && is_array($_POST['ids'])) ? $_POST['ids'] : array();
+        $n = 0;
+        foreach ($ids as $idRaw) {
+            $id = (int) $idRaw;
+            if ($id <= 0) {
+                continue;
+            }
+            $row = devices_get($pdo, $id);
+            if ($row && devices_delete($pdo, $id)) {
+                if (function_exists('activity_log')) {
+                    activity_log($pdo, 0, 'network_device', $id, 'device_delete', 'حذف جهاز: ' . $row['name'], $row['mgmt_ip']);
+                }
+                $n++;
+            }
+        }
+        flash($n > 0 ? 'success' : 'error', $n > 0
+            ? (($isEn ? 'Deleted ' : 'انحذف ') . (int) $n)
+            : ($isEn ? 'Nothing selected' : 'ما اخترت جهاز'));
+        redirect('devices.php');
     }
 
     if ($action === 'delete') {
@@ -270,6 +396,7 @@ $filters = array(
     'agent' => $filterAgent,
 );
 $rows = devices_list($pdo, $filters);
+$clientHits = ($q !== '' && function_exists('devices_client_search')) ? devices_client_search($pdo, $q) : array();
 $stats = devices_count_by_status($pdo);
 $agents = devices_agents_for_select($pdo);
 $types = devices_types();
@@ -291,7 +418,8 @@ $linkedSubs = ($viewRow && function_exists('devices_subscribers_for_device'))
 $formRow = $editRow ? $editRow : array(
     'id' => 0,
     'name' => '',
-    'device_type' => 'nanostation',
+    'device_type' => 'ubiquiti',
+    'mgmt_port' => 0,
     'device_role' => 'ap',
     'mgmt_ip' => '',
     'username' => '',
@@ -308,6 +436,10 @@ if (function_exists('is_agent_user') && is_agent_user() && function_exists('curr
 }
 $showForm = $isNew || $editRow;
 $detailOnly = ($viewRow && !$showForm);
+$scan = (isset($_GET['found']) && isset($_SESSION['dev_scan']) && is_array($_SESSION['dev_scan']))
+    ? $_SESSION['dev_scan']
+    : array();
+$scanHits = (!empty($scan['hits']) && is_array($scan['hits'])) ? $scan['hits'] : array();
 
 render_header($detailOnly
     ? (($isEn ? 'Device · ' : 'جهاز · ') . $viewRow['name'])
@@ -370,6 +502,41 @@ render_header($detailOnly
 }
 .dev-live-bar .live-chip.is-on{ background:#16a34a; border-color:#16a34a; color:#fff; }
 .dev-live-bar .live-chip.is-mid{ background:#0ea5e9; border-color:#0ea5e9; color:#fff; }
+.dw-tabs{ display:flex; gap:6px; margin:0 0 8px; flex-wrap:wrap; }
+.dw-tabs a{ display:inline-flex; align-items:center; min-height:30px; padding:0 12px; border-radius:9px; background:#fff; border:1px solid #e2e8f0; color:#334155; font-size:12px; font-weight:800; text-decoration:none; }
+.dw-tabs a.on{ background:#0f172a; color:#fff; border-color:#0f172a; }
+.dev-board{ margin:0 -8px 0; min-height:calc(100vh - 108px); background:#fff; border:1px solid #e6ebf2; border-radius:14px; display:flex; flex-direction:column; overflow:hidden; }
+.dev-board-bar{ display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 14px; border-bottom:1px solid #eef2f6; }
+.dev-board-bar h2{ margin:0; font-size:16px; font-weight:800; }
+.dev-board-bar h2 small{ font-weight:700; color:#64748b; margin-inline-start:6px; }
+.dev-search-anchor{ position:relative; }
+.dev-search-btn{ border:0; background:#0f172a; color:#fff; border-radius:10px; min-height:36px; padding:0 16px; font-weight:800; cursor:pointer; }
+.dev-search-pop{ display:none; position:absolute; top:calc(100% + 6px); inset-inline-end:0; z-index:50; width:min(380px, calc(100vw - 24px)); background:#fff; border:1px solid #e2e8f0; border-radius:12px; box-shadow:0 16px 40px rgba(15,23,42,.14); padding:12px; max-height:min(70vh, 520px); overflow:auto; }
+.dev-search-pop.is-open{ display:block; }
+.dev-search-pop label{ display:block; font-size:12px; font-weight:800; margin:8px 0 4px; }
+.dev-search-pop input,.dev-search-pop select{ width:100%; min-height:36px; border:1px solid #d8dee8; border-radius:8px; padding:6px 10px; font:inherit; font-weight:700; box-sizing:border-box; }
+.dev-pop-acts{ display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
+.dev-pop-acts a,.dev-pop-acts button{ border:1px solid #e2e8f0; background:#f8fafc; border-radius:8px; padding:6px 10px; font-size:12px; font-weight:800; color:#0f172a; text-decoration:none; cursor:pointer; }
+.dev-col-row{ display:flex; align-items:center; gap:6px; margin-top:6px; font-size:13px; font-weight:700; }
+.dev-col-row button{ border:0; background:#f1f5f9; border-radius:6px; width:22px; height:22px; cursor:pointer; font-weight:800; }
+.dev-board-table{ flex:1; overflow:auto; }
+#devGrid{ width:100%; border-collapse:collapse; min-width:720px; }
+#devGrid th,#devGrid td{ padding:8px 10px; border-bottom:1px solid #f1f5f9; font-size:13px; white-space:nowrap; text-align:start; vertical-align:middle; }
+#devGrid th{ position:sticky; top:0; background:#f8fafc; font-size:12px; font-weight:800; color:#64748b; z-index:2; }
+#devGrid .dev-name{ font-weight:800; color:#1d4ed8; text-decoration:none; }
+.dev-clients{ border:0; background:transparent; color:#1d4ed8; font-weight:800; cursor:pointer; padding:0; font-size:14px; }
+.dev-eth-bad{ color:#be123c; font-weight:800; }
+.dev-subrow td{ background:#f8fafc; white-space:normal; }
+.dev-mini{ width:100%; border-collapse:collapse; min-width:640px; }
+.dev-mini th,.dev-mini td{ padding:6px 8px; border-bottom:1px solid #e8eef5; font-size:12px; text-align:start; }
+.dev-mini tr.is-off td{ color:#94a3b8; }
+.dev-hits{ border-bottom:1px solid #eef2f6; padding:8px 12px; overflow:auto; }
+.dev-hits h3{ margin:0 0 6px; font-size:13px; }
+@media (max-width:760px){
+  .dev-board{ margin:0 -4px; border-radius:10px; min-height:calc(100vh - 88px); }
+  .dev-search-pop{ position:fixed; inset-inline:12px; top:64px; width:auto; }
+  #devGrid{ min-width:640px; }
+}
 .dev-detail-top{
   display:flex; justify-content:space-between; gap:12px; flex-wrap:wrap; align-items:center;
   margin:0 0 14px;
@@ -487,6 +654,7 @@ render_header($detailOnly
 <div class="dev-grid4">
     <div class="dev-mini"><b><?php echo e($isEn ? 'Noise' : 'النويز'); ?></b><span id="devNoise"><?php echo e($noiseNum !== null ? ($noiseNum . ' dBm') : '—'); ?></span></div>
     <div class="dev-mini"><b><?php echo e($isEn ? 'Frequency' : 'التردد'); ?></b><span id="devFreq"><?php echo e($freqNum !== null ? ($freqNum . ' MHz') : '—'); ?></span></div>
+    <div class="dev-mini"><b>Uptime</b><span id="devUptime">—</span></div>
     <div class="dev-mini"><b><?php echo e($isEn ? 'Load' : 'الحمل'); ?></b><span id="devLoad"><?php echo e(($viewRow['load_pct'] !== null && $viewRow['load_pct'] !== '') ? ($viewRow['load_pct'] . '%') : '—'); ?></span></div>
     <div class="dev-mini"><b><?php echo e($isEn ? 'Login' : 'الدخول'); ?></b><span id="devLogin"><?php echo e(devices_login_label($vLogin, $lang)); ?></span></div>
 </div>
@@ -499,6 +667,15 @@ render_header($detailOnly
     <canvas id="devSpectrum" width="960" height="220"></canvas>
 </div>
 
+<div class="panel glass-panel" style="margin:0 0 12px">
+    <h3 style="margin:0 0 8px;font-size:15px">Ethernet</h3>
+    <div class="table-wrap">
+        <table class="table-compact">
+            <thead><tr><th><?php echo e($isEn ? 'Port' : 'المنفذ'); ?></th><th><?php echo e($isEn ? 'State' : 'الحالة'); ?></th><th><?php echo e($isEn ? 'Speed' : 'السرعة'); ?></th></tr></thead>
+            <tbody id="devEthBody"><tr><td colspan="3">—</td></tr></tbody>
+        </table>
+    </div>
+</div>
 <div class="panel glass-panel" style="margin:0 0 12px">
     <h3 style="margin:0 0 8px;font-size:15px"><?php echo e($isEn ? 'Connected stations' : 'المحطات المتصلة'); ?></h3>
     <div class="table-wrap">
@@ -668,6 +845,19 @@ render_header($detailOnly
     setTxt('devRatesSub', ((d.tx_rate || '—') + ' / ' + (d.rx_rate || '—')) + ' Mbps');
     setTxt('devNoise', d.noise_dbm != null ? (d.noise_dbm + ' dBm') : '—');
     setTxt('devFreq', d.freq_mhz != null ? (d.freq_mhz + ' MHz') : '—');
+    var upShow = live.uptime || (live.uptime_sec != null ? (live.uptime_sec + 's') : '—');
+    setTxt('devUptime', upShow);
+    var ethBox = document.getElementById('devEthBody');
+    if (ethBox) {
+      var eths = live.ethernet || [];
+      if (!eths.length) {
+        ethBox.innerHTML = '<tr><td colspan="3">—</td></tr>';
+      } else {
+        ethBox.innerHTML = eths.map(function (x) {
+          return '<tr><td>' + esc(x.name || '') + '</td><td>' + (x.up ? 'up' : 'down') + '</td><td>' + esc(x.speed || '') + '</td></tr>';
+        }).join('');
+      }
+    }
     setTxt('devLoad', d.load_pct != null ? (d.load_pct + '%') : '—');
     setTxt('devLogin', (data.labels && data.labels.login) ? data.labels.login : '—');
     setTxt('devPingSub', d.ping_ms != null ? (d.ping_ms + ' ms') : '—');
@@ -730,7 +920,6 @@ render_header($detailOnly
       });
   }
   tick();
-  setInterval(tick, 3000);
 })();
 </script>
 <?php
@@ -739,141 +928,188 @@ render_header($detailOnly
 endif;
 ?>
 
-<div class="dev-stats" id="devStats">
-    <div class="dev-stat"><b id="stTotal"><?php echo (int) $stats['total']; ?></b><span><?php echo e($isEn ? 'Total' : 'المجموع'); ?></span></div>
-    <div class="dev-stat is-ok"><b id="stOk"><?php echo (int) $stats['ok']; ?></b><span><?php echo e(devices_status_label('ok', $lang)); ?></span></div>
-    <div class="dev-stat is-full"><b id="stFull"><?php echo (int) $stats['full_load']; ?></b><span><?php echo e(devices_status_label('full_load', $lang)); ?></span></div>
-    <div class="dev-stat is-timeout"><b id="stTimeout"><?php echo (int) $stats['timeout']; ?></b><span><?php echo e(devices_status_label('timeout', $lang)); ?></span></div>
-    <div class="dev-stat is-off"><b id="stOff"><?php echo (int) $stats['offline']; ?></b><span><?php echo e(devices_status_label('offline', $lang)); ?></span></div>
+<?php if (!$showForm): ?>
+<?php
+$exportQs = 'devices.php?export=1';
+if ($q !== '') { $exportQs .= '&q=' . rawurlencode($q); }
+if ($filterType !== '') { $exportQs .= '&type=' . rawurlencode($filterType); }
+if ($filterRole !== '') { $exportQs .= '&role=' . rawurlencode($filterRole); }
+if ($filterStatus !== '') { $exportQs .= '&status=' . rawurlencode($filterStatus); }
+if ($filterAgent !== '') { $exportQs .= '&agent=' . rawurlencode($filterAgent); }
+$colDefs = array(
+    'name' => $isEn ? 'Name' : 'اسم المرسلة',
+    'ip' => 'IP',
+    'cpu' => $isEn ? 'CPU' : 'المعالج',
+    'ram' => 'RAM',
+    'up' => $isEn ? 'Uptime' : 'ابتايم',
+    'eth' => $isEn ? 'Ethernet' : 'إيثرنت',
+    'clients' => $isEn ? 'Clients' : 'المتصلين',
+);
+?>
+<div class="dw-tabs">
+    <a class="on" href="devices.php"><?php echo e($isEn ? 'Network devices' : 'أجهزة الشبكة'); ?></a>
+    <a href="devices.php?tab=watch"><?php echo e($isEn ? 'Watch & alerts' : 'مراقبة الأجهزة والإشعار'); ?></a>
 </div>
-
-<div class="panel panel-compact">
-    <div class="actions actions-tight" style="margin-top:0;margin-bottom:10px;flex-wrap:wrap">
-        <a class="btn sm" href="devices.php?new=1"><?php echo e($isEn ? 'Add device' : 'إضافة جهاز'); ?></a>
-        <form method="post" style="display:inline">
-            <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
-            <input type="hidden" name="action" value="poll_all">
-            <button class="btn secondary sm" type="submit"><?php echo e($isEn ? 'Refresh all' : 'تحديث الكل'); ?></button>
-        </form>
-        <a class="btn ghost sm" href="devices.php?export=1<?php
-            echo $q !== '' ? ('&q=' . rawurlencode($q)) : '';
-            echo $filterType !== '' ? ('&type=' . rawurlencode($filterType)) : '';
-            echo $filterRole !== '' ? ('&role=' . rawurlencode($filterRole)) : '';
-            echo $filterStatus !== '' ? ('&status=' . rawurlencode($filterStatus)) : '';
-            echo $filterAgent !== '' ? ('&agent=' . rawurlencode($filterAgent)) : '';
-        ?>"><?php echo e($isEn ? 'Export CSV' : 'تصدير CSV'); ?></a>
-        <a class="btn ghost sm" href="settings.php?tab=devices"><?php echo e($isEn ? 'Settings' : 'الإعدادات'); ?></a>
+<div class="dev-board" id="devBoard">
+    <div class="dev-board-bar">
+        <h2><?php echo e($isEn ? 'Radios' : 'المرسلات'); ?> <small><?php echo count($rows); ?></small></h2>
+        <div class="dev-search-anchor">
+            <button type="button" class="dev-search-btn" id="devSearchBtn"><?php echo e($isEn ? 'Search' : 'بحث'); ?></button>
+            <div class="dev-search-pop" id="devSearchPop">
+                <form method="get" action="devices.php">
+                    <label><?php echo e($isEn ? 'Subscriber or radio' : 'مشترك أو مرسلة'); ?></label>
+                    <input name="q" value="<?php echo e($q); ?>" placeholder="<?php echo e($isEn ? 'Name, IP, or MAC' : 'الاسم أو الآيبي أو الماك'); ?>">
+                    <label><?php echo e($isEn ? 'Type' : 'النوع'); ?></label>
+                    <select name="type">
+                        <option value=""><?php echo e($isEn ? 'All' : 'الكل'); ?></option>
+                        <?php foreach ($types as $tid => $meta): ?>
+                            <option value="<?php echo e($tid); ?>" <?php echo $filterType === $tid ? 'selected' : ''; ?>><?php echo e($isEn ? $meta['en'] : $meta['ar']); ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                    <label><?php echo e($isEn ? 'Role' : 'الدور'); ?></label>
+                    <select name="role">
+                        <option value=""><?php echo e($isEn ? 'All' : 'الكل'); ?></option>
+                        <?php foreach ($roles as $rid => $meta): ?>
+                            <option value="<?php echo e($rid); ?>" <?php echo $filterRole === $rid ? 'selected' : ''; ?>><?php echo e($isEn ? $meta['en'] : $meta['ar']); ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                    <label><?php echo e($isEn ? 'Status' : 'الحالة'); ?></label>
+                    <select name="status">
+                        <option value=""><?php echo e($isEn ? 'All' : 'الكل'); ?></option>
+                        <?php foreach ($statuses as $sid => $meta): ?>
+                            <option value="<?php echo e($sid); ?>" <?php echo $filterStatus === $sid ? 'selected' : ''; ?>><?php echo e($isEn ? $meta['en'] : $meta['ar']); ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                    <div class="dev-pop-acts">
+                        <button class="btn" type="submit"><?php echo e($isEn ? 'Search' : 'بحث'); ?></button>
+                        <?php if ($q !== '' || $filterType !== '' || $filterRole !== '' || $filterStatus !== ''): ?>
+                            <a href="devices.php"><?php echo e($isEn ? 'Clear' : 'مسح'); ?></a>
+                        <?php endif; ?>
+                    </div>
+                </form>
+                <div class="dev-pop-acts">
+                    <a href="devices.php?new=1"><?php echo e($isEn ? 'Add' : 'إضافة'); ?></a>
+                    <button type="submit" form="devDelForm"><?php echo e($isEn ? 'Delete' : 'حذف المحدد'); ?></button>
+                    <form method="post" style="display:inline">
+                        <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
+                        <input type="hidden" name="action" value="poll_all">
+                        <button type="submit"><?php echo e($isEn ? 'Refresh' : 'تحديث'); ?></button>
+                    </form>
+                    <a href="<?php echo e($exportQs); ?>">CSV</a>
+                    <a href="settings.php?tab=devices"><?php echo e($isEn ? 'Settings' : 'إعدادات'); ?></a>
+                </div>
+                <form method="post" enctype="multipart/form-data" style="margin-top:8px">
+                    <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
+                    <input type="hidden" name="action" value="import">
+                    <label>CSV</label>
+                    <input type="file" name="csv" accept=".csv,text/csv">
+                    <div class="dev-pop-acts"><button type="submit"><?php echo e($isEn ? 'Import' : 'استيراد'); ?></button></div>
+                </form>
+                <label style="margin-top:12px"><?php echo e($isEn ? 'Columns' : 'الأعمدة'); ?></label>
+                <div id="devColList">
+                    <?php foreach ($colDefs as $ck => $cl): ?>
+                        <div class="dev-col-row" data-col-row="<?php echo e($ck); ?>">
+                            <button type="button" class="dev-col-shift" data-dir="-1">▲</button>
+                            <button type="button" class="dev-col-shift" data-dir="1">▼</button>
+                            <label><input type="checkbox" data-col="<?php echo e($ck); ?>" checked> <?php echo e($cl); ?></label>
+                        </div>
+                    <?php endforeach; ?>
+                </div>
+            </div>
+        </div>
     </div>
-
-    <div class="dev-live-bar">
-        <span style="font-size:12px;font-weight:800;color:#64748b"><?php echo e($isEn ? 'Table refresh' : 'تحديث الجدول'); ?></span>
-        <button type="button" class="live-chip" data-refresh="0" id="devRefOff"><?php echo e($isEn ? 'Off' : 'إيقاف'); ?></button>
-        <button type="button" class="live-chip" data-refresh="live" id="devRefLive">Live</button>
-        <button type="button" class="live-chip" data-refresh="5" id="devRef5"><?php echo e($isEn ? 'Every 5s' : 'كل 5 ثواني'); ?></button>
-    </div>
-
-    <form method="get" class="dev-adv-filter" id="devAdvFilter">
-        <input name="q" value="<?php echo e($q); ?>" placeholder="<?php echo e($isEn ? 'Search by name, IP or MAC…' : 'بحث بالاسم أو الآيبي أو الماك…'); ?>">
-        <select name="type">
-            <option value=""><?php echo e($isEn ? 'All types' : 'كل الأنواع'); ?></option>
-            <?php foreach ($types as $tid => $meta): ?>
-                <option value="<?php echo e($tid); ?>" <?php echo $filterType === $tid ? 'selected' : ''; ?>><?php echo e($isEn ? $meta['en'] : $meta['ar']); ?></option>
-            <?php endforeach; ?>
-        </select>
-        <select name="role">
-            <option value=""><?php echo e($isEn ? 'All roles' : 'كل الأدوار'); ?></option>
-            <?php foreach ($roles as $rid => $meta): ?>
-                <option value="<?php echo e($rid); ?>" <?php echo $filterRole === $rid ? 'selected' : ''; ?>><?php echo e($isEn ? $meta['en'] : $meta['ar']); ?></option>
-            <?php endforeach; ?>
-        </select>
-        <select name="status">
-            <option value=""><?php echo e($isEn ? 'All statuses' : 'كل الحالات'); ?></option>
-            <?php foreach ($statuses as $sid => $meta): ?>
-                <option value="<?php echo e($sid); ?>" <?php echo $filterStatus === $sid ? 'selected' : ''; ?>><?php echo e($isEn ? $meta['en'] : $meta['ar']); ?></option>
-            <?php endforeach; ?>
-        </select>
-        <?php if (!(function_exists('is_agent_user') && is_agent_user())): ?>
-        <select name="agent">
-            <option value=""><?php echo e($isEn ? 'All agents' : 'كل الوكلاء'); ?></option>
-            <?php foreach ($agents as $ag): ?>
-                <option value="<?php echo (int) $ag['id']; ?>" <?php echo (string) $filterAgent === (string) $ag['id'] ? 'selected' : ''; ?>>
-                    <?php echo e(trim((string) $ag['display_name']) !== '' ? $ag['display_name'] : $ag['username']); ?>
-                </option>
-            <?php endforeach; ?>
-        </select>
-        <?php endif; ?>
-        <button class="btn secondary sm" type="submit"><?php echo e($isEn ? 'Filter' : 'تصفية'); ?></button>
-        <?php if ($q !== '' || $filterType !== '' || $filterRole !== '' || $filterStatus !== '' || $filterAgent !== ''): ?>
-            <a class="btn ghost sm" href="devices.php"><?php echo e(t('show_all')); ?></a>
-        <?php endif; ?>
-    </form>
-
-    <h2 style="margin:0 0 8px"><?php echo e($isEn ? 'Devices on the network' : 'الأجهزة على الشبكة'); ?></h2>
-    <div class="table-wrap">
-        <table id="devicesTable" class="table-compact">
+    <?php if ($q !== ''): ?>
+    <div class="dev-hits">
+        <h3><?php echo e($isEn ? 'Across radios' : 'بكل المرسلات'); ?></h3>
+        <?php if (!$clientHits): ?>
+            <div class="muted"><?php echo e($isEn ? 'No subscriber on the radios' : 'ماكو مشترك بهذا البحث'); ?></div>
+        <?php else: ?>
+        <table class="dev-mini">
             <thead>
             <tr>
-                <th>#</th>
+                <th><?php echo e($isEn ? 'Radio' : 'المرسلة'); ?></th>
                 <th><?php echo e($isEn ? 'Name' : 'الاسم'); ?></th>
-                <th><?php echo e($isEn ? 'Type / role' : 'النوع / الدور'); ?></th>
-                <th>IP</th>
+                <th><?php echo e($isEn ? 'Signal' : 'الإشارة'); ?></th>
+                <th>CCQ</th>
+                <th>SINR</th>
+                <th><?php echo e($isEn ? 'Uptime' : 'ابتايم'); ?></th>
                 <th>MAC</th>
-                <th><?php echo e($isEn ? 'Agent' : 'الوكيل'); ?></th>
-                <th><?php echo e($isEn ? 'Status' : 'الحالة'); ?></th>
-                <th><?php echo e($isEn ? 'Ping' : 'بنق'); ?></th>
-                <th><?php echo e($isEn ? 'Login' : 'دخول'); ?></th>
-                <th><?php echo e($isEn ? 'Signal / freq' : 'إشارة / تردد'); ?></th>
-                <th></th>
+                <th><?php echo e($isEn ? 'Last seen' : 'آخر اتصال'); ?></th>
             </tr>
             </thead>
-            <tbody id="devicesTbody">
-            <?php if (!$rows): ?>
-                <tr><td colspan="11"><?php echo e($isEn ? 'No devices yet' : 'ماكو أجهزة بعد'); ?></td></tr>
-            <?php endif; ?>
-            <?php $n = 1; foreach ($rows as $r):
-                $agentLabel = '—';
-                if (!empty($r['agent_display'])) {
-                    $agentLabel = (string) $r['agent_display'];
-                } elseif (!empty($r['agent_username'])) {
-                    $agentLabel = (string) $r['agent_username'];
-                }
-                $st = isset($r['status']) ? (string) $r['status'] : 'unknown';
-                $sig = ($r['signal_dbm'] !== null && $r['signal_dbm'] !== '') ? ((string) $r['signal_dbm'] . ' dBm') : '—';
-                $freq = ($r['freq_mhz'] !== null && $r['freq_mhz'] !== '') ? ((string) $r['freq_mhz'] . ' MHz') : '—';
-                $pingTxt = (isset($r['ping_ms']) && $r['ping_ms'] !== null && $r['ping_ms'] !== '')
-                    ? (round((float) $r['ping_ms'], 1) . ' ms')
-                    : '—';
-                $loginVal = array_key_exists('login_ok', $r) ? $r['login_ok'] : null;
-                $loginCls = ($loginVal === null || $loginVal === '') ? 'unknown' : (((int) $loginVal === 1) ? 'ok' : 'offline');
-                $cpe = function_exists('sas_cpe_login_url') ? sas_cpe_login_url($r['mgmt_ip']) : ('http://' . $r['mgmt_ip'] . '/');
-                ?>
-                <tr data-id="<?php echo (int) $r['id']; ?>">
-                    <td><?php echo $n++; ?></td>
-                    <td><a class="dev-name" href="devices.php?id=<?php echo (int) $r['id']; ?>"><?php echo e($r['name']); ?></a></td>
-                    <td>
-                        <span class="dev-ico <?php echo e($r['device_type']); ?>"><?php echo e(strtoupper(substr($r['device_type'], 0, 2))); ?></span>
-                        <?php echo e(devices_type_label($r['device_type'], $lang)); ?>
-                        <small class="muted"> · <?php echo e(devices_role_label($r['device_role'], $lang)); ?></small>
-                    </td>
-                    <td class="ltr" style="direction:ltr"><a href="<?php echo e($cpe); ?>" target="_blank" rel="noopener"><?php echo e($r['mgmt_ip']); ?></a></td>
-                    <td class="ltr" style="direction:ltr"><?php echo e($r['mac'] ? $r['mac'] : '—'); ?></td>
-                    <td><?php echo e($agentLabel); ?></td>
-                    <td><span class="badge <?php echo e($st); ?>"><?php echo e(devices_status_label($st, $lang)); ?></span></td>
-                    <td class="dev-radio ltr" style="direction:ltr"><?php echo e($pingTxt); ?></td>
-                    <td><span class="badge <?php echo e($loginCls); ?>"><?php echo e(devices_login_label($loginVal, $lang)); ?></span></td>
-                    <td class="dev-radio"><?php echo e($sig); ?> <small>/ <?php echo e($freq); ?></small></td>
-                    <td>
-                        <div class="dev-actions">
-                            <a class="link-act act-blue" href="devices.php?edit=<?php echo (int) $r['id']; ?>"><?php echo e($isEn ? 'Edit' : 'تعديل'); ?></a>
-                            <a class="link-act act-green" href="devices.php?id=<?php echo (int) $r['id']; ?>"><?php echo e($isEn ? 'Open' : 'فتح'); ?></a>
-                        </div>
-                    </td>
+            <tbody>
+            <?php foreach ($clientHits as $h): ?>
+                <tr class="<?php echo empty($h['online']) ? 'is-off' : ''; ?>">
+                    <td><?php echo e($h['radio_name']); ?></td>
+                    <td><?php echo e($h['sta_name'] !== '' ? $h['sta_name'] : '—'); ?></td>
+                    <td class="ltr"><?php echo ($h['signal_dbm'] !== null && $h['signal_dbm'] !== '') ? e($h['signal_dbm']) : '—'; ?></td>
+                    <td class="ltr"><?php echo ($h['ccq'] !== null && $h['ccq'] !== '') ? e($h['ccq']) : '—'; ?></td>
+                    <td class="ltr"><?php echo ($h['sinr'] !== null && $h['sinr'] !== '') ? e($h['sinr']) : '—'; ?></td>
+                    <td><?php echo e($h['uptime_txt'] !== '' ? $h['uptime_txt'] : '—'); ?></td>
+                    <td class="ltr" dir="ltr"><?php echo e($h['mac']); ?></td>
+                    <td class="ltr"><?php echo empty($h['online']) ? e($h['last_seen_at'] ? $h['last_seen_at'] : '—') : e($isEn ? 'Online' : 'متصل'); ?></td>
                 </tr>
             <?php endforeach; ?>
             </tbody>
         </table>
+        <?php endif; ?>
     </div>
+    <?php endif; ?>
+    <form method="post" id="devDelForm" class="dev-board-table" onsubmit="return document.querySelectorAll('.dev-pick:checked').length>0;">
+        <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
+        <input type="hidden" name="action" value="delete_many">
+        <table id="devGrid">
+            <thead>
+            <tr>
+                <th><input type="checkbox" id="devPickAll"></th>
+                <th class="col-name"><?php echo e($colDefs['name']); ?></th>
+                <th class="col-ip">IP</th>
+                <th class="col-cpu"><?php echo e($colDefs['cpu']); ?></th>
+                <th class="col-ram">RAM</th>
+                <th class="col-up"><?php echo e($colDefs['up']); ?></th>
+                <th class="col-eth"><?php echo e($colDefs['eth']); ?></th>
+                <th class="col-clients"><?php echo e($colDefs['clients']); ?></th>
+            </tr>
+            </thead>
+            <tbody id="devicesTbody">
+            <?php if (!$rows): ?>
+                <tr><td colspan="8"><?php echo e($isEn ? 'No devices yet' : 'ماكو أجهزة بعد'); ?></td></tr>
+            <?php endif; ?>
+            <?php foreach ($rows as $r):
+                $snap = array();
+                if (!empty($r['live_snap'])) {
+                    $dec = json_decode((string) $r['live_snap'], true);
+                    if (is_array($dec)) {
+                        $snap = $dec;
+                    }
+                }
+                $cpuTxt = (isset($snap['cpu']) && $snap['cpu'] !== null && $snap['cpu'] !== '') ? ($snap['cpu'] . '%') : '—';
+                $ramTxt = (isset($snap['ram']) && $snap['ram'] !== null && $snap['ram'] !== '') ? ($snap['ram'] . '%') : '—';
+                $upTxt = (isset($snap['uptime']) && $snap['uptime'] !== '') ? (string) $snap['uptime'] : '—';
+                if ($upTxt !== '—' && is_numeric($upTxt)) {
+                    $upTxt = devices_fmt_dur((int) $upTxt);
+                }
+                $ethSp = isset($snap['eth_speed']) ? trim((string) $snap['eth_speed']) : '';
+                $ethErr = isset($snap['eth_error']) ? trim((string) $snap['eth_error']) : '';
+                $cliN = isset($snap['clients']) ? (int) $snap['clients'] : 0;
+                ?>
+                <tr data-id="<?php echo (int) $r['id']; ?>">
+                    <td><input type="checkbox" class="dev-pick" name="ids[]" value="<?php echo (int) $r['id']; ?>"></td>
+                    <td class="col-name"><a class="dev-name" href="devices.php?id=<?php echo (int) $r['id']; ?>"><?php echo e($r['name']); ?></a></td>
+                    <td class="col-ip ltr" dir="ltr"><?php echo e($r['mgmt_ip']); ?></td>
+                    <td class="col-cpu" data-k="cpu"><?php echo e($cpuTxt); ?></td>
+                    <td class="col-ram" data-k="ram"><?php echo e($ramTxt); ?></td>
+                    <td class="col-up" data-k="up"><?php echo e($upTxt); ?></td>
+                    <td class="col-eth" data-k="eth"><?php echo e($ethSp !== '' ? $ethSp : '—'); ?><?php if ($ethErr !== ''): ?> <span class="dev-eth-bad"><?php echo e($ethErr); ?></span><?php endif; ?></td>
+                    <td class="col-clients"><button type="button" class="dev-clients" data-clients="<?php echo (int) $r['id']; ?>"><?php echo (int) $cliN; ?></button></td>
+                </tr>
+            <?php endforeach; ?>
+            </tbody>
+        </table>
+    </form>
 </div>
+<?php endif; ?>
+
 
 <?php if ($showForm): ?>
 <div class="panel glass-panel dev-panel">
@@ -907,6 +1143,10 @@ endif;
                 <label>IP</label>
                 <input class="ltr" name="mgmt_ip" value="<?php echo e($formRow['mgmt_ip']); ?>" required>
             </div>
+            <div>
+                <label><?php echo e($isEn ? 'Port (empty = default)' : 'البورت (فارغ = الافتراضي)'); ?></label>
+                <input class="ltr" name="mgmt_port" value="<?php echo !empty($formRow['mgmt_port']) ? (int) $formRow['mgmt_port'] : ''; ?>" placeholder="80 / 443 / 8728">
+            </div>
             <div id="devUserBox">
                 <label><?php echo e($isEn ? 'Login user' : 'يوزر الدخول'); ?></label>
                 <input class="ltr" name="username" id="devUsername" value="<?php echo e($formRow['username']); ?>">
@@ -937,6 +1177,134 @@ endif;
             <a class="btn ghost" href="devices.php"><?php echo e($isEn ? 'Cancel' : 'إلغاء'); ?></a>
         </div>
     </form>
+    <?php if (!$editRow): ?>
+    <form method="post" style="margin-top:16px">
+        <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
+        <input type="hidden" name="action" value="discover">
+        <h3 style="margin:0 0 8px"><?php echo e($isEn ? 'Find on a range' : 'بحث برنج آيبي'); ?></h3>
+        <div class="form-grid cols-2">
+            <div>
+                <label><?php echo e($isEn ? 'From' : 'من'); ?></label>
+                <input class="ltr" name="range_from" placeholder="10.0.0.1" required>
+            </div>
+            <div>
+                <label><?php echo e($isEn ? 'To' : 'إلى'); ?></label>
+                <input class="ltr" name="range_to" placeholder="10.0.0.32" required>
+            </div>
+            <div>
+                <label><?php echo e($isEn ? 'Type' : 'النوع'); ?></label>
+                <select name="device_type">
+                    <?php foreach ($types as $tid => $meta): ?>
+                        <option value="<?php echo e($tid); ?>"><?php echo e($isEn ? $meta['en'] : $meta['ar']); ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div>
+                <label><?php echo e($isEn ? 'Port' : 'البورت'); ?></label>
+                <input class="ltr" name="mgmt_port" placeholder="80">
+            </div>
+            <div>
+                <label><?php echo e($isEn ? 'User' : 'اليوزر'); ?></label>
+                <input class="ltr" name="username">
+            </div>
+            <div>
+                <label><?php echo e($isEn ? 'Password' : 'الباسورد'); ?></label>
+                <input class="ltr" type="password" name="password">
+            </div>
+            <input type="hidden" name="device_role" value="ap">
+        </div>
+        <button class="btn secondary" type="submit"><?php echo e($isEn ? 'Search range' : 'بحث الرنج'); ?></button>
+    </form>
+    <?php if ($scanHits): ?>
+    <form method="post" style="margin-top:16px">
+        <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
+        <input type="hidden" name="action" value="add_found">
+        <input type="hidden" name="device_type" value="<?php echo e(isset($scan['type']) ? $scan['type'] : 'ubiquiti'); ?>">
+        <h3 style="margin:0 0 8px"><?php echo e($isEn ? 'Pick devices to add' : 'اختَر الأجهزة للإضافة'); ?></h3>
+        <div class="table-wrap">
+            <table class="table-compact">
+                <thead>
+                <tr>
+                    <th><input type="checkbox" id="scanPickAll"></th>
+                    <th>IP</th>
+                    <th><?php echo e($isEn ? 'Name' : 'الاسم'); ?></th>
+                    <th><?php echo e($isEn ? 'Login' : 'دخول'); ?></th>
+                    <th><?php echo e($isEn ? 'Freq' : 'التردد'); ?></th>
+                </tr>
+                </thead>
+                <tbody>
+                <?php foreach ($scanHits as $h):
+                    $hip = isset($h['ip']) ? (string) $h['ip'] : '';
+                    $exists = !empty($h['exists']);
+                    $login = isset($h['login_ok']) ? $h['login_ok'] : null;
+                    ?>
+                    <tr>
+                        <td>
+                            <?php if (!$exists): ?>
+                                <input type="checkbox" class="scan-pick" name="pick[]" value="<?php echo e($hip); ?>">
+                            <?php endif; ?>
+                        </td>
+                        <td class="ltr" style="direction:ltr"><?php echo e($hip); ?><?php if ($exists): ?> <small><?php echo e($isEn ? 'already added' : 'مضاف'); ?></small><?php endif; ?></td>
+                        <td>
+                            <?php if (!$exists): ?>
+                                <input class="ltr" name="dev_name[<?php echo e(str_replace('.', '_', $hip)); ?>]" value="<?php echo e($hip); ?>">
+                            <?php endif; ?>
+                        </td>
+                        <td><?php echo e($login === null ? '—' : (((int) $login === 1) ? ($isEn ? 'Logged in' : 'تم الدخول') : ($isEn ? 'Login failed' : 'فشل الدخول'))); ?></td>
+                        <td class="ltr"><?php echo (isset($h['freq']) && $h['freq'] !== null && $h['freq'] !== '') ? e($h['freq']) : '—'; ?></td>
+                    </tr>
+                <?php endforeach; ?>
+                </tbody>
+            </table>
+        </div>
+        <div class="form-grid cols-2" style="margin-top:10px">
+            <div>
+                <label><?php echo e($isEn ? 'Role' : 'الدور'); ?></label>
+                <select name="device_role">
+                    <?php foreach ($roles as $rid => $meta): ?>
+                        <option value="<?php echo e($rid); ?>" <?php echo (isset($scan['role']) ? $scan['role'] : 'ap') === $rid ? 'selected' : ''; ?>><?php echo e($isEn ? $meta['en'] : $meta['ar']); ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div>
+                <label><?php echo e($isEn ? 'Port' : 'البورت'); ?></label>
+                <input class="ltr" name="mgmt_port" value="<?php echo !empty($scan['port']) ? (int) $scan['port'] : ''; ?>">
+            </div>
+            <div>
+                <label><?php echo e($isEn ? 'User' : 'اليوزر'); ?></label>
+                <input class="ltr" name="username" value="<?php echo e(isset($scan['user']) ? $scan['user'] : ''); ?>">
+            </div>
+            <div>
+                <label><?php echo e($isEn ? 'Password' : 'الباسورد'); ?></label>
+                <input class="ltr" type="password" name="password" value="<?php echo e(isset($scan['pass']) ? $scan['pass'] : ''); ?>">
+            </div>
+            <div>
+                <label><?php echo e($isEn ? 'Agent' : 'الوكيل'); ?></label>
+                <select name="agent_user_id">
+                    <option value="0"><?php echo e($isEn ? '— none —' : '— بدون —'); ?></option>
+                    <?php foreach ($agents as $ag): ?>
+                        <option value="<?php echo (int) $ag['id']; ?>"><?php echo e(trim((string) $ag['display_name']) !== '' ? $ag['display_name'] : $ag['username']); ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div>
+                <label><?php echo e($isEn ? 'Notes' : 'ملاحظات'); ?></label>
+                <input name="notes" value="">
+            </div>
+        </div>
+        <button class="btn" type="submit"><?php echo e($isEn ? 'Add selected' : 'إضافة المحدد'); ?></button>
+    </form>
+    <script>
+    (function () {
+      var all = document.getElementById('scanPickAll');
+      if (!all) return;
+      all.addEventListener('change', function () {
+        document.querySelectorAll('.scan-pick').forEach(function (box) { box.checked = all.checked; });
+      });
+    })();
+    </script>
+    <?php endif; ?>
+    <?php endif; ?>
     <script>
     (function () {
       var sel = document.getElementById('devTypeSel');
@@ -961,156 +1329,165 @@ endif;
 </div>
 <?php endif; ?>
 
-<div class="panel glass-panel dev-panel">
-    <h2><?php echo e($isEn ? 'Import devices (CSV)' : 'استيراد أجهزة (CSV)'); ?></h2>
-    <p class="meta" style="margin-top:-4px;font-weight:600">
-        <?php echo e($isEn
-            ? 'Columns: name, device_type, device_role, mgmt_ip, username, password, mac, notes, agent_user_id'
-            : 'الأعمدة: name, device_type, device_role, mgmt_ip, username, password, mac, notes, agent_user_id'); ?>
-    </p>
-    <form method="post" enctype="multipart/form-data">
-        <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
-        <input type="hidden" name="action" value="import">
-        <input type="file" name="csv" accept=".csv,text/csv">
-        <div class="actions">
-            <button class="btn secondary sm" type="submit"><?php echo e($isEn ? 'Import' : 'استيراد'); ?></button>
-        </div>
-    </form>
-</div>
-
 <script>
 (function () {
-  var isEn = <?php echo $isEn ? 'true' : 'false'; ?>;
-  var mode = localStorage.getItem('devTableRefresh') || '0';
-  var timer = null;
-  var busy = false;
-  var qs = <?php echo json_encode(array(
-      'q' => $q,
-      'type' => $filterType,
-      'role' => $filterRole,
-      'status' => $filterStatus,
-      'agent' => $filterAgent,
-  )); ?>;
-  var statusLabels = <?php
-    $sl = array();
-    foreach ($statuses as $sid => $meta) {
-        $sl[$sid] = $isEn ? $meta['en'] : $meta['ar'];
-    }
-    echo json_encode($sl);
-  ?>;
-  var typeLabels = <?php
-    $tl = array();
-    foreach ($types as $tid => $meta) {
-        $tl[$tid] = $isEn ? $meta['en'] : $meta['ar'];
-    }
-    echo json_encode($tl);
-  ?>;
-  var roleLabels = <?php
-    $rl = array();
-    foreach ($roles as $rid => $meta) {
-        $rl[$rid] = $isEn ? $meta['en'] : $meta['ar'];
-    }
-    echo json_encode($rl);
-  ?>;
-
-  function paintChips() {
-    ['devRefOff','devRefLive','devRef5'].forEach(function (id) {
-      var el = document.getElementById(id);
-      if (!el) return;
-      el.classList.remove('is-on', 'is-mid');
-      var v = el.getAttribute('data-refresh');
-      if (String(mode) === String(v)) {
-        el.classList.add(v === 'live' ? 'is-on' : (v === '5' ? 'is-mid' : 'is-on'));
-      }
+  var board = document.getElementById('devBoard');
+  if (!board) return;
+  var btn = document.getElementById('devSearchBtn');
+  var pop = document.getElementById('devSearchPop');
+  if (btn && pop) {
+    btn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      pop.classList.toggle('is-open');
     });
-    if (mode === '0') {
-      var off = document.getElementById('devRefOff');
-      if (off) off.classList.add('is-on');
+    document.addEventListener('click', function (e) {
+      if (!pop.contains(e.target) && e.target !== btn) pop.classList.remove('is-open');
+    });
+  }
+  var ORDER_KEY = 'dev_col_order_v1';
+  var VIS_KEY = 'dev_col_vis_v1';
+  var DEFAULT_ORDER = ['name','ip','cpu','ram','up','eth','clients'];
+  function loadOrder() {
+    var saved = [];
+    try { saved = JSON.parse(localStorage.getItem(ORDER_KEY) || '[]'); } catch (e) {}
+    var seen = {};
+    var out = [];
+    (saved || []).forEach(function (k) {
+      if (DEFAULT_ORDER.indexOf(k) !== -1 && !seen[k]) { seen[k] = 1; out.push(k); }
+    });
+    DEFAULT_ORDER.forEach(function (k) { if (!seen[k]) out.push(k); });
+    return out;
+  }
+  var order = loadOrder();
+  var vis = {};
+  try { vis = JSON.parse(localStorage.getItem(VIS_KEY) || '{}') || {}; } catch (e) { vis = {}; }
+  function applyCols() {
+    var table = document.getElementById('devGrid');
+    if (!table) return;
+    var rows = table.querySelectorAll('tr');
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].className === 'dev-subrow') continue;
+      order.forEach(function (k) {
+        var cell = rows[i].querySelector('.col-' + k);
+        if (cell) rows[i].appendChild(cell);
+      });
     }
+    var css = [];
+    order.forEach(function (k) {
+      if (vis[k] === false) css.push('#devGrid .col-' + k + '{display:none!important}');
+    });
+    var style = document.getElementById('devColsStyle');
+    if (!style) {
+      style = document.createElement('style');
+      style.id = 'devColsStyle';
+      document.head.appendChild(style);
+    }
+    style.textContent = css.join('');
+    var list = document.getElementById('devColList');
+    if (list) {
+      order.forEach(function (k) {
+        var row = list.querySelector('[data-col-row="' + k + '"]');
+        if (row) list.appendChild(row);
+        var box = list.querySelector('input[data-col="' + k + '"]');
+        if (box) box.checked = vis[k] !== false;
+      });
+    }
+  }
+  applyCols();
+  var list = document.getElementById('devColList');
+  if (list) {
+    list.addEventListener('change', function (e) {
+      var inp = e.target;
+      if (!inp || !inp.getAttribute) return;
+      var k = inp.getAttribute('data-col');
+      if (!k) return;
+      vis[k] = !!inp.checked;
+      try { localStorage.setItem(VIS_KEY, JSON.stringify(vis)); } catch (err) {}
+      applyCols();
+    });
+    list.addEventListener('click', function (e) {
+      var b = e.target && e.target.closest ? e.target.closest('.dev-col-shift') : null;
+      if (!b) return;
+      var row = b.closest('[data-col-row]');
+      if (!row) return;
+      var k = row.getAttribute('data-col-row');
+      var i = order.indexOf(k);
+      var dir = parseInt(b.getAttribute('data-dir'), 10) || 0;
+      var j = i + dir;
+      if (i < 0 || j < 0 || j >= order.length) return;
+      var tmp = order[i];
+      order[i] = order[j];
+      order[j] = tmp;
+      try { localStorage.setItem(ORDER_KEY, JSON.stringify(order)); } catch (err) {}
+      applyCols();
+    });
+  }
+  var pickAll = document.getElementById('devPickAll');
+  if (pickAll) {
+    pickAll.addEventListener('change', function () {
+      document.querySelectorAll('.dev-pick').forEach(function (box) { box.checked = pickAll.checked; });
+    });
   }
   function esc(s) {
-    return String(s == null ? '' : s)
-      .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
   }
-  function loginLabel(v) {
-    if (v == null || v === '') return isEn ? 'Not checked' : 'ما انفحص';
-    return parseInt(v, 10) === 1 ? (isEn ? 'Logged in' : 'تم الدخول') : (isEn ? 'Login failed' : 'فشل الدخول');
-  }
-  function renderRows(rows) {
-    var body = document.getElementById('devicesTbody');
-    if (!body) return;
-    if (!rows || !rows.length) {
-      body.innerHTML = '<tr><td colspan="11">' + esc(isEn ? 'No devices yet' : 'ماكو أجهزة بعد') + '</td></tr>';
-      return;
+  function fillRow(tr, dev) {
+    if (!tr || !dev) return;
+    var map = { cpu: dev.cpu != null ? (dev.cpu + '%') : '—', ram: dev.ram != null ? (dev.ram + '%') : '—', up: dev.uptime || '—' };
+    Object.keys(map).forEach(function (k) {
+      var cell = tr.querySelector('[data-k="' + k + '"]');
+      if (cell) cell.textContent = map[k];
+    });
+    var eth = tr.querySelector('[data-k="eth"]');
+    if (eth) {
+      eth.innerHTML = esc(dev.eth_speed || '—') + (dev.eth_error ? (' <span class="dev-eth-bad">' + esc(dev.eth_error) + '</span>') : '');
     }
-    body.innerHTML = rows.map(function (r, i) {
-      var st = r.status || 'unknown';
-      var loginCls = (r.login_ok == null || r.login_ok === '') ? 'unknown' : (parseInt(r.login_ok,10)===1 ? 'ok' : 'offline');
-      var sig = r.signal_dbm != null ? (r.signal_dbm + ' dBm') : '—';
-      var freq = r.freq_mhz != null ? (r.freq_mhz + ' MHz') : '—';
-      var ping = r.ping_ms != null ? (r.ping_ms + ' ms') : '—';
-      var cpe = 'http://' + (r.mgmt_ip || '') + '/';
-      return '<tr data-id="' + r.id + '">' +
-        '<td>' + (i+1) + '</td>' +
-        '<td><a class="dev-name" href="devices.php?id=' + r.id + '">' + esc(r.name) + '</a></td>' +
-        '<td><span class="dev-ico ' + esc(r.device_type) + '">' + esc(String(r.device_type||'').slice(0,2).toUpperCase()) + '</span>' +
-          esc(typeLabels[r.device_type] || r.device_type) +
-          '<small class="muted"> · ' + esc(roleLabels[r.device_role] || r.device_role) + '</small></td>' +
-        '<td class="ltr" style="direction:ltr"><a href="' + esc(cpe) + '" target="_blank" rel="noopener">' + esc(r.mgmt_ip) + '</a></td>' +
-        '<td class="ltr" style="direction:ltr">' + esc(r.mac || '—') + '</td>' +
-        '<td>' + esc(r.agent_display || '—') + '</td>' +
-        '<td><span class="badge ' + esc(st) + '">' + esc(statusLabels[st] || st) + '</span></td>' +
-        '<td class="dev-radio ltr" style="direction:ltr">' + esc(ping) + '</td>' +
-        '<td><span class="badge ' + loginCls + '">' + esc(loginLabel(r.login_ok)) + '</span></td>' +
-        '<td class="dev-radio">' + esc(sig) + ' <small>/ ' + esc(freq) + '</small></td>' +
-        '<td><div class="dev-actions">' +
-          '<a class="link-act act-blue" href="devices.php?edit=' + r.id + '">' + esc(isEn ? 'Edit' : 'تعديل') + '</a>' +
-          '<a class="link-act act-green" href="devices.php?id=' + r.id + '">' + esc(isEn ? 'Open' : 'فتح') + '</a>' +
-        '</div></td></tr>';
-    }).join('');
+    var btn = tr.querySelector('.dev-clients');
+    if (btn && dev.clients != null) btn.textContent = dev.clients;
   }
-  function applyStats(st) {
-    if (!st) return;
-    var map = {stTotal:'total', stOk:'ok', stFull:'full_load', stTimeout:'timeout', stOff:'offline'};
-    Object.keys(map).forEach(function (id) {
-      var el = document.getElementById(id);
-      if (el && st[map[id]] != null) el.textContent = st[map[id]];
+  var tbody = document.getElementById('devicesTbody');
+  if (tbody) {
+    tbody.addEventListener('click', function (e) {
+      var b = e.target && e.target.closest ? e.target.closest('.dev-clients') : null;
+      if (!b) return;
+      var id = b.getAttribute('data-clients');
+      var tr = b.closest('tr');
+      if (!tr || !id) return;
+      var next = tr.nextElementSibling;
+      if (next && next.className === 'dev-subrow') {
+        next.parentNode.removeChild(next);
+        return;
+      }
+      var hold = document.createElement('tr');
+      hold.className = 'dev-subrow';
+      hold.innerHTML = '<td colspan="8">…</td>';
+      tr.parentNode.insertBefore(hold, tr.nextSibling);
+      fetch('devices.php?ajax=clients&id=' + encodeURIComponent(id) + '&poll=1&_=' + Date.now(), { credentials: 'same-origin' })
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          if (!data || !data.ok) { hold.innerHTML = '<td colspan="8">—</td>'; return; }
+          fillRow(tr, data.device || {});
+          var rows = data.clients || [];
+          if (!rows.length) { hold.innerHTML = '<td colspan="8">—</td>'; return; }
+          var body = rows.map(function (c) {
+            var off = !c.online;
+            return '<tr class="' + (off ? 'is-off' : '') + '">' +
+              '<td>' + esc(c.name || '—') + '</td>' +
+              '<td class="ltr">' + esc(c.signal != null ? c.signal : '—') + '</td>' +
+              '<td class="ltr">' + esc(c.ccq != null ? c.ccq : '—') + '</td>' +
+              '<td class="ltr">' + esc(c.sinr != null ? c.sinr : '—') + '</td>' +
+              '<td>' + esc(c.uptime || '—') + '</td>' +
+              '<td class="ltr" dir="ltr">' + esc(c.mac || '—') + '</td>' +
+              '<td class="ltr">' + esc(off ? (c.last_seen || '—') : '') + '</td>' +
+              '</tr>';
+          }).join('');
+          hold.innerHTML = '<td colspan="8"><table class="dev-mini"><thead><tr>' +
+            '<th>الاسم</th><th>الإشارة</th><th>CCQ</th><th>SINR</th><th>ابتايم</th><th>MAC</th><th>آخر اتصال</th>' +
+            '</tr></thead><tbody>' + body + '</tbody></table></td>';
+        })
+        .catch(function () { hold.innerHTML = '<td colspan="8">—</td>'; });
     });
   }
-  function refresh(poll) {
-    if (busy || document.hidden) return;
-    busy = true;
-    var params = new URLSearchParams();
-    params.set('ajax', 'live_table');
-    params.set('poll', poll ? '1' : '0');
-    Object.keys(qs).forEach(function (k) { if (qs[k]) params.set(k, qs[k]); });
-    params.set('_', Date.now());
-    fetch('devices.php?' + params.toString(), { credentials: 'same-origin' })
-      .then(function (r) { return r.json(); })
-      .then(function (data) {
-        if (data && data.ok) {
-          renderRows(data.rows || []);
-          applyStats(data.stats || {});
-        }
-      })
-      .catch(function () {})
-      .then(function () { busy = false; });
-  }
-  function arm() {
-    if (timer) { clearInterval(timer); timer = null; }
-    paintChips();
-    if (mode === 'live') timer = setInterval(function () { refresh(true); }, 5000);
-    else if (String(mode) === '5') timer = setInterval(function () { refresh(true); }, 5000);
-  }
-  document.querySelectorAll('.live-chip').forEach(function (btn) {
-    btn.addEventListener('click', function () {
-      mode = btn.getAttribute('data-refresh') || '0';
-      localStorage.setItem('devTableRefresh', mode);
-      arm();
-      if (mode !== '0') refresh(true);
-    });
-  });
-  arm();
 })();
 </script>
 <?php render_footer(); ?>

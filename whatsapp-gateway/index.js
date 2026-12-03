@@ -617,7 +617,31 @@ function createWaSession(sessionId) {
     }
   }
 
+  async function listGroups() {
+    if (!sock || !ready) {
+      const err = new Error('WhatsApp not ready. Scan QR first.');
+      err.code = 'not_ready';
+      throw err;
+    }
+    const all = await sock.groupFetchAllParticipating();
+    const out = [];
+    Object.keys(all || {}).forEach(function (id) {
+      const g = all[id] || {};
+      out.push({ id: id, name: g.subject || id });
+    });
+    out.sort(function (a, b) {
+      return String(a.name).localeCompare(String(b.name));
+    });
+    return out;
+  }
+
   async function sendText(phone, message) {
+    const rawJid = String(phone || '').trim();
+    if (/@g\.us$/i.test(rawJid)) {
+      if (!sock || !ready) throw new Error('WhatsApp not ready. Scan QR first.');
+      await delay(SEND_DELAY_MS);
+      return deliverConfirmed(rawJid, message);
+    }
     if (!sock || !ready) throw new Error('WhatsApp not ready. Scan QR first.');
     const normalized = normalizePhone(phone);
     if (!normalized || normalized.length < 10) {
@@ -801,6 +825,7 @@ function createWaSession(sessionId) {
     startSocket: startSocket,
     hardLogout: hardLogout,
     sendTextQueued: sendTextQueued,
+    listGroups: listGroups,
     checkNumber: checkNumber,
     getStatus: getStatus,
     getQr: getQr,
@@ -866,6 +891,16 @@ async function logoutHandler(req, res) {
 }
 app.post('/logout', checkKey, attachSession, logoutHandler);
 app.get('/logout', checkKey, attachSession, logoutHandler);
+
+app.get('/groups', checkKey, attachSession, async (req, res) => {
+  try {
+    const groups = await req.waSession.listGroups();
+    res.json({ success: true, session: req.waSessionId, groups: groups });
+  } catch (err) {
+    const msg = (err && err.message) ? err.message : String(err);
+    res.status(500).json({ success: false, error: msg, session: req.waSessionId });
+  }
+});
 
 app.post('/send', checkKey, attachSession, async (req, res) => {
   try {

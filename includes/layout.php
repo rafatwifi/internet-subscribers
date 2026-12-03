@@ -137,7 +137,7 @@ function render_header($title, $active = '', $subtitle = '', $titleAfter = '', $
     <link rel="icon" href="assets/favicon.png?v=2" type="image/png" sizes="32x32">
     <?php endif; ?>
     <link rel="apple-touch-icon" href="<?php echo e($brandIcon !== '' ? $brandIcon : 'assets/apple-touch-icon.png?v=2'); ?>">
-    <link rel="stylesheet" href="assets/style.css?v=ui31">
+    <link rel="stylesheet" href="assets/style.css?v=ui32">
     <?php
     // خلفية الثيم الزجاجي: شخصية أولاً — لا يلغيها bg_mode=none الخاص بنظام الكلاسيك
     $userGlassOff = (is_array($prefsBgEarly) && !empty($prefsBgEarly['app_bg_off']));
