@@ -283,6 +283,43 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             ->execute(array(':id' => $id, ':t' => $tid, ':u' => $uid));
         redirect($back);
     }
+    if ($action === 'set_time') {
+        $field = post('field', '') === 'timeout' ? 'timeout' : 'interval';
+        $raw = trim((string) post('value', ''));
+        $idsTime = (isset($_POST['ids']) && is_array($_POST['ids'])) ? $_POST['ids'] : array();
+        $cleanTime = array();
+        foreach ($idsTime as $idTime) {
+            $idTime = (int) $idTime;
+            if ($idTime > 0) {
+                $cleanTime[] = $idTime;
+            }
+        }
+        if ($cleanTime) {
+            if ($field === 'interval') {
+                $saveVal = device_watch_parse_interval($raw);
+                $col = 'interval_sec';
+            } else {
+                $saveVal = (int) $raw;
+                if ($saveVal < 200) {
+                    $saveVal = 200;
+                }
+                if ($saveVal > 10000) {
+                    $saveVal = 10000;
+                }
+                $col = 'timeout_ms';
+            }
+            $phTime = array();
+            $bindTime = array(':t' => $tid, ':u' => $uid, ':v' => $saveVal);
+            foreach ($cleanTime as $iTime => $idTime) {
+                $phTime[] = ':i' . $iTime;
+                $bindTime[':i' . $iTime] = $idTime;
+            }
+            $pdo->prepare('UPDATE device_watch SET ' . $col . ' = :v WHERE tenant_id = :t AND user_id = :u AND id IN (' . implode(',', $phTime) . ')')
+                ->execute($bindTime);
+            flash('success', $isEn ? 'Updated' : 'تم التعديل');
+        }
+        redirect($back);
+    }
     if ($action === 'enable' || $action === 'disable' || $action === 'delete') {
         $ids = (isset($_POST['ids']) && is_array($_POST['ids'])) ? $_POST['ids'] : array();
         $clean = array();
@@ -495,6 +532,10 @@ render_header($isEn ? 'Watch & alerts' : 'مراقبة الأجهزة والإش
 .dw-menu button,.dw-menu a,.dw-menu-file{ border:0; background:#f8fafc; border-radius:8px; min-height:36px; padding:0 12px; text-align:start; font-size:13px; font-weight:800; cursor:pointer; color:#0f172a; text-decoration:none; display:flex; align-items:center; }
 .dw-menu button[hidden],.dw-menu a[hidden]{ display:none !important; }
 .dw-menu button:hover,.dw-menu a:hover,.dw-menu-file:hover{ background:#eef2ff; }
+.dw-time{ position:fixed; inset:0; z-index:80; background:rgba(15,23,42,.35); display:flex; align-items:center; justify-content:center; padding:16px; }
+.dw-time[hidden]{ display:none !important; }
+.dw-time form{ width:min(360px,100%); background:#fff; border-radius:14px; padding:16px; display:flex; flex-direction:column; gap:10px; }
+.dw-time input{ min-height:38px; border:1px solid #e2e8f0; border-radius:10px; padding:0 10px; font:inherit; font-weight:700; }
 .dw-empty-tools{ display:flex; gap:8px; justify-content:center; padding:8px; }
 .dw-page{ display:flex; gap:8px; align-items:center; justify-content:space-between; flex-wrap:wrap; padding:8px 10px; font-size:13px; font-weight:800; }
 .dw-sizes,.dw-pages{ display:flex; gap:4px; align-items:center; }
@@ -524,6 +565,8 @@ render_header($isEn ? 'Watch & alerts' : 'مراقبة الأجهزة والإش
                 <button type="button" id="dwMenuEdit" hidden><?php echo e($isEn ? 'Edit' : 'تعديل'); ?></button>
                 <button type="button" id="dwMenuTog" hidden><?php echo e($isEn ? 'Disable' : 'تعطيل'); ?></button>
                 <button type="button" id="dwMenuDel" hidden><?php echo e($isEn ? 'Delete' : 'حذف'); ?></button>
+                <button type="button" id="dwMenuInterval" hidden>Interval</button>
+                <button type="button" id="dwMenuTimeout" hidden>Timeout</button>
             </div>
         </div>
         <h2><?php echo e($isEn ? 'Watch' : 'المراقبة'); ?> <small><?php echo (int) $total; ?></small></h2>
@@ -633,6 +676,20 @@ render_header($isEn ? 'Watch & alerts' : 'مراقبة الأجهزة والإش
             <input type="hidden" name="action" value="import">
             <input type="file" name="excel" id="dwImportReal" accept=".xls,.xlsx,.csv">
         </form>
+        <div class="dw-time" id="dwTime" hidden>
+            <form method="post" action="devices.php?tab=watch" id="dwTimeForm">
+                <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
+                <input type="hidden" name="action" value="set_time">
+                <input type="hidden" name="field" id="dwTimeField" value="interval">
+                <div id="dwTimeIds"></div>
+                <b id="dwTimeTitle">Interval</b>
+                <input class="ip" name="value" id="dwTimeVal" value="">
+                <div class="dw-acts">
+                    <button class="dw-ops-btn dw-save" type="submit"><?php echo e($isEn ? 'Save' : 'حفظ'); ?></button>
+                    <button class="dw-del" type="button" id="dwTimeClose"><?php echo e($isEn ? 'Close' : 'إغلاق'); ?></button>
+                </div>
+            </form>
+        </div>
         <form method="post" action="devices.php?tab=watch" id="dwAct" onsubmit="return document.getElementById('dwActName').value!=='delete' || confirm('تأكيد حذف الجهاز؟');">
             <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
             <input type="hidden" name="action" id="dwActName" value="delete">
@@ -682,7 +739,15 @@ render_header($isEn ? 'Watch & alerts' : 'مراقبة الأجهزة والإش
             $href = 'devices.php?tab=watch&edit=' . (int) $r['id'] . ($q !== '' ? ('&q=' . rawurlencode($q)) : '') . ($page > 1 ? ('&page=' . $page) : '');
             ?>
             <tr data-id="<?php echo (int) $r['id']; ?>">
-                <td><span class="dw-idx"><input type="checkbox" class="dw-pick" form="dwAct" name="ids[]" value="<?php echo (int) $r['id']; ?>" data-on="<?php echo !empty($r['enabled']) ? '1' : '0'; ?>"><span><?php echo (int) $n; ?></span></span></td>
+                <?php
+                $rowInterval = (isset($r['interval_sec']) && $r['interval_sec'] !== null && $r['interval_sec'] !== '')
+                    ? (int) $r['interval_sec']
+                    : (int) (isset($pref['interval_sec']) ? $pref['interval_sec'] : 60);
+                $rowTimeout = (isset($r['timeout_ms']) && $r['timeout_ms'] !== null && $r['timeout_ms'] !== '')
+                    ? (int) $r['timeout_ms']
+                    : (int) (isset($pref['timeout_ms']) ? $pref['timeout_ms'] : 1000);
+                ?>
+                <td><span class="dw-idx"><input type="checkbox" class="dw-pick" form="dwAct" name="ids[]" value="<?php echo (int) $r['id']; ?>" data-on="<?php echo !empty($r['enabled']) ? '1' : '0'; ?>" data-interval="<?php echo e(device_watch_interval_text($rowInterval)); ?>" data-timeout="<?php echo (int) $rowTimeout; ?>"><span><?php echo (int) $n; ?></span></span></td>
                 <td><a class="name" href="<?php echo e($href); ?>"><?php echo e($r['name']); ?></a></td>
                 <td><?php echo e($siteName !== '' ? $siteName : '—'); ?></td>
                 <td class="ip"><a class="ip-go" href="http://<?php echo e($r['ip']); ?>" target="_blank" rel="noopener"><?php echo e($r['ip']); ?></a></td>
@@ -733,6 +798,13 @@ render_header($isEn ? 'Watch & alerts' : 'مراقبة الأجهزة والإش
   var menuEdit = document.getElementById('dwMenuEdit');
   var menuTog = document.getElementById('dwMenuTog');
   var menuDel = document.getElementById('dwMenuDel');
+  var menuInterval = document.getElementById('dwMenuInterval');
+  var menuTimeout = document.getElementById('dwMenuTimeout');
+  var timeBox = document.getElementById('dwTime');
+  var timeField = document.getElementById('dwTimeField');
+  var timeVal = document.getElementById('dwTimeVal');
+  var timeTitle = document.getElementById('dwTimeTitle');
+  var timeIds = document.getElementById('dwTimeIds');
   var actForm = document.getElementById('dwAct');
   var actName = document.getElementById('dwActName');
   function picks() {
@@ -742,6 +814,8 @@ render_header($isEn ? 'Watch & alerts' : 'مراقبة الأجهزة والإش
     var boxes = picks();
     if (menuAdd) menuAdd.hidden = boxes.length !== 0;
     if (menuDel) menuDel.hidden = boxes.length < 1;
+    if (menuInterval) menuInterval.hidden = boxes.length < 1;
+    if (menuTimeout) menuTimeout.hidden = boxes.length < 1;
     if (menuEdit) menuEdit.hidden = boxes.length !== 1;
     if (menuTog) {
       menuTog.hidden = boxes.length !== 1;
@@ -781,6 +855,39 @@ render_header($isEn ? 'Watch & alerts' : 'مراقبة الأجهزة والإش
     actName.value = name;
     actForm.submit();
   }
+  function oldTime(kind) {
+    var boxes = picks();
+    var key = kind === 'timeout' ? 'data-timeout' : 'data-interval';
+    var first = boxes.length ? (boxes[0].getAttribute(key) || '') : '';
+    var same = true;
+    boxes.forEach(function (box) {
+      if ((box.getAttribute(key) || '') !== first) same = false;
+    });
+    return same ? first : '';
+  }
+  function openTime(kind) {
+    var boxes = picks();
+    if (!boxes.length || !timeBox || !timeIds) return;
+    menu.hidden = true;
+    timeField.value = kind === 'timeout' ? 'timeout' : 'interval';
+    timeTitle.textContent = kind === 'timeout' ? 'Timeout' : 'Interval';
+    timeVal.value = oldTime(kind);
+    timeVal.placeholder = timeVal.value === '' ? 'قيم مختلفة' : '';
+    timeIds.innerHTML = '';
+    boxes.forEach(function (box) {
+      var h = document.createElement('input');
+      h.type = 'hidden';
+      h.name = 'ids[]';
+      h.value = box.value;
+      timeIds.appendChild(h);
+    });
+    timeBox.hidden = false;
+    timeVal.focus();
+  }
+  if (menuInterval) menuInterval.addEventListener('click', function () { openTime('interval'); });
+  if (menuTimeout) menuTimeout.addEventListener('click', function () { openTime('timeout'); });
+  var timeClose = document.getElementById('dwTimeClose');
+  if (timeClose && timeBox) timeClose.addEventListener('click', function () { timeBox.hidden = true; });
   if (menuDel) menuDel.addEventListener('click', function (e) {
     e.preventDefault();
     e.stopPropagation();

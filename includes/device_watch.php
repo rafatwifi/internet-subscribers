@@ -43,6 +43,8 @@ function device_watch_ensure($pdo)
         'pending_up' => 'ALTER TABLE device_watch ADD COLUMN pending_up TINYINT(1) NULL DEFAULT NULL AFTER last_up',
         'pending_at' => 'ALTER TABLE device_watch ADD COLUMN pending_at DATETIME NULL DEFAULT NULL AFTER pending_up',
         'up_at' => 'ALTER TABLE device_watch ADD COLUMN up_at DATETIME NULL DEFAULT NULL AFTER pending_at',
+        'interval_sec' => 'ALTER TABLE device_watch ADD COLUMN interval_sec INT UNSIGNED NULL DEFAULT NULL AFTER up_at',
+        'timeout_ms' => 'ALTER TABLE device_watch ADD COLUMN timeout_ms INT UNSIGNED NULL DEFAULT NULL AFTER interval_sec',
     ) as $col => $sql) {
         try {
             $has = $pdo->query("SHOW COLUMNS FROM device_watch LIKE " . $pdo->quote($col))->fetch();
@@ -375,13 +377,40 @@ function device_watch_notify($pdo, $config, $pref, $message)
     return $ok;
 }
 
+function device_watch_row_interval($row, $pref)
+{
+    if (is_array($row) && isset($row['interval_sec']) && $row['interval_sec'] !== null && $row['interval_sec'] !== '') {
+        $n = (int) $row['interval_sec'];
+        if ($n >= 15) {
+            return $n > 3600 ? 3600 : $n;
+        }
+    }
+    $n = (is_array($pref) && isset($pref['interval_sec'])) ? (int) $pref['interval_sec'] : 60;
+    if ($n < 15) {
+        $n = 15;
+    }
+    return $n > 3600 ? 3600 : $n;
+}
+
+function device_watch_row_timeout($row, $pref)
+{
+    if (is_array($row) && isset($row['timeout_ms']) && $row['timeout_ms'] !== null && $row['timeout_ms'] !== '') {
+        $n = (int) $row['timeout_ms'];
+        if ($n >= 200) {
+            return $n > 10000 ? 10000 : $n;
+        }
+    }
+    $n = (is_array($pref) && isset($pref['timeout_ms'])) ? (int) $pref['timeout_ms'] : 1000;
+    if ($n < 200) {
+        $n = 200;
+    }
+    return $n > 10000 ? 10000 : $n;
+}
+
 function device_watch_apply_check($pdo, $config, $row, $up)
 {
     $pref = device_watch_pref($pdo, (int) $row['tenant_id'], (int) $row['user_id']);
-    $interval = isset($pref['interval_sec']) ? (int) $pref['interval_sec'] : 60;
-    if ($interval < 15) {
-        $interval = 15;
-    }
+    $interval = device_watch_row_interval($row, $pref);
     $nowTs = time();
     $now = date('Y-m-d H:i:s', $nowTs);
     $upN = $up ? 1 : 0;
@@ -495,15 +524,12 @@ function device_watch_tick_ids($pdo, $config, $ids)
             continue;
         }
         $prefRow = device_watch_pref($pdo, (int) $row['tenant_id'], (int) $row['user_id']);
-        $interval = isset($prefRow['interval_sec']) ? (int) $prefRow['interval_sec'] : 60;
-        if ($interval < 15) {
-            $interval = 15;
-        }
+        $interval = device_watch_row_interval($row, $prefRow);
         if (!empty($row['last_check_at']) && (time() - strtotime((string) $row['last_check_at'])) < $interval) {
             $out[] = device_watch_tick_view($row);
             continue;
         }
-        $timeoutMs = isset($prefRow['timeout_ms']) ? (int) $prefRow['timeout_ms'] : 1000;
+        $timeoutMs = device_watch_row_timeout($row, $prefRow);
         $up = device_watch_ping_up($row['ip'], $timeoutMs);
         if ($up === null) {
             continue;
