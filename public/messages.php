@@ -239,7 +239,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'activation_cash', 'activation_credit', 'activation_debts', 'activation_credit_debts',
             'debt_created', 'payment_ok', 'debt_remind', 'reminder_auto', 'days_left',
             'expiry_soon', 'schedule_cut', 'card_transfer', 'card_pull',
-            'account_created', 'auto_activate_on'
+            'account_created', 'auto_activate_on',
+            'device_watch_up', 'device_watch_down', 'device_watch_new'
         );
 
         $keysIn = isset($_POST['tpl_key']) && is_array($_POST['tpl_key']) ? $_POST['tpl_key'] : array();
@@ -1415,7 +1416,20 @@ $sendFilters = array(
         }
         $usedBy[$tk][] = $ck;
     }
-    $commonVars = '{name} {package} {qty} {price} {total} {debt} {from} {to} {amount} {month} {notes} {days} {days_passed} {remaining} {grace}';
+    $commonVars = '{name} {package} {qty} {price} {total} {debt} {from} {to} {amount} {month} {notes} {days} {days_passed} {remaining} {grace} {site} {ip} {link} {time} {state} {kind}';
+    $dwTplOrder = array('device_watch_new', 'device_watch_up', 'device_watch_down');
+    $dwTplOn = !function_exists('devices_system_is_on') || devices_system_is_on();
+    if (function_exists('wa_device_watch_seeds')) {
+        foreach (wa_device_watch_seeds($lang) as $sk => $srow) {
+            if (!isset($catalog[$sk]) || !is_array($catalog[$sk]) || trim((string) $catalog[$sk]['body']) === '') {
+                $catalog[$sk] = array(
+                    'label' => $srow['label'],
+                    'body' => $srow['body'],
+                    'builtin' => true,
+                );
+            }
+        }
+    }
     ?>
     <p class="meta tpl-lead">
         <?php echo e($isEnMsg
@@ -1438,6 +1452,51 @@ $sendFilters = array(
         <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
         <input type="hidden" name="action" value="save_templates">
 
+        <section class="panel" id="dwMsgs"<?php echo $dwTplOn ? '' : ' hidden'; ?>>
+            <div class="tpl-section-head">
+                <div>
+                    <h3><?php echo e($isEnMsg ? 'Device watch messages' : 'رسائل مراقبة الأجهزة'); ?></h3>
+                    <p class="meta"><?php echo e($isEnMsg
+                        ? 'Shown only while network devices are on. Edit the words in the template box, including the status word, then save.'
+                        : 'عنوان الجهاز جزء من النص: اكتب http://{ip} بالمكان اللي تريده، وغيّر http أو أضف بورتاً، ثم احفظ.'); ?></p>
+                </div>
+            </div>
+            <div class="tpl-grid">
+                <?php foreach ($dwTplOrder as $tk): ?>
+                    <?php if (!isset($catalog[$tk]) || !is_array($catalog[$tk])) { continue; } ?>
+                    <?php
+                    $trow = $catalog[$tk];
+                    $bodyVal = isset($trow['body']) ? (string) $trow['body'] : '';
+                    $bodyVal = str_replace('{link}', 'http://{ip}', $bodyVal);
+                    if ($tk === 'device_watch_new') {
+                        $bodyVal = preg_replace('/^[ \t]*\{state\}[ \t]*$/m', "🟢 *اشتغال*", $bodyVal);
+                    }
+                    $labVal = isset($trow['label']) ? (string) $trow['label'] : $tk;
+                    $tplOnCard = !array_key_exists('on', $trow) || !empty($trow['on']);
+                    ?>
+                    <article class="tpl-card<?php echo $tplOnCard ? '' : ' is-off'; ?>" data-tpl-card data-search="<?php echo e(strtolower($tk . ' ' . $labVal . ' ' . $bodyVal)); ?>">
+                        <header class="tpl-card-head">
+                            <input type="hidden" name="tpl_key[]" value="<?php echo e($tk); ?>">
+                            <input type="text" name="tpl_label[]" class="tpl-label-input" value="<?php echo e($labVal); ?>" placeholder="<?php echo e($isEnMsg ? 'Template name' : 'اسم القالب'); ?>">
+                            <span class="tpl-vars" title="<?php echo e($tk); ?>"><?php echo e($tk); ?></span>
+                            <label class="tpl-on">
+                                <input type="checkbox" class="tpl-on-input" name="tpl_on[<?php echo e($tk); ?>]" value="1" <?php echo $tplOnCard ? 'checked' : ''; ?>>
+                                <i class="tpl-on-ui" aria-hidden="true"></i>
+                                <span class="tpl-on-word"><?php echo e($tplOnCard ? ($isEnMsg ? 'On' : 'مفعّل') : ($isEnMsg ? 'Off' : 'متوقف')); ?></span>
+                            </label>
+                        </header>
+                        <label class="tpl-face-lab"><?php echo e($isEnMsg ? 'Sample' : 'النموذج'); ?></label>
+                        <div class="tpl-model" dir="auto"></div>
+                        <label class="tpl-face-lab"><?php echo e($isEnMsg ? 'Template' : 'القالب'); ?></label>
+                        <textarea name="tpl_body[]" rows="5" class="js-tpl-body" placeholder="<?php echo e($commonVars); ?>"><?php echo e($bodyVal); ?></textarea>
+                        <div class="tpl-card-foot">
+                            <span class="tpl-len"><?php echo function_exists('mb_strlen') ? mb_strlen($bodyVal, 'UTF-8') : strlen($bodyVal); ?> <?php echo e($isEnMsg ? 'chars' : 'حرف'); ?></span>
+                        </div>
+                    </article>
+                <?php endforeach; ?>
+            </div>
+        </section>
+
         <section class="tpl-assign panel">
             <div class="tpl-section-head">
                 <div>
@@ -1449,7 +1508,16 @@ $sendFilters = array(
             </div>
             <div id="tplCaseMap">
                 <?php foreach ($sysGroups as $g): ?>
-                    <div class="tpl-case-group">
+                    <?php
+                    $groupIsWatch = false;
+                    foreach ($g['cases'] as $c0) {
+                        if (isset($c0['key']) && strpos((string) $c0['key'], 'device_watch_') === 0) {
+                            $groupIsWatch = true;
+                            break;
+                        }
+                    }
+                    ?>
+                    <div class="tpl-case-group"<?php echo ($groupIsWatch && !$dwTplOn) ? ' hidden' : ''; ?>>
                         <h4><?php echo e($g['group']); ?></h4>
                         <div class="tpl-case-grid">
                             <?php foreach ($g['cases'] as $c): ?>
@@ -1532,6 +1600,9 @@ $sendFilters = array(
         <div class="tpl-grid" id="tplLib">
             <?php foreach ($catalog as $tk => $trow): ?>
                 <?php
+                if ($tk === 'device_watch_new' || $tk === 'device_watch_up' || $tk === 'device_watch_down') {
+                    continue;
+                }
                 $inUseLabels = array();
                 if (!empty($usedBy[$tk])) {
                     foreach ($usedBy[$tk] as $uck) {
@@ -1621,8 +1692,11 @@ $sendFilters = array(
         if (s.length > 40) s = s.slice(0, 40).replace(/_+$/, '');
         return s;
       }
+      function tplCards() {
+        return document.querySelectorAll('#dwMsgs [data-tpl-card], #tplLib [data-tpl-card]');
+      }
       function existingKeys() {
-        var keys = {}, inputs = lib ? lib.querySelectorAll('input[name="tpl_key[]"]') : [];
+        var keys = {}, inputs = form ? form.querySelectorAll('input[name="tpl_key[]"]') : [];
         for (var i = 0; i < inputs.length; i++) keys[inputs[i].value] = true;
         return keys;
       }
@@ -1636,7 +1710,9 @@ $sendFilters = array(
         name: 'أحمد', package: 'الباقة', qty: '4', price: '85,000 د.ع',
         total: '340,000 د.ع', debt: '85,000 د.ع', from: '2026-10-01', to: '2026-11-01',
         amount: '85,000 د.ع', month: 'تشرين', notes: 'ملاحظة', days: '3',
-        days_passed: '10', remaining: '0', grace: '3'
+        days_passed: '10', remaining: '0', grace: '3',
+        site: 'OB4', ip: '10.15.9.2', link: 'http://10.15.9.2',
+        time: '2026-12-04 13:30', state: '🟢 اشتغال', kind: 'لنك'
       };
       function moneyJoin(n) {
         var x = Math.round(n);
@@ -1688,7 +1764,7 @@ $sendFilters = array(
         countHint.textContent = String(lib.querySelectorAll('[data-tpl-card]:not(.is-hidden)').length);
       }
       function rebuildCaseOptions() {
-        var cards = lib ? lib.querySelectorAll('[data-tpl-card]') : [];
+        var cards = tplCards();
         var opts = [{ v: '__none__', t: pickLabel }];
         for (var i = 0; i < cards.length; i++) {
           var keyEl = cards[i].querySelector('input[name="tpl_key[]"]');
@@ -1725,7 +1801,7 @@ $sendFilters = array(
         var del = card.querySelector('.js-tpl-del');
         if (del) {
           del.addEventListener('click', function () {
-            var cards = lib.querySelectorAll('[data-tpl-card]');
+            var cards = tplCards();
             if (cards.length <= 1) { alert(needOne); return; }
             if (!window.confirm(confirmDel)) return;
             card.parentNode.removeChild(card);
@@ -1776,10 +1852,8 @@ $sendFilters = array(
         if (bodyEl) bodyEl.value = '';
         if (newBox) newBox.setAttribute('hidden', 'hidden');
       }
-      if (lib) {
-        var cards0 = lib.querySelectorAll('[data-tpl-card]');
-        for (var i = 0; i < cards0.length; i++) bindCard(cards0[i]);
-      }
+      var cards0 = tplCards();
+      for (var i = 0; i < cards0.length; i++) bindCard(cards0[i]);
       if (addBtn && newBox) {
         addBtn.addEventListener('click', function () {
           newBox.removeAttribute('hidden');

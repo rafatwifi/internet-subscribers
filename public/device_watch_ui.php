@@ -43,6 +43,18 @@ if (isset($_GET['export']) && (string) $_GET['export'] === 'excel') {
     export_excel_html('watch-devices', $watchHeads, $outEx);
 }
 
+if (isset($_GET['ajax']) && (string) $_GET['ajax'] === 'check_phone') {
+    header('Content-Type: application/json; charset=utf-8');
+    $phoneChk = isset($_GET['phone']) ? (string) $_GET['phone'] : '';
+    $waChk = function_exists('whatsapp_check_number')
+        ? whatsapp_check_number(isset($config['whatsapp']) ? $config['whatsapp'] : array(), $phoneChk)
+        : array('success' => false, 'exists' => false);
+    echo json_encode(array(
+        'ok' => !empty($waChk['success']),
+        'exists' => !empty($waChk['exists']),
+    ));
+    exit;
+}
 if (isset($_GET['ajax']) && (string) $_GET['ajax'] === 'groups') {
     header('Content-Type: application/json; charset=utf-8');
     $session = device_watch_session_for($pdo, $uid);
@@ -197,21 +209,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             $targets[] = array('type' => 'group', 'id' => $jid, 'name' => isset($groupMap[$jid]) ? $groupMap[$jid] : $jid);
         }
-        $postedPhones = ($usePeople && isset($_POST['phones']) && is_array($_POST['phones'])) ? $_POST['phones'] : array();
-        foreach ($postedPhones as $onePhone) {
-            $onePhone = trim((string) $onePhone);
-            if ($onePhone === '') {
-                continue;
+        $devicePhones = array();
+        if ($usePeople) {
+            $postedPhones = (isset($_POST['phones']) && is_array($_POST['phones'])) ? $_POST['phones'] : array();
+            foreach ($postedPhones as $onePhone) {
+                $onePhone = trim((string) $onePhone);
+                if ($onePhone === '') {
+                    continue;
+                }
+                $chkPhone = function_exists('whatsapp_check_number') ? whatsapp_check_number(isset($config['whatsapp']) ? $config['whatsapp'] : array(), $onePhone) : array('exists' => false);
+                if (empty($chkPhone['exists'])) {
+                    flash('error', $isEn ? 'This number has no WhatsApp' : 'لا يتوفر واتساب بهذا الرقم');
+                    redirect($back);
+                }
+                $devicePhones[] = isset($chkPhone['phone']) ? (string) $chkPhone['phone'] : $onePhone;
             }
-            $chkPhone = function_exists('whatsapp_check_number') ? whatsapp_check_number(isset($config['whatsapp']) ? $config['whatsapp'] : array(), $onePhone) : array('exists' => false);
-            if (empty($chkPhone['exists'])) {
-                flash('error', $isEn ? 'This number has no WhatsApp' : 'لا يتوفر واتساب بهذا الرقم');
-                redirect($back);
-            }
-            $targets[] = array('type' => 'phone', 'phone' => isset($chkPhone['phone']) ? (string) $chkPhone['phone'] : $onePhone);
         }
-        if (!$useGroups && !$usePeople && !$targets) {
-            $targets = device_watch_target_list($prev);
+        if (!$useGroups && !$targets) {
+            foreach (device_watch_target_list($prev) as $oldTarget) {
+                if (is_array($oldTarget) && isset($oldTarget['type']) && $oldTarget['type'] === 'group') {
+                    $targets[] = $oldTarget;
+                }
+            }
         }
         $groupJid = '';
         $groupName = '';
@@ -222,7 +241,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $groupName = isset($target['name']) ? (string) $target['name'] : '';
             }
             if ($phone === '' && isset($target['type']) && $target['type'] === 'phone') {
-                $phone = (string) $target['phone'];
+                continue;
             }
         }
         $dest = $phone !== '' && $groupJid === '' ? 'phone' : 'group';
@@ -246,33 +265,50 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             flash('error', $isEn ? 'Could not save' : 'ما انحفظ');
             redirect($back);
         }
+        $phoneJson = $devicePhones ? json_encode(array_values($devicePhones)) : null;
+        $pdo->prepare('UPDATE device_watch SET notify_phones = :p WHERE id = :id AND tenant_id = :t AND user_id = :u')
+            ->execute(array(':p' => $phoneJson, ':id' => $savedId, ':t' => $tid, ':u' => $uid));
         $up = device_watch_ping_up($ip, $timeoutMs);
         $checkedAt = date('Y-m-d H:i:s');
         if ($up === true) {
             $pdo->prepare('UPDATE device_watch SET last_up = 1, pending_up = NULL, pending_at = NULL, up_at = :c, last_check_at = :c2 WHERE id = :id')
                 ->execute(array(':c' => $checkedAt, ':c2' => $checkedAt, ':id' => $savedId));
-            $stateLine = "الحالة: UP\nالوقت: " . date('Y-m-d H:i');
+            $stateKey = 'up';
         } else {
             $pdo->prepare('UPDATE device_watch SET last_up = NULL, pending_up = 0, pending_at = :p, last_check_at = :c WHERE id = :id')
                 ->execute(array(':p' => $checkedAt, ':c' => $checkedAt, ':id' => $savedId));
-            $stateLine = 'الحالة: يتم التأكد خلال الفترة، وما نعلن DOWN إلا إذا ثبت';
+            $stateKey = 'pending';
         }
         $pref = device_watch_pref($pdo, $tid, $uid);
         $pref['user_id'] = $uid;
         $sent = false;
-        if ($isNewDev && ($pref['group_jid'] !== '' || $pref['phone'] !== '')) {
+        $watchMsg = '';
+        $wantSend = $isNewDev && ($pref['group_jid'] !== '' || $phoneJson);
+        if ($wantSend) {
             if (empty($pref['active'])) {
                 $pdo->prepare('UPDATE device_watch_pref SET active = 1 WHERE tenant_id = :t AND user_id = :u')
                     ->execute(array(':t' => $tid, ':u' => $uid));
                 $pref['active'] = 1;
             }
-            $sent = device_watch_notify($pdo, $config, $pref, "تمت إضافة جهاز جديد تحت المراقبة\nاسم الجهاز: " . $name . "\nالسايت: " . ($site !== '' ? $site : '—') . "\nالآيبي: " . $ip . "\n" . $stateLine);
+            $watchMsg = device_watch_message($pdo, $uid, 'device_watch_new', device_watch_vars_from_row(array(
+                'name' => $name,
+                'site' => $site,
+                'ip' => $ip,
+                'kind' => $kind,
+            ), $stateKey, date('Y-m-d H:i')));
+            if ($watchMsg !== '') {
+                $sent = device_watch_notify($pdo, $config, $pref, $watchMsg, array('notify_phones' => $phoneJson));
+            }
         }
-        if ($isNewDev && !$sent) {
+        if ($isNewDev && $wantSend && $watchMsg !== '' && !$sent) {
+            flash('error', $isEn ? 'Device saved. WhatsApp was not sent — turn alerts on and pick the group' : 'الجهاز انحفظ. الواتساب ما انرسل — فعّل الإشعار واختر الكروب');
+        } elseif ($isNewDev && !$wantSend) {
             flash('error', $isEn ? 'Device saved. WhatsApp was not sent — turn alerts on and pick the group' : 'الجهاز انحفظ. الواتساب ما انرسل — فعّل الإشعار واختر الكروب');
         } else {
             flash('success', $isNewDev
-                ? ($isEn ? 'Added and WhatsApp sent' : 'انضاف وانرسلت رسالة الواتساب')
+                ? ($sent
+                    ? ($isEn ? 'Added and WhatsApp sent' : 'انضاف وانرسلت رسالة الواتساب')
+                    : ($isEn ? 'Added' : 'انضاف'))
                 : ($isEn ? 'Saved' : 'تم الحفظ'));
         }
         redirect($back);
@@ -281,6 +317,42 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $id = (int) post('id', '0');
         $pdo->prepare('UPDATE device_watch SET enabled = IF(enabled = 1, 0, 1) WHERE id = :id AND tenant_id = :t AND user_id = :u')
             ->execute(array(':id' => $id, ':t' => $tid, ':u' => $uid));
+        redirect($back);
+    }
+        if ($action === 'set_time' && post('field', '') !== 'phone' && trim((string) post('value', '')) === '') {
+            flash('error', $isEn ? 'Type the new value' : 'اكتب القيمة الجديدة');
+            redirect($back);
+        }
+        if ($action === 'set_time' && post('field', '') === 'phone') {
+        $rawPhone = trim((string) post('value', ''));
+        $idsPhone = (isset($_POST['ids']) && is_array($_POST['ids'])) ? $_POST['ids'] : array();
+        $cleanPhone = array();
+        foreach ($idsPhone as $idPhone) {
+            $idPhone = (int) $idPhone;
+            if ($idPhone > 0) {
+                $cleanPhone[] = $idPhone;
+            }
+        }
+        $phoneJson = null;
+        if ($rawPhone !== '') {
+            $chkOne = function_exists('whatsapp_check_number') ? whatsapp_check_number(isset($config['whatsapp']) ? $config['whatsapp'] : array(), $rawPhone) : array('exists' => false);
+            if (empty($chkOne['exists'])) {
+                flash('error', $isEn ? 'This number has no WhatsApp' : 'لا يتوفر واتساب بهذا الرقم');
+                redirect($back);
+            }
+            $phoneJson = json_encode(array(isset($chkOne['phone']) ? (string) $chkOne['phone'] : $rawPhone));
+        }
+        if ($cleanPhone) {
+            $phP = array();
+            $bindP = array(':t' => $tid, ':u' => $uid, ':p' => $phoneJson);
+            foreach ($cleanPhone as $iP => $idP) {
+                $phP[] = ':p' . $iP;
+                $bindP[':p' . $iP] = $idP;
+            }
+            $pdo->prepare('UPDATE device_watch SET notify_phones = :p WHERE tenant_id = :t AND user_id = :u AND id IN (' . implode(',', $phP) . ')')
+                ->execute($bindP);
+            flash('success', $phoneJson ? ($isEn ? 'Recipient saved for the selected devices' : 'المستلم انحفظ على المحدد فقط') : ($isEn ? 'Recipient removed' : 'انمسح المستلم'));
+        }
         redirect($back);
     }
     if ($action === 'set_time') {
@@ -518,10 +590,20 @@ render_header($isEn ? 'Watch & alerts' : 'مراقبة الأجهزة والإش
 .dw-live small{ font-size:11px; font-weight:700; color:#9f1239; margin-inline-start:4px; }
 .dw-live.is-on{ color:#15803d; }
 .dw-live.is-off{ color:#be123c; }
-.dw-groups{ display:flex; flex-direction:column; gap:6px; max-height:220px; overflow:auto; text-align:start; padding:6px; border:1px solid #e2e8f0; border-radius:10px; background:#fff; }
+.dw-groups{ display:flex; flex-direction:column; gap:6px; max-height:320px; overflow:auto; text-align:start; padding:6px; border:1px solid #e2e8f0; border-radius:10px; background:#fff; }
 .dw-groups label{ display:flex; align-items:center; gap:6px; font-size:12px; font-weight:700; margin:0; }
-.dw-phone-row{ display:flex; gap:6px; margin-top:4px; }
-.dw-add-one{ border:1px solid #e2e8f0; background:#fff; border-radius:8px; min-height:30px; padding:0 10px; font-size:12px; font-weight:800; cursor:pointer; }
+.dw-gname{ direction:ltr; unicode-bidi:isolate; }
+.dw-phone-row{ display:flex; align-items:center; gap:8px; margin-top:4px; }
+.dw-phone-row input{ flex:1; }
+.dw-wa{ min-width:22px; text-align:center; font-size:13px; font-weight:800; white-space:nowrap; }
+.dw-phone-row.is-ok .dw-wa{ color:#15803d; }
+.dw-phone-row.is-bad .dw-wa{ color:#be123c; }
+.dw-time-mark{ min-height:18px; font-size:13px; font-weight:800; }
+.dw-time-mark.is-ok{ color:#15803d; }
+.dw-time-mark.is-bad{ color:#be123c; }
+.dw-phone-row.is-ok input{ border-color:#16a34a; background:#f0fdf4; }
+.dw-phone-row.is-bad input{ border-color:#e11d48; background:#fff1f2; }
+.dw-add-one{ display:inline-flex; margin-top:14px; border:1px solid #e2e8f0; background:#fff; border-radius:8px; min-height:32px; padding:0 10px; font-size:12px; font-weight:800; cursor:pointer; }
 .sw{ width:28px; height:16px; border-radius:99px; border:0; background:#cbd5e1; position:relative; cursor:pointer; padding:0; }
 .sw i{ position:absolute; top:2px; left:2px; width:12px; height:12px; border-radius:99px; background:#fff; }
 .sw.on{ background:#16a34a; }
@@ -532,12 +614,15 @@ render_header($isEn ? 'Watch & alerts' : 'مراقبة الأجهزة والإش
 .dw-menu button,.dw-menu a,.dw-menu-file{ border:0; background:#f8fafc; border-radius:8px; min-height:36px; padding:0 12px; text-align:start; font-size:13px; font-weight:800; cursor:pointer; color:#0f172a; text-decoration:none; display:flex; align-items:center; }
 .dw-menu button[hidden],.dw-menu a[hidden]{ display:none !important; }
 .dw-menu button:hover,.dw-menu a:hover,.dw-menu-file:hover{ background:#eef2ff; }
-.dw-time{ position:fixed; inset:0; z-index:80; background:rgba(15,23,42,.35); display:flex; align-items:center; justify-content:center; padding:16px; }
+.dw-time{ position:fixed; inset:0; z-index:100060; background:rgba(15,23,42,.35); display:flex; align-items:center; justify-content:center; padding:16px; }
 .dw-time[hidden]{ display:none !important; }
 .dw-time form{ width:min(360px,100%); background:#fff; border-radius:14px; padding:16px; display:flex; flex-direction:column; gap:10px; }
-.dw-time input{ min-height:38px; border:1px solid #e2e8f0; border-radius:10px; padding:0 10px; font:inherit; font-weight:700; }
+.dw-time label{ display:flex; flex-direction:column; gap:4px; font-size:13px; font-weight:800; color:#64748b; }
+.dw-time input{ min-height:38px; border:1px solid #e2e8f0; border-radius:10px; padding:0 10px; font:inherit; font-weight:700; direction:ltr; text-align:left; }
+.dw-time input[readonly]{ background:#f8fafc; color:#0f172a; }
 .dw-empty-tools{ display:flex; gap:8px; justify-content:center; padding:8px; }
 .dw-page{ display:flex; gap:8px; align-items:center; justify-content:space-between; flex-wrap:wrap; padding:8px 10px; font-size:13px; font-weight:800; }
+.dw-tpl-link{ font-size:13px; font-weight:800; color:#0f766e; text-decoration:none; white-space:nowrap; }
 .dw-sizes,.dw-pages{ display:flex; gap:4px; align-items:center; }
 .pager-n{ display:inline-flex; align-items:center; justify-content:center; min-width:28px; height:28px; padding:0 8px; border-radius:8px; border:1px solid #e2e8f0; background:#fff; color:#334155; text-decoration:none; font-size:13px; font-weight:800; }
 .pager-n.is-on{ background:#0f172a; color:#fff; border-color:#0f172a; }
@@ -567,9 +652,11 @@ render_header($isEn ? 'Watch & alerts' : 'مراقبة الأجهزة والإش
                 <button type="button" id="dwMenuDel" hidden><?php echo e($isEn ? 'Delete' : 'حذف'); ?></button>
                 <button type="button" id="dwMenuInterval" hidden>Interval</button>
                 <button type="button" id="dwMenuTimeout" hidden>Timeout</button>
+                <button type="button" id="dwMenuPhone" hidden><?php echo e($isEn ? 'Recipient' : 'مستلم'); ?></button>
             </div>
         </div>
         <h2><?php echo e($isEn ? 'Watch' : 'المراقبة'); ?> <small><?php echo (int) $total; ?></small></h2>
+        <a class="dw-tpl-link" href="messages.php?mode=templates#dwMsgs"><?php echo e($isEn ? 'Edit messages' : 'تعديل نص الرسالة'); ?></a>
         <form class="dw-search" method="get" action="devices.php">
             <input type="hidden" name="tab" value="watch">
             <input name="q" value="<?php echo e($q); ?>" placeholder="<?php echo e($isEn ? 'Search name, site or IP' : 'بحث بالاسم أو السايت أو الآيبي'); ?>">
@@ -612,20 +699,38 @@ render_header($isEn ? 'Watch & alerts' : 'مراقبة الأجهزة والإش
                 </div>
                 <?php
                 $savedTargets = device_watch_target_list($pref);
-                $savedPhones = array();
-                $savedGroupHas = false;
-                ob_start();
+                $savedPhones = $edit ? device_watch_device_phones($edit) : array();
+                $savedIds = array();
                 foreach ($savedTargets as $target) {
-                    if (!is_array($target) || empty($target['type'])) {
+                    if (!is_array($target) || empty($target['type']) || $target['type'] !== 'group' || empty($target['id'])) {
                         continue;
                     }
-                    if ($target['type'] === 'group' && !empty($target['id'])) {
-                        $savedGroupHas = true;
-                        echo '<label><input type="checkbox" name="group_ids[]" value="' . e($target['id']) . '" checked> ' . e(isset($target['name']) && $target['name'] !== '' ? $target['name'] : $target['id']) . '</label>';
+                    $savedIds[(string) $target['id']] = isset($target['name']) ? (string) $target['name'] : '';
+                }
+                if (!$savedIds && !empty($pref['group_jid'])) {
+                    $savedIds[(string) $pref['group_jid']] = isset($pref['group_name']) ? (string) $pref['group_name'] : '';
+                }
+                $savedGroupHas = (bool) $savedIds;
+                $groupRows = $openOps ? device_watch_groups($config, device_watch_session_for($pdo, $uid)) : array();
+                $seenG = array();
+                ob_start();
+                if (is_array($groupRows)) {
+                    foreach ($groupRows as $g) {
+                        if (empty($g['id'])) {
+                            continue;
+                        }
+                        $gid = (string) $g['id'];
+                        $seenG[$gid] = 1;
+                        $gname = (isset($g['name']) && $g['name'] !== '') ? (string) $g['name'] : $gid;
+                        echo '<label><input type="checkbox" name="group_ids[]" value="' . e($gid) . '"' . (isset($savedIds[$gid]) ? ' checked' : '') . '> <span class="dw-gname">' . e($gname) . '</span></label>';
                     }
-                    if ($target['type'] === 'phone' && !empty($target['phone'])) {
-                        $savedPhones[] = (string) $target['phone'];
+                }
+                foreach ($savedIds as $gid => $gname) {
+                    if (isset($seenG[$gid])) {
+                        continue;
                     }
+                    $label = $gname !== '' ? $gname : $gid;
+                    echo '<label><input type="checkbox" name="group_ids[]" value="' . e($gid) . '" checked> <span class="dw-gname">' . e($label) . '</span></label>';
                 }
                 $savedGroupHtml = ob_get_clean();
                 if (!$savedPhones) {
@@ -638,7 +743,7 @@ render_header($isEn ? 'Watch & alerts' : 'مراقبة الأجهزة والإش
                         <label class="dw-toggle">
                             <input type="checkbox" name="person_on" id="dwPersonOn" value="1" <?php echo ($savedPhones[0] !== '') ? 'checked' : ''; ?>>
                             <i></i>
-                            <?php echo e($isEn ? 'Person' : 'مستلم'); ?>
+                            <?php echo e($isEn ? 'This device only' : 'مستلم لهذا الجهاز'); ?>
                         </label>
                         <label class="dw-toggle">
                             <input type="checkbox" name="group_on" id="dwGroupOn" value="1" <?php echo $savedGroupHas ? 'checked' : ''; ?>>
@@ -651,7 +756,7 @@ render_header($isEn ? 'Watch & alerts' : 'مراقبة الأجهزة والإش
                     <label><?php echo e($isEn ? 'Number' : 'رقم المستلم'); ?></label>
                     <div id="dwPhoneList">
                         <?php foreach ($savedPhones as $savedPhone): ?>
-                            <div class="dw-phone-row"><input name="phones[]" value="<?php echo e($savedPhone); ?>" placeholder="9647xxxxxxxxx"></div>
+                            <div class="dw-phone-row<?php echo $savedPhone !== '' ? ' is-ok' : ''; ?>"><input class="dw-phone" name="phones[]" value="<?php echo e($savedPhone); ?>" placeholder="9647xxxxxxxxx"><span class="dw-wa"><?php echo $savedPhone !== '' ? '✓ متوفر واتساب' : ''; ?></span></div>
                         <?php endforeach; ?>
                     </div>
                     <button class="dw-add-one" type="button" id="dwAddPhone"><?php echo e($isEn ? 'Add recipient' : 'إضافة مستلم'); ?></button>
@@ -676,20 +781,6 @@ render_header($isEn ? 'Watch & alerts' : 'مراقبة الأجهزة والإش
             <input type="hidden" name="action" value="import">
             <input type="file" name="excel" id="dwImportReal" accept=".xls,.xlsx,.csv">
         </form>
-        <div class="dw-time" id="dwTime" hidden>
-            <form method="post" action="devices.php?tab=watch" id="dwTimeForm">
-                <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
-                <input type="hidden" name="action" value="set_time">
-                <input type="hidden" name="field" id="dwTimeField" value="interval">
-                <div id="dwTimeIds"></div>
-                <b id="dwTimeTitle">Interval</b>
-                <input class="ip" name="value" id="dwTimeVal" value="">
-                <div class="dw-acts">
-                    <button class="dw-ops-btn dw-save" type="submit"><?php echo e($isEn ? 'Save' : 'حفظ'); ?></button>
-                    <button class="dw-del" type="button" id="dwTimeClose"><?php echo e($isEn ? 'Close' : 'إغلاق'); ?></button>
-                </div>
-            </form>
-        </div>
         <form method="post" action="devices.php?tab=watch" id="dwAct" onsubmit="return document.getElementById('dwActName').value!=='delete' || confirm('تأكيد حذف الجهاز؟');">
             <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
             <input type="hidden" name="action" id="dwActName" value="delete">
@@ -747,7 +838,7 @@ render_header($isEn ? 'Watch & alerts' : 'مراقبة الأجهزة والإش
                     ? (int) $r['timeout_ms']
                     : (int) (isset($pref['timeout_ms']) ? $pref['timeout_ms'] : 1000);
                 ?>
-                <td><span class="dw-idx"><input type="checkbox" class="dw-pick" form="dwAct" name="ids[]" value="<?php echo (int) $r['id']; ?>" data-on="<?php echo !empty($r['enabled']) ? '1' : '0'; ?>" data-interval="<?php echo e(device_watch_interval_text($rowInterval)); ?>" data-timeout="<?php echo (int) $rowTimeout; ?>"><span><?php echo (int) $n; ?></span></span></td>
+                <td><span class="dw-idx"><input type="checkbox" class="dw-pick" form="dwAct" name="ids[]" value="<?php echo (int) $r['id']; ?>" data-on="<?php echo !empty($r['enabled']) ? '1' : '0'; ?>" data-interval="<?php echo e(device_watch_interval_text($rowInterval)); ?>" data-timeout="<?php echo (int) $rowTimeout; ?>" data-phone="<?php $rowPhones = device_watch_device_phones($r); echo e($rowPhones ? $rowPhones[0] : ''); ?>"><span><?php echo (int) $n; ?></span></span></td>
                 <td><a class="name" href="<?php echo e($href); ?>"><?php echo e($r['name']); ?></a></td>
                 <td><?php echo e($siteName !== '' ? $siteName : '—'); ?></td>
                 <td class="ip"><a class="ip-go" href="http://<?php echo e($r['ip']); ?>" target="_blank" rel="noopener"><?php echo e($r['ip']); ?></a></td>
@@ -790,6 +881,26 @@ render_header($isEn ? 'Watch & alerts' : 'مراقبة الأجهزة والإش
         </div>
     </div>
 </div>
+<div class="dw-time" id="dwTime" hidden>
+    <form method="post" action="devices.php?tab=watch" id="dwTimeForm">
+        <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
+        <input type="hidden" name="action" value="set_time">
+        <input type="hidden" name="field" id="dwTimeField" value="interval">
+        <div id="dwTimeIds"></div>
+        <b id="dwTimeTitle">Interval</b>
+        <label><?php echo e($isEn ? 'Current' : 'القديم'); ?>
+            <input class="ip" id="dwTimeOld" value="" readonly>
+        </label>
+                <label><?php echo e($isEn ? 'New' : 'الجديد'); ?>
+                    <input class="ip" name="value" id="dwTimeVal" value="" autocomplete="off">
+                </label>
+                <div class="dw-time-mark" id="dwTimeMark"></div>
+        <div class="dw-acts">
+            <button class="dw-ops-btn dw-save" type="submit"><?php echo e($isEn ? 'Save' : 'حفظ'); ?></button>
+            <button class="dw-del" type="button" id="dwTimeClose"><?php echo e($isEn ? 'Close' : 'إغلاق'); ?></button>
+        </div>
+    </form>
+</div>
 <script>
 (function () {
   var btn = document.getElementById('dwOpsBtn');
@@ -800,8 +911,10 @@ render_header($isEn ? 'Watch & alerts' : 'مراقبة الأجهزة والإش
   var menuDel = document.getElementById('dwMenuDel');
   var menuInterval = document.getElementById('dwMenuInterval');
   var menuTimeout = document.getElementById('dwMenuTimeout');
+  var menuPhone = document.getElementById('dwMenuPhone');
   var timeBox = document.getElementById('dwTime');
   var timeField = document.getElementById('dwTimeField');
+  var timeOld = document.getElementById('dwTimeOld');
   var timeVal = document.getElementById('dwTimeVal');
   var timeTitle = document.getElementById('dwTimeTitle');
   var timeIds = document.getElementById('dwTimeIds');
@@ -815,6 +928,7 @@ render_header($isEn ? 'Watch & alerts' : 'مراقبة الأجهزة والإش
     if (menuAdd) menuAdd.hidden = boxes.length !== 0;
     if (menuDel) menuDel.hidden = boxes.length < 1;
     if (menuInterval) menuInterval.hidden = boxes.length < 1;
+    if (menuPhone) menuPhone.hidden = boxes.length < 1;
     if (menuTimeout) menuTimeout.hidden = boxes.length < 1;
     if (menuEdit) menuEdit.hidden = boxes.length !== 1;
     if (menuTog) {
@@ -857,22 +971,28 @@ render_header($isEn ? 'Watch & alerts' : 'مراقبة الأجهزة والإش
   }
   function oldTime(kind) {
     var boxes = picks();
-    var key = kind === 'timeout' ? 'data-timeout' : 'data-interval';
+    var key = kind === 'phone' ? 'data-phone' : (kind === 'timeout' ? 'data-timeout' : 'data-interval');
     var first = boxes.length ? (boxes[0].getAttribute(key) || '') : '';
     var same = true;
     boxes.forEach(function (box) {
       if ((box.getAttribute(key) || '') !== first) same = false;
     });
-    return same ? first : '';
+    return same ? first : null;
   }
   function openTime(kind) {
     var boxes = picks();
     if (!boxes.length || !timeBox || !timeIds) return;
     menu.hidden = true;
-    timeField.value = kind === 'timeout' ? 'timeout' : 'interval';
-    timeTitle.textContent = kind === 'timeout' ? 'Timeout' : 'Interval';
-    timeVal.value = oldTime(kind);
-    timeVal.placeholder = timeVal.value === '' ? 'قيم مختلفة' : '';
+    timeField.value = kind === 'phone' ? 'phone' : (kind === 'timeout' ? 'timeout' : 'interval');
+    timeTitle.textContent = kind === 'phone' ? 'مستلم للمحدد فقط' : (kind === 'timeout' ? 'Timeout' : 'Interval');
+    var current = oldTime(kind);
+    if (timeOld) {
+      if (current === null) timeOld.value = 'قيم مختلفة';
+      else if (current === '') timeOld.value = kind === 'phone' ? 'ماكو رقم' : '—';
+      else timeOld.value = current;
+    }
+    timeVal.value = '';
+    timeVal.placeholder = kind === 'phone' ? '9647xxxxxxxxx' : (kind === 'timeout' ? '1000' : '00:01:00');
     timeIds.innerHTML = '';
     boxes.forEach(function (box) {
       var h = document.createElement('input');
@@ -881,11 +1001,52 @@ render_header($isEn ? 'Watch & alerts' : 'مراقبة الأجهزة والإش
       h.value = box.value;
       timeIds.appendChild(h);
     });
+    if (timeBox.parentNode !== document.body) document.body.appendChild(timeBox);
     timeBox.hidden = false;
-    timeVal.focus();
+    try { timeVal.focus(); } catch (err) {}
+    paintTimePhone();
   }
-  if (menuInterval) menuInterval.addEventListener('click', function () { openTime('interval'); });
-  if (menuTimeout) menuTimeout.addEventListener('click', function () { openTime('timeout'); });
+  var timeMark = document.getElementById('dwTimeMark');
+  function paintTimePhone() {
+    if (!timeMark || !timeVal || !timeField) return;
+    if (timeField.value !== 'phone') {
+      timeMark.textContent = '';
+      timeMark.className = 'dw-time-mark';
+      return;
+    }
+    var phone = (timeVal.value || '').replace(/\D+/g, '');
+    if (phone.length < 10) {
+      timeMark.textContent = '';
+      timeMark.className = 'dw-time-mark';
+      return;
+    }
+    timeMark.textContent = 'يتحقق…';
+    timeMark.className = 'dw-time-mark';
+    fetch('devices.php?tab=watch&ajax=check_phone&phone=' + encodeURIComponent(phone), { credentials: 'same-origin' })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (d && d.exists) {
+          timeMark.textContent = '✓ متوفر واتساب';
+          timeMark.className = 'dw-time-mark is-ok';
+        } else {
+          timeMark.textContent = '✕ ما يتوفر واتساب';
+          timeMark.className = 'dw-time-mark is-bad';
+        }
+      })
+      .catch(function () {
+        timeMark.textContent = '';
+      });
+  }
+  if (timeVal) {
+    timeVal.addEventListener('input', function () {
+      clearTimeout(timeVal._wait);
+      timeVal._wait = setTimeout(paintTimePhone, 500);
+    });
+    timeVal.addEventListener('blur', paintTimePhone);
+  }
+  if (menuInterval) menuInterval.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); openTime('interval'); });
+  if (menuTimeout) menuTimeout.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); openTime('timeout'); });
+  if (menuPhone) menuPhone.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); openTime('phone'); });
   var timeClose = document.getElementById('dwTimeClose');
   if (timeClose && timeBox) timeClose.addEventListener('click', function () { timeBox.hidden = true; });
   if (menuDel) menuDel.addEventListener('click', function (e) {
@@ -925,11 +1086,55 @@ render_header($isEn ? 'Watch & alerts' : 'مراقبة الأجهزة والإش
   syncRecv();
   var addPhone = document.getElementById('dwAddPhone');
   var phoneList = document.getElementById('dwPhoneList');
+  function paintPhone(input, state) {
+    var row = input && input.parentNode;
+    if (!row) return;
+    var mark = row.querySelector('.dw-wa');
+    row.classList.remove('is-ok', 'is-bad');
+    if (state === 'wait') {
+      if (mark) mark.textContent = 'يتحقق…';
+    } else if (state === 'ok') {
+      row.classList.add('is-ok');
+      if (mark) mark.textContent = '✓ متوفر واتساب';
+    } else if (state === 'bad') {
+      row.classList.add('is-bad');
+      if (mark) mark.textContent = '✕ ما يتوفر واتساب';
+    } else if (mark) {
+      mark.textContent = '';
+    }
+  }
+  function checkPhone(input) {
+    var phone = (input.value || '').replace(/\D+/g, '');
+    if (phone.length < 10) {
+      paintPhone(input, '');
+      return;
+    }
+    paintPhone(input, 'wait');
+    fetch('devices.php?tab=watch&ajax=check_phone&phone=' + encodeURIComponent(phone), { credentials: 'same-origin' })
+      .then(function (r) { return r.json(); })
+      .then(function (d) { paintPhone(input, d && d.exists ? 'ok' : 'bad'); })
+      .catch(function () { paintPhone(input, ''); });
+  }
+  function bindPhone(input) {
+    if (!input || input.getAttribute('data-bound')) return;
+    input.setAttribute('data-bound', '1');
+    var wait = null;
+    input.addEventListener('input', function () {
+      paintPhone(input, '');
+      clearTimeout(wait);
+      wait = setTimeout(function () { checkPhone(input); }, 500);
+    });
+    input.addEventListener('blur', function () { checkPhone(input); });
+  }
+  if (phoneList) {
+    phoneList.querySelectorAll('.dw-phone').forEach(bindPhone);
+  }
   if (addPhone && phoneList) {
     addPhone.addEventListener('click', function () {
       var row = document.createElement('div');
       row.className = 'dw-phone-row';
-      row.innerHTML = '<input name="phones[]" value="" placeholder="9647xxxxxxxxx">';
+      row.innerHTML = '<input class="dw-phone" name="phones[]" value="" placeholder="9647xxxxxxxxx"><span class="dw-wa"></span>';
+      bindPhone(row.querySelector('.dw-phone'));
       phoneList.appendChild(row);
     });
   }
@@ -952,7 +1157,10 @@ render_header($isEn ? 'Watch & alerts' : 'مراقبة الأجهزة والإش
           box.value = g.id;
           if (picked[g.id]) box.checked = true;
           lab.appendChild(box);
-          lab.appendChild(document.createTextNode(' ' + (g.name || g.id)));
+          var name = document.createElement('span');
+          name.className = 'dw-gname';
+          name.textContent = g.name || g.id;
+          lab.appendChild(name);
           list.appendChild(lab);
         });
       })

@@ -43,6 +43,12 @@ function settings_defaults()
         'tpl_schedule_cut' => "السلام عليكم {name}\nتم قطع الإنترنت بسبب عدم تسديد الديون غير المسددة والبالغة {debt}\nبعد تجاوز أيام السماح ({grace} يوم).\nيرجى التسديد لإعادة الخدمة.",
         'tpl_account_created' => "تم إنشاء الحساب\nالاسم: {name}\nاليوزرنيم: {username}\nالباقة: {package}",
         'tpl_auto_activate_on' => "مرحباً {name}\nتم تفعيل خدمة التفعيل التلقائي لخطك\nنتمنى لك تجربة مميزة",
+        'tpl_device_watch_up' => "🟢 *اشتغال*\n*{name}*\n{site}\nhttp://{ip}\n{time}",
+        'tpl_device_watch_down' => "🔴 *انطفاء*\n*{name}*\n{site}\nhttp://{ip}\n{time}",
+        'tpl_device_watch_new' => "📡 *جهاز جديد*\n*{name}*\n{site}\nhttp://{ip}\n🟢 *اشتغال*",
+        'wa_case_device_watch_up' => 'device_watch_up',
+        'wa_case_device_watch_down' => 'device_watch_down',
+        'wa_case_device_watch_new' => 'device_watch_new',
         'wa_case_account_created' => 'account_created',
         'wa_case_auto_activate_on' => 'auto_activate_on',
         'wa_case_activation_cash' => 'activation',
@@ -465,6 +471,28 @@ function wa_legacy_tpl_field_map()
         'account_created' => 'tpl_account_created',
         'phone_added' => 'tpl_phone_added',
         'auto_activate_on' => 'tpl_auto_activate_on',
+        'device_watch_up' => 'tpl_device_watch_up',
+        'device_watch_down' => 'tpl_device_watch_down',
+        'device_watch_new' => 'tpl_device_watch_new',
+    );
+}
+
+function wa_device_watch_seeds($lang = 'ar')
+{
+    $en = ($lang === 'en');
+    return array(
+        'device_watch_up' => array(
+            'label' => $en ? 'Device is up' : 'اشتغال جهاز',
+            'body' => "🟢 *اشتغال*\n*{name}*\n{site}\nhttp://{ip}\n{time}",
+        ),
+        'device_watch_down' => array(
+            'label' => $en ? 'Device is down' : 'انطفاء جهاز',
+            'body' => "🔴 *انطفاء*\n*{name}*\n{site}\nhttp://{ip}\n{time}",
+        ),
+        'device_watch_new' => array(
+            'label' => $en ? 'New watched device' : 'جهاز جديد',
+            'body' => "📡 *جهاز جديد*\n*{name}*\n{site}\nhttp://{ip}\n🟢 *اشتغال*",
+        ),
     );
 }
 
@@ -486,6 +514,9 @@ function wa_default_template_labels($lang = 'ar')
         'account_created' => $en ? 'Account created' : 'إنشاء حساب',
         'phone_added' => $en ? 'Phone number added' : 'إضافة رقم الهاتف',
         'auto_activate_on' => $en ? 'Auto-activate enabled' : 'تفعيل التجديد التلقائي',
+        'device_watch_up' => $en ? 'Device is up' : 'اشتغال جهاز',
+        'device_watch_down' => $en ? 'Device is down' : 'انطفاء جهاز',
+        'device_watch_new' => $en ? 'New watched device' : 'جهاز جديد',
     );
 }
 
@@ -535,6 +566,15 @@ function wa_build_templates_catalog($settings, $lang = 'ar')
                 'body' => isset($defaults['tpl_auto_activate_on']) ? (string) $defaults['tpl_auto_activate_on'] : '',
                 'builtin' => true,
             );
+        }
+        foreach (wa_device_watch_seeds($lang) as $sk => $srow) {
+            if (!isset($out[$sk])) {
+                $out[$sk] = array(
+                    'label' => $srow['label'],
+                    'body' => $srow['body'],
+                    'builtin' => true,
+                );
+            }
         }
         return $out;
     }
@@ -632,6 +672,29 @@ function apply_settings_to_config($config, $settings)
                 : 'إنشاء حساب';
         }
     }
+    foreach (wa_device_watch_seeds($langTpl) as $sk => $srow) {
+        if (!isset($config['templates'][$sk]) || trim((string) $config['templates'][$sk]) === '') {
+            $config['templates'][$sk] = $srow['body'];
+            if (empty($config['template_labels'][$sk])) {
+                $config['template_labels'][$sk] = $srow['label'];
+            }
+            if (!isset($config['wa_templates'][$sk]) || !is_array($config['wa_templates'][$sk])) {
+                $config['wa_templates'][$sk] = array(
+                    'label' => $srow['label'],
+                    'body' => $srow['body'],
+                    'builtin' => true,
+                );
+            } else {
+                $bodyNow = isset($config['wa_templates'][$sk]['body']) ? (string) $config['wa_templates'][$sk]['body'] : '';
+                if (trim($bodyNow) === '') {
+                    $config['wa_templates'][$sk]['body'] = $srow['body'];
+                }
+                if (empty($config['wa_templates'][$sk]['label'])) {
+                    $config['wa_templates'][$sk]['label'] = $srow['label'];
+                }
+            }
+        }
+    }
     $tplKeys = array_keys($config['templates']);
     $legacyAct = isset($settings['wa_case_activation']) ? trim((string) $settings['wa_case_activation']) : 'activation';
     if ($legacyAct === '' || !in_array($legacyAct, $tplKeys, true)) {
@@ -654,6 +717,9 @@ function apply_settings_to_config($config, $settings)
         'phone_added' => 'phone_added',
         'card_transfer' => '',
         'card_pull' => '',
+        'device_watch_up' => 'device_watch_up',
+        'device_watch_down' => 'device_watch_down',
+        'device_watch_new' => 'device_watch_new',
     );
     $config['wa_cases'] = array();
     $config['wa_case_issues'] = array();

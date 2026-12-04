@@ -3898,6 +3898,9 @@ function wa_case_labels($lang = 'ar')
         'schedule_cut' => $en ? 'Auto-cut after grace' : 'القطع التلقائي بعد السماح',
         'account_created' => $en ? 'New account created' : 'إنشاء حساب جديد',
         'phone_added' => $en ? 'Phone number added' : 'إضافة رقم الهاتف',
+        'device_watch_up' => $en ? 'Device is up' : 'اشتغال جهاز',
+        'device_watch_down' => $en ? 'Device is down' : 'انطفاء جهاز',
+        'device_watch_new' => $en ? 'New watched device' : 'جهاز جديد',
         'card_transfer' => $en ? 'Card transfer to an agent' : 'تحويل كروت لوكيل',
         'card_pull' => $en ? 'Pull cards from an agent' : 'سحب كروت من وكيل',
         'auto_activate_on' => $en ? 'Auto-activate enabled' : 'تفعيل التجديد التلقائي',
@@ -4079,13 +4082,46 @@ function wa_system_cases($lang = 'ar')
                 ),
             ),
         ),
+        array(
+            'group' => $en ? 'Device watch' : 'مراقبة الأجهزة',
+            'cases' => array(
+                array(
+                    'key' => 'device_watch_up',
+                    'label' => isset($labels['device_watch_up']) ? $labels['device_watch_up'] : ($en ? 'Device is up' : 'اشتغال جهاز'),
+                    'vars' => '{name} {site} {ip} {link} {time} {state} {kind}',
+                    'hint' => $en
+                        ? 'When a watched device comes back. {link} opens the IP. The green circle is the up color.'
+                        : 'لما الجهاز يرجع يشتغل. {link} يفتح الآيبي بالضغط. الدائرة الخضراء لون الاشتغال.',
+                    'required' => false,
+                ),
+                array(
+                    'key' => 'device_watch_down',
+                    'label' => isset($labels['device_watch_down']) ? $labels['device_watch_down'] : ($en ? 'Device is down' : 'انطفاء جهاز'),
+                    'vars' => '{name} {site} {ip} {link} {time} {state} {kind}',
+                    'hint' => $en
+                        ? 'When a device stays down. {link} opens the IP. The red circle is the down color.'
+                        : 'لما الجهاز ينطفئ ويثبت الانقطاع. {link} يفتح الآيبي بالضغط. الدائرة الحمراء لون الانطفاء.',
+                    'required' => false,
+                ),
+                array(
+                    'key' => 'device_watch_new',
+                    'label' => isset($labels['device_watch_new']) ? $labels['device_watch_new'] : ($en ? 'New watched device' : 'جهاز جديد'),
+                    'vars' => '{name} {site} {ip} {link} {time} {state} {kind}',
+                    'hint' => $en
+                        ? 'When a device is added. Edit the text in the box at the top of this page. Add {state} only if you want the up/down line.'
+                        : 'عند إضافة جهاز. النص فوق الصفحة، عدّله هناك. أضف {state} فقط إذا تريد سطر الاشتغال أو الانطفاء.',
+                    'required' => false,
+                ),
+            ),
+        ),
     );
 }
 
 function wa_case_optional($case)
 {
     return $case === 'card_transfer' || $case === 'card_pull'
-        || $case === 'account_created' || $case === 'auto_activate_on' || $case === 'phone_added';
+        || $case === 'account_created' || $case === 'auto_activate_on' || $case === 'phone_added'
+        || $case === 'device_watch_up' || $case === 'device_watch_down' || $case === 'device_watch_new';
 }
 
 function wa_case_issue_message($issue, $caseLabel, $lang = 'ar')
@@ -4162,6 +4198,9 @@ function wa_case_template_key($config, $case)
         'account_created' => 'account_created',
         'phone_added' => 'phone_added',
         'auto_activate_on' => 'auto_activate_on',
+        'device_watch_up' => 'device_watch_up',
+        'device_watch_down' => 'device_watch_down',
+        'device_watch_new' => 'device_watch_new',
     );
     return isset($fallback[$case]) ? $fallback[$case] : $case;
 }

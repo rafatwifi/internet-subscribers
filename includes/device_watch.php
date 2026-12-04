@@ -45,6 +45,7 @@ function device_watch_ensure($pdo)
         'up_at' => 'ALTER TABLE device_watch ADD COLUMN up_at DATETIME NULL DEFAULT NULL AFTER pending_at',
         'interval_sec' => 'ALTER TABLE device_watch ADD COLUMN interval_sec INT UNSIGNED NULL DEFAULT NULL AFTER up_at',
         'timeout_ms' => 'ALTER TABLE device_watch ADD COLUMN timeout_ms INT UNSIGNED NULL DEFAULT NULL AFTER interval_sec',
+        'notify_phones' => 'ALTER TABLE device_watch ADD COLUMN notify_phones TEXT NULL DEFAULT NULL AFTER timeout_ms',
     ) as $col => $sql) {
         try {
             $has = $pdo->query("SHOW COLUMNS FROM device_watch LIKE " . $pdo->quote($col))->fetch();
@@ -245,6 +246,31 @@ function device_watch_pref($pdo, $tid, $uid)
     return $row;
 }
 
+function device_watch_groups_cache_file($session)
+{
+    $safe = preg_replace('/[^a-z0-9_]+/i', '', (string) $session);
+    if ($safe === '') {
+        $safe = 'none';
+    }
+    return rtrim(sys_get_temp_dir(), '/\\') . '/isp_wa_groups_' . $safe . '.json';
+}
+
+function device_watch_groups_cache_read($session, $maxAge)
+{
+    $file = device_watch_groups_cache_file($session);
+    if (!is_file($file)) {
+        return array();
+    }
+    $old = json_decode((string) @file_get_contents($file), true);
+    if (!is_array($old) || empty($old['groups']) || !is_array($old['groups'])) {
+        return array();
+    }
+    if ($maxAge > 0 && (!isset($old['at']) || (time() - (int) $old['at']) > $maxAge)) {
+        return array();
+    }
+    return $old['groups'];
+}
+
 function device_watch_groups($config, $session = '')
 {
     $wa = isset($config['whatsapp']) ? $config['whatsapp'] : array();
@@ -255,6 +281,10 @@ function device_watch_groups($config, $session = '')
     }
     if ($base === '' || $session === '') {
         return array();
+    }
+    $fresh = device_watch_groups_cache_read($session, 180);
+    if ($fresh) {
+        return $fresh;
     }
     $url = $base . '/groups?key=' . rawurlencode($key) . '&session=' . rawurlencode($session);
     $ch = curl_init($url);
@@ -267,10 +297,13 @@ function device_watch_groups($config, $session = '')
     $raw = curl_exec($ch);
     curl_close($ch);
     $data = is_string($raw) ? json_decode($raw, true) : null;
-    if (!is_array($data) || empty($data['groups']) || !is_array($data['groups'])) {
-        return array();
+    if (is_array($data) && !empty($data['groups']) && is_array($data['groups'])) {
+        $file = device_watch_groups_cache_file($session);
+        @file_put_contents($file, json_encode(array('at' => time(), 'groups' => $data['groups'])));
+        @chmod($file, 0666);
+        return $data['groups'];
     }
-    return $data['groups'];
+    return device_watch_groups_cache_read($session, 0);
 }
 
 function device_watch_session_for($pdo, $uid)
@@ -346,32 +379,143 @@ function device_watch_target_list($pref)
     return $out;
 }
 
-function device_watch_notify($pdo, $config, $pref, $message)
+function device_watch_device_phones($row)
 {
-    if (empty($pref['active'])) {
+    if (!is_array($row) || empty($row['notify_phones'])) {
+        return array();
+    }
+    $list = json_decode((string) $row['notify_phones'], true);
+    if (!is_array($list)) {
+        return array();
+    }
+    $out = array();
+    foreach ($list as $phone) {
+        $phone = trim((string) $phone);
+        if ($phone !== '') {
+            $out[] = $phone;
+        }
+    }
+    return $out;
+}
+
+function device_watch_ip_url($ip)
+{
+    $ip = trim((string) $ip);
+    if ($ip === '' || !filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+        return $ip;
+    }
+    return 'http://' . $ip;
+}
+
+function device_watch_fill_lines($tpl, $vars)
+{
+    $lines = preg_split("/\r\n|\n|\r/", (string) $tpl);
+    if (!is_array($lines)) {
+        $lines = array((string) $tpl);
+    }
+    $out = array();
+    foreach ($lines as $line) {
+        $hadVar = (bool) preg_match('/\{[A-Za-z0-9_]+\}/', $line);
+        $filled = function_exists('tpl_fill') ? tpl_fill($line, $vars) : $line;
+        if (trim($filled) === '') {
+            if ($hadVar) {
+                continue;
+            }
+            if ($out && end($out) === '') {
+                continue;
+            }
+            $out[] = '';
+            continue;
+        }
+        $out[] = rtrim($filled);
+    }
+    while ($out && end($out) === '') {
+        array_pop($out);
+    }
+    return implode("\n", $out);
+}
+
+function device_watch_vars_from_row($row, $state, $when)
+{
+    $name = (is_array($row) && isset($row['name'])) ? trim((string) $row['name']) : '';
+    $site = (is_array($row) && isset($row['site'])) ? trim((string) $row['site']) : '';
+    $ip = (is_array($row) && isset($row['ip'])) ? trim((string) $row['ip']) : '';
+    $kind = '';
+    if (is_array($row) && isset($row['kind'])) {
+        $kind = device_watch_kind_label((string) $row['kind']);
+    }
+    if ($state === 'up') {
+        $stateText = '🟢 *اشتغال*';
+    } elseif ($state === 'down') {
+        $stateText = '🔴 *انطفاء*';
+    } else {
+        $stateText = '⏳ يتم التأكد';
+    }
+    return array(
+        'name' => $name,
+        'site' => $site,
+        'ip' => $ip,
+        'link' => device_watch_ip_url($ip),
+        'time' => (string) $when,
+        'state' => $stateText,
+        'kind' => $kind,
+    );
+}
+
+function device_watch_message($pdo, $userId, $case, $vars)
+{
+    $seeds = function_exists('wa_device_watch_seeds') ? wa_device_watch_seeds('ar') : array();
+    $body = (isset($seeds[$case]['body'])) ? (string) $seeds[$case]['body'] : '';
+    if ($body === '') {
+        return '';
+    }
+    $pack = ($pdo && function_exists('user_wa_pack_get')) ? user_wa_pack_get($pdo, (int) $userId) : array();
+    $templates = (isset($pack['templates']) && is_array($pack['templates'])) ? $pack['templates'] : array();
+    $cases = (isset($pack['cases']) && is_array($pack['cases'])) ? $pack['cases'] : array();
+    $key = $case;
+    if (isset($cases[$case])) {
+        $picked = trim((string) $cases[$case]);
+        if ($picked === '' || $picked === '__none__') {
+            return '';
+        }
+        $key = $picked;
+    }
+    if ($key !== '' && isset($templates[$key]) && is_array($templates[$key])) {
+        if (array_key_exists('on', $templates[$key]) && empty($templates[$key]['on'])) {
+            return '';
+        }
+        $custom = isset($templates[$key]['body']) ? (string) $templates[$key]['body'] : '';
+        if (trim($custom) !== '') {
+            $body = $custom;
+        }
+    }
+    return device_watch_fill_lines($body, is_array($vars) ? $vars : array());
+}
+
+function device_watch_notify($pdo, $config, $pref, $message, $row = null)
+{
+    $message = trim((string) $message);
+    if ($message === '' || empty($pref['active'])) {
         return false;
     }
     $uid = isset($pref['user_id']) ? (int) $pref['user_id'] : device_watch_uid();
     $session = device_watch_session_for($pdo, $uid);
     $ok = false;
     foreach (device_watch_target_list($pref) as $target) {
-        if (!is_array($target) || empty($target['type'])) {
-            continue;
-        }
-        if ($target['type'] === 'phone') {
-            $phone = isset($target['phone']) ? (string) $target['phone'] : '';
-            if ($phone === '' || !function_exists('whatsapp_send')) {
-                continue;
-            }
-            $res = whatsapp_send($config, $phone, $message, 'text', $session);
-            if (!empty($res['success'])) {
-                $ok = true;
-            }
+        if (!is_array($target) || empty($target['type']) || $target['type'] === 'phone') {
             continue;
         }
         $jid = isset($target['id']) ? (string) $target['id'] : '';
         if ($jid !== '' && device_watch_send_group($config, $jid, $message, $session)) {
             $ok = true;
+        }
+    }
+    if (is_array($row) && function_exists('whatsapp_send')) {
+        foreach (device_watch_device_phones($row) as $phone) {
+            $res = whatsapp_send($config, $phone, $message, 'text', $session);
+            if (!empty($res['success'])) {
+                $ok = true;
+            }
         }
     }
     return $ok;
@@ -441,18 +585,12 @@ function device_watch_apply_check($pdo, $config, $row, $up)
     $pdo->prepare('UPDATE device_watch SET last_up = :u, pending_up = NULL, pending_at = NULL, last_check_at = :c, up_at = IF(:u2 = 1, :c2, up_at) WHERE id = :id')
         ->execute(array(':u' => $upN, ':u2' => $upN, ':c' => $now, ':c2' => $now, ':id' => $id));
     $pref['user_id'] = (int) $row['user_id'];
-    $name = isset($row['name']) ? (string) $row['name'] : '';
-    $site = isset($row['site']) ? (string) $row['site'] : '';
-    $ip = isset($row['ip']) ? (string) $row['ip'] : '';
-    $state = $up ? 'UP' : 'DOWN';
     $when = date('Y-m-d H:i', $pendingAt > 0 ? $pendingAt : $nowTs);
-    $msg = ($up ? "رجع جهاز\n" : "انقطع جهاز\n")
-        . "اسم الجهاز: " . $name . "\n"
-        . "السايت: " . ($site !== '' ? $site : '—') . "\n"
-        . "الآيبي: " . $ip . "\n"
-        . "الحالة: " . $state . "\n"
-        . "الوقت: " . $when;
-    device_watch_notify($pdo, $config, $pref, $msg);
+    $case = $up ? 'device_watch_up' : 'device_watch_down';
+    $msg = device_watch_message($pdo, (int) $row['user_id'], $case, device_watch_vars_from_row($row, $up ? 'up' : 'down', $when));
+    if ($msg !== '') {
+        device_watch_notify($pdo, $config, $pref, $msg, $row);
+    }
 }
 
 function device_watch_ping_up($ip, $timeoutMs = 1000)

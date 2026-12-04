@@ -560,8 +560,7 @@ function createWaSession(sessionId) {
       try { sock.ev.removeListener('messages.update', onUpdate); } catch (e) {}
       try { sock.ev.removeListener('message-receipt.update', onReceipt); } catch (e) {}
     };
-    try {
-      const result = await sock.sendMessage(jid, { text: String(message) }, { timeoutMs: 20000 });
+    async function confirmSend(result) {
       const id = result && result.key && result.key.id ? String(result.key.id) : '';
       if (!id) {
         const err = new Error('WhatsApp did not confirm the message');
@@ -612,27 +611,60 @@ function createWaSession(sessionId) {
       });
       result.ackStatus = status;
       return result;
+    }
+    try {
+      const result = await sock.sendMessage(jid, { text: String(message) }, { timeoutMs: 20000 });
+      return await confirmSend(result);
     } finally {
       detach();
     }
   }
 
+  function groupsCachePath() {
+    return '/tmp/isp_wa_groups_' + sessionId + '.json';
+  }
+
+  function readGroupsCache() {
+    try {
+      const data = JSON.parse(fs.readFileSync(groupsCachePath(), 'utf8'));
+      if (data && Array.isArray(data.groups) && data.groups.length) return data.groups;
+    } catch (e) {}
+    return null;
+  }
+
+  function writeGroupsCache(groups) {
+    try {
+      fs.writeFileSync(groupsCachePath(), JSON.stringify({ at: Date.now(), groups: groups }));
+      fs.chmodSync(groupsCachePath(), 438);
+    } catch (e) {}
+  }
+
   async function listGroups() {
     if (!sock || !ready) {
+      const cached = readGroupsCache();
+      if (cached) return cached;
       const err = new Error('WhatsApp not ready. Scan QR first.');
       err.code = 'not_ready';
       throw err;
     }
-    const all = await sock.groupFetchAllParticipating();
-    const out = [];
-    Object.keys(all || {}).forEach(function (id) {
-      const g = all[id] || {};
-      out.push({ id: id, name: g.subject || id });
-    });
-    out.sort(function (a, b) {
-      return String(a.name).localeCompare(String(b.name));
-    });
-    return out;
+    try {
+      const all = await sock.groupFetchAllParticipating();
+      const out = [];
+      Object.keys(all || {}).forEach(function (id) {
+        const g = all[id] || {};
+        out.push({ id: id, name: g.subject || id });
+      });
+      out.sort(function (a, b) {
+        return String(a.name).localeCompare(String(b.name));
+      });
+      if (out.length) writeGroupsCache(out);
+      return out;
+    } catch (e) {
+      const cached = readGroupsCache();
+      const msg = (e && e.message) ? e.message : String(e);
+      if (cached && /rate-overlimit|not ready|timed out/i.test(msg)) return cached;
+      throw e;
+    }
   }
 
   async function sendText(phone, message) {

@@ -1137,6 +1137,29 @@ function user_apply_wa_pack_to_config(&$config, $pdo = null, $userId = 0)
             );
         }
     }
+    if (function_exists('wa_device_watch_seeds')) {
+        $seedLang = isset($config['language']) ? $config['language'] : 'ar';
+        foreach (wa_device_watch_seeds($seedLang) as $sk => $srow) {
+            if (!isset($config['templates'][$sk])) {
+                if (!isset($config['templates']) || !is_array($config['templates'])) {
+                    $config['templates'] = array();
+                }
+                if (!isset($config['template_labels']) || !is_array($config['template_labels'])) {
+                    $config['template_labels'] = array();
+                }
+                if (!isset($config['wa_templates']) || !is_array($config['wa_templates'])) {
+                    $config['wa_templates'] = array();
+                }
+                $config['templates'][$sk] = $srow['body'];
+                $config['template_labels'][$sk] = $srow['label'];
+                $config['wa_templates'][$sk] = array(
+                    'label' => $srow['label'],
+                    'body' => $srow['body'],
+                    'builtin' => true,
+                );
+            }
+        }
+    }
     $cases = (isset($pack['cases']) && is_array($pack['cases'])) ? $pack['cases'] : array();
     if (!$cases || empty($config['templates']) || !is_array($config['templates'])) {
         return;
@@ -1160,6 +1183,9 @@ function user_apply_wa_pack_to_config(&$config, $pdo = null, $userId = 0)
         'account_created' => 'account_created',
         'phone_added' => 'phone_added',
         'auto_activate_on' => 'auto_activate_on',
+        'device_watch_up' => 'device_watch_up',
+        'device_watch_down' => 'device_watch_down',
+        'device_watch_new' => 'device_watch_new',
     );
     $config['wa_cases'] = array();
     $config['wa_case_issues'] = array();
