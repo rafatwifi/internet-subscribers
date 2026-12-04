@@ -58,7 +58,7 @@ if (isset($_GET['ajax']) && (string) $_GET['ajax'] === 'check_phone') {
 if (isset($_GET['ajax']) && (string) $_GET['ajax'] === 'groups') {
     header('Content-Type: application/json; charset=utf-8');
     $session = device_watch_session_for($pdo, $uid);
-    echo json_encode(array('ok' => true, 'groups' => device_watch_groups($config, $session)));
+    echo json_encode(array('ok' => true, 'groups' => device_watch_groups($config, $session, true)));
     exit;
 }
 if (isset($_GET['ajax']) && (string) $_GET['ajax'] === 'tick') {
@@ -711,7 +711,7 @@ render_header($isEn ? 'Watch & alerts' : 'مراقبة الأجهزة والإش
                     $savedIds[(string) $pref['group_jid']] = isset($pref['group_name']) ? (string) $pref['group_name'] : '';
                 }
                 $savedGroupHas = (bool) $savedIds;
-                $groupRows = $openOps ? device_watch_groups($config, device_watch_session_for($pdo, $uid)) : array();
+                $groupRows = $openOps ? device_watch_groups($config, device_watch_session_for($pdo, $uid), true) : array();
                 $seenG = array();
                 ob_start();
                 if (is_array($groupRows)) {
@@ -1144,6 +1144,11 @@ render_header($isEn ? 'Watch & alerts' : 'مراقبة الأجهزة والإش
       .then(function (r) { return r.json(); })
       .then(function (d) {
         if (!d || !d.groups || !d.groups.length) return;
+        var have = {};
+        list.querySelectorAll('input[name="group_ids[]"]').forEach(function (box) { have[box.value] = 1; });
+        var extra = false;
+        d.groups.forEach(function (g) { if (g && g.id && !have[g.id]) extra = true; });
+        if (!extra) return;
         var picked = {};
         list.querySelectorAll('input[name="group_ids[]"]').forEach(function (box) {
           if (box.checked) picked[box.value] = 1;

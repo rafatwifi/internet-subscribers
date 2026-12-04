@@ -304,6 +304,9 @@ function createWaSession(sessionId) {
 
       sock = makeWASocket(sockOpts);
 
+      sock.ev.on('groups.upsert', function (groups) { mergeGroups(groups); });
+      sock.ev.on('groups.update', function (groups) { mergeGroups(groups); });
+
       sock.ev.on('creds.update', function () {
         saveCreds();
         savedLogin = !!(state.creds && state.creds.registered);
@@ -639,10 +642,30 @@ function createWaSession(sessionId) {
     } catch (e) {}
   }
 
+  function mergeGroups(incoming) {
+    if (!incoming || !incoming.length) return;
+    const map = Object.create(null);
+    const current = readGroupsCache() || [];
+    current.forEach(function (g) {
+      if (g && g.id) map[g.id] = g;
+    });
+    incoming.forEach(function (g) {
+      if (!g) return;
+      const id = g.id || g.jid;
+      if (!id) return;
+      const prev = map[id];
+      const name = g.subject || g.name || (prev && prev.name) || id;
+      map[id] = { id: id, name: name };
+    });
+    const out = Object.keys(map).map(function (id) { return map[id]; });
+    out.sort(function (a, b) { return String(a.name).localeCompare(String(b.name)); });
+    writeGroupsCache(out);
+  }
+
   async function listGroups() {
     if (!sock || !ready) {
       const cached = readGroupsCache();
-      if (cached) return cached;
+      if (cached) return { groups: cached, cached: true };
       const err = new Error('WhatsApp not ready. Scan QR first.');
       err.code = 'not_ready';
       throw err;
@@ -658,11 +681,13 @@ function createWaSession(sessionId) {
         return String(a.name).localeCompare(String(b.name));
       });
       if (out.length) writeGroupsCache(out);
-      return out;
+      return { groups: out, cached: false };
     } catch (e) {
       const cached = readGroupsCache();
       const msg = (e && e.message) ? e.message : String(e);
-      if (cached && /rate-overlimit|not ready|timed out/i.test(msg)) return cached;
+      if (cached && /rate-overlimit|not ready|timed out/i.test(msg)) {
+        return { groups: cached, cached: true };
+      }
       throw e;
     }
   }
@@ -926,8 +951,10 @@ app.get('/logout', checkKey, attachSession, logoutHandler);
 
 app.get('/groups', checkKey, attachSession, async (req, res) => {
   try {
-    const groups = await req.waSession.listGroups();
-    res.json({ success: true, session: req.waSessionId, groups: groups });
+    const result = await req.waSession.listGroups();
+    const groups = Array.isArray(result) ? result : (result && result.groups ? result.groups : []);
+    const cached = !!(result && result.cached);
+    res.json({ success: true, session: req.waSessionId, groups: groups, cached: cached });
   } catch (err) {
     const msg = (err && err.message) ? err.message : String(err);
     res.status(500).json({ success: false, error: msg, session: req.waSessionId });

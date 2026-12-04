@@ -271,7 +271,7 @@ function device_watch_groups_cache_read($session, $maxAge)
     return $old['groups'];
 }
 
-function device_watch_groups($config, $session = '')
+function device_watch_groups($config, $session = '', $force = false)
 {
     $wa = isset($config['whatsapp']) ? $config['whatsapp'] : array();
     $base = isset($wa['local_url']) ? rtrim((string) $wa['local_url'], '/') : '';
@@ -282,11 +282,13 @@ function device_watch_groups($config, $session = '')
     if ($base === '' || $session === '') {
         return array();
     }
-    $fresh = device_watch_groups_cache_read($session, 180);
-    if ($fresh) {
-        return $fresh;
+    if (!$force) {
+        $fresh = device_watch_groups_cache_read($session, 20);
+        if ($fresh) {
+            return $fresh;
+        }
     }
-    $url = $base . '/groups?key=' . rawurlencode($key) . '&session=' . rawurlencode($session);
+    $url = $base . '/groups?fresh=1&key=' . rawurlencode($key) . '&session=' . rawurlencode($session);
     $ch = curl_init($url);
     curl_setopt_array($ch, array(
         CURLOPT_RETURNTRANSFER => true,
@@ -298,9 +300,11 @@ function device_watch_groups($config, $session = '')
     curl_close($ch);
     $data = is_string($raw) ? json_decode($raw, true) : null;
     if (is_array($data) && !empty($data['groups']) && is_array($data['groups'])) {
-        $file = device_watch_groups_cache_file($session);
-        @file_put_contents($file, json_encode(array('at' => time(), 'groups' => $data['groups'])));
-        @chmod($file, 0666);
+        if (empty($data['cached'])) {
+            $file = device_watch_groups_cache_file($session);
+            @file_put_contents($file, json_encode(array('at' => time(), 'groups' => $data['groups'])));
+            @chmod($file, 0666);
+        }
         return $data['groups'];
     }
     return device_watch_groups_cache_read($session, 0);
