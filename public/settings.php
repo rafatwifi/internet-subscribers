@@ -5,6 +5,25 @@ require_once __DIR__ . '/../includes/layout.php';
 require_once __DIR__ . '/../includes/settings_tabs.php';
 require_login();
 
+if (isset($_GET['export_sas_users'])) {
+    $expAid = (int) $_GET['export_sas_users'];
+    $expTid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 1;
+    $expKey = $expAid > 0 ? ('a' . $expAid) : 'orphan';
+    if (!isset($_SESSION['sas_export_ok']) || !is_array($_SESSION['sas_export_ok'])) {
+        $_SESSION['sas_export_ok'] = array();
+    }
+    $_SESSION['sas_export_ok'][$expKey] = time();
+    list($expRows) = tenant_sas_account_user_sheet($pdo, $expTid, $expAid);
+    if (function_exists('app_session_close')) {
+        app_session_close();
+    }
+    export_excel_html(
+        $expAid > 0 ? ('sas-users-' . $expAid) : 'sas-users-orphan',
+        array('اليوزر', 'الهاتف', 'الباقة', 'الوكيل', 'الانتهاء', 'رقم المشترك'),
+        $expRows
+    );
+}
+
 function settings_verify_wipe_password($pdo, $config, $pass)
 {
     $pass = (string) $pass;
@@ -1191,6 +1210,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 } else {
                     flash('error', $msgS);
                 }
+                redirect('settings.php?tab=sas');
+            }
+            if ($accAction === 'purge_account_users') {
+                $purgeId = (int) post('account_id', '0');
+                $purgeKey = $purgeId > 0 ? ('a' . $purgeId) : 'orphan';
+                if (!function_exists('tenant_sas_export_ready') || !tenant_sas_export_ready($purgeKey)) {
+                    flash('error', $lang === 'en'
+                        ? 'Download the Excel file first, then delete.'
+                        : 'نزّل ملف الإكسل أولاً، وبعد التحميل يصير الحذف');
+                    redirect('settings.php?tab=sas');
+                }
+                $purged = tenant_sas_account_purge_users($pdo, $tidSas, $purgeId);
+                unset($_SESSION['sas_export_ok'][$purgeKey]);
+                flash('success', ($lang === 'en' ? 'Users removed: ' : 'تم حذف اليوزرات: ') . (int) $purged);
                 redirect('settings.php?tab=sas');
             }
             if ($accAction === 'delete_account') {
@@ -3676,6 +3709,38 @@ if ($sasTenantIdUi > 1) {
           margin-top:4px; color:#9a3412; font-size:11.5px; font-weight:600;
         }
         </style>
+        <?php
+        $orphanUsers = 0;
+        try {
+            $stOrphan = $pdo->prepare(
+                'SELECT COUNT(*) FROM sas_users_cache c
+                 WHERE c.tenant_id = :t AND c.sas_account_id > 0
+                   AND NOT EXISTS (
+                     SELECT 1 FROM tenant_sas_accounts a
+                     WHERE a.id = c.sas_account_id AND a.tenant_id = c.tenant_id
+                   )'
+            );
+            $stOrphan->execute(array(':t' => function_exists('current_tenant_id') ? (int) current_tenant_id() : 1));
+            $orphanUsers = (int) $stOrphan->fetchColumn();
+        } catch (Exception $eOrphan) {
+            $orphanUsers = 0;
+        }
+        if ($orphanUsers > 0):
+        ?>
+        <div class="panel" style="margin:0 0 12px;padding:12px">
+            <strong><?php echo e($isEn ? 'Users left after a deleted SAS account' : 'يوزرات باقية بعد حذف حساب ساس'); ?>: <?php echo (int) $orphanUsers; ?></strong>
+            <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+                <a class="btn ghost sm" data-no-wait="1" href="settings.php?tab=sas&export_sas_users=0"><?php echo e($isEn ? 'Download Excel' : 'تنزيل الإكسل'); ?></a>
+                <form method="post" onsubmit="return confirm(<?php echo json_encode($isEn ? 'Delete these leftover users?' : 'حذف اليوزرات الباقية؟'); ?>);">
+                    <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
+                    <input type="hidden" name="section" value="sas">
+                    <input type="hidden" name="action" value="purge_account_users">
+                    <input type="hidden" name="account_id" value="0">
+                    <button class="btn danger sm" type="submit"><?php echo e($isEn ? 'Delete users' : 'حذف اليوزرات'); ?></button>
+                </form>
+            </div>
+        </div>
+        <?php endif; ?>
         <?php if (!$sasAccountsList): ?>
         <p class="meta"><?php echo e($isEn ? 'No reseller yet. Add one below.' : 'ماكو ريسيلر بعد. أضف واحد من الزر.'); ?></p>
         <div class="sas-acc-ping" style="margin:8px 0 14px;opacity:.7">
@@ -3861,7 +3926,15 @@ if ($sasTenantIdUi > 1) {
                         <button class="btn sm sas-retry-btn" type="submit"><?php echo e($isEn ? 'Retry' : 'إعادة محاولة'); ?></button>
                     </form>
                     <?php endif; ?>
-                    <form method="post" class="inline-form" onsubmit="return confirm(<?php echo json_encode($isEn ? 'Delete this reseller?' : 'حذف هذا الريسيلر؟'); ?>);">
+                    <a class="btn ghost sm" data-no-wait="1" href="settings.php?tab=sas&export_sas_users=<?php echo (int) $acc['id']; ?>"><?php echo e($isEn ? 'Excel' : 'إكسل اليوزرات'); ?></a>
+                    <form method="post" class="inline-form" onsubmit="return confirm(<?php echo json_encode($isEn ? 'Delete the users of this account after the Excel download?' : 'حذف يوزرات هذا الحساب بعد تنزيل الإكسل؟'); ?>);">
+                        <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
+                        <input type="hidden" name="section" value="sas">
+                        <input type="hidden" name="action" value="purge_account_users">
+                        <input type="hidden" name="account_id" value="<?php echo (int) $acc['id']; ?>">
+                        <button class="btn danger sm" type="submit"><?php echo e($isEn ? 'Delete users' : 'حذف اليوزرات'); ?></button>
+                    </form>
+                    <form method="post" class="inline-form" onsubmit="return confirm(<?php echo json_encode($isEn ? 'Delete this reseller?' : 'حذف هذا الريسيلر؟ ينحذف بعد تنزيل الإكسل إذا بيه يوزرات'); ?>);">
                         <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
                         <input type="hidden" name="section" value="sas">
                         <input type="hidden" name="action" value="delete_account">

@@ -126,6 +126,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $devType = post('device_type', 'ubiquiti');
         $fields = array(
             'name' => post('name', ''),
+            'site' => post('site', ''),
             'device_type' => $devType,
             'device_role' => post('device_role', 'ap'),
             'mgmt_ip' => post('mgmt_ip', ''),
@@ -230,6 +231,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             list($ok) = devices_save($pdo, 0, array(
                 'name' => $name,
+                'site' => post('site', ''),
                 'device_type' => $devType,
                 'device_role' => post('device_role', 'ap'),
                 'mgmt_ip' => $ip,
@@ -418,6 +420,7 @@ $linkedSubs = ($viewRow && function_exists('devices_subscribers_for_device'))
 $formRow = $editRow ? $editRow : array(
     'id' => 0,
     'name' => '',
+    'site' => '',
     'device_type' => 'ubiquiti',
     'mgmt_port' => 0,
     'device_role' => 'ap',
@@ -510,7 +513,18 @@ render_header($detailOnly
 .dev-board-bar h2{ margin:0; font-size:16px; font-weight:800; }
 .dev-board-bar h2 small{ font-weight:700; color:#64748b; margin-inline-start:6px; }
 .dev-search-anchor{ position:relative; }
-.dev-search-btn{ border:0; background:#0f172a; color:#fff; border-radius:10px; min-height:36px; padding:0 16px; font-weight:800; cursor:pointer; }
+.dev-ops{ position:relative; }
+.dev-search-btn,.dev-ops-btn{ border:0; background:#0f172a; color:#fff; border-radius:10px; min-height:36px; padding:0 16px; font-weight:800; cursor:pointer; }
+.dev-ops-menu{ display:none; position:absolute; top:calc(100% + 6px); inset-inline-start:0; z-index:40; width:min(280px, calc(100vw - 24px)); max-height:min(70vh, 520px); overflow:auto; background:#fff; border:1px solid #e2e8f0; border-radius:12px; box-shadow:0 12px 28px rgba(15,23,42,.12); padding:6px; }
+.dev-ops-menu.is-open{ display:flex; flex-direction:column; gap:4px; }
+.dev-ops-menu > a,.dev-ops-menu > button,.dev-ops-menu form > button{ border:0; background:#f8fafc; border-radius:8px; min-height:36px; padding:0 12px; text-align:start; font-size:13px; font-weight:800; cursor:pointer; color:#0f172a; text-decoration:none; display:flex; align-items:center; width:100%; box-sizing:border-box; }
+.dev-ops-menu > a[hidden],.dev-ops-menu > button[hidden]{ display:none !important; }
+.dev-ops-menu > a:hover,.dev-ops-menu > button:hover,.dev-ops-menu form > button:hover{ background:#eef2ff; }
+.dev-ops-menu form{ margin:0; }
+.dev-ops-menu .dev-ops-file{ display:flex; align-items:center; min-height:36px; padding:0 12px; border-radius:8px; background:#f8fafc; font-size:13px; font-weight:800; cursor:pointer; }
+.dev-ops-menu .dev-ops-file input{ display:none; }
+.dev-ops-menu .dev-ops-note{ margin:8px 4px 0; font-size:12px; font-weight:800; color:#64748b; }
+.dev-board-tools{ display:flex; align-items:center; gap:8px; }
 .dev-search-pop{ display:none; position:absolute; top:calc(100% + 6px); inset-inline-end:0; z-index:50; width:min(380px, calc(100vw - 24px)); background:#fff; border:1px solid #e2e8f0; border-radius:12px; box-shadow:0 16px 40px rgba(15,23,42,.14); padding:12px; max-height:min(70vh, 520px); overflow:auto; }
 .dev-search-pop.is-open{ display:block; }
 .dev-search-pop label{ display:block; font-size:12px; font-weight:800; margin:8px 0 4px; }
@@ -523,6 +537,7 @@ render_header($detailOnly
 #devGrid{ width:100%; border-collapse:collapse; min-width:720px; }
 #devGrid th,#devGrid td{ padding:8px 10px; border-bottom:1px solid #f1f5f9; font-size:13px; white-space:nowrap; text-align:start; vertical-align:middle; }
 #devGrid th{ position:sticky; top:0; background:#f8fafc; font-size:12px; font-weight:800; color:#64748b; z-index:2; }
+#devGrid tr.dev-site td{ background:#eef2ff; color:#1e3a8a; font-size:12px; font-weight:800; }
 #devGrid .dev-name{ font-weight:800; color:#1d4ed8; text-decoration:none; }
 .dev-clients{ border:0; background:transparent; color:#1d4ed8; font-weight:800; cursor:pointer; padding:0; font-size:14px; }
 .dev-eth-bad{ color:#be123c; font-weight:800; }
@@ -532,6 +547,32 @@ render_header($detailOnly
 .dev-mini tr.is-off td{ color:#94a3b8; }
 .dev-hits{ border-bottom:1px solid #eef2f6; padding:8px 12px; overflow:auto; }
 .dev-hits h3{ margin:0 0 6px; font-size:13px; }
+.dev-agent{ position:relative; }
+.dev-agent-btn{
+  width:100%; height:var(--field-h); border:1px solid rgba(180,195,215,.7); border-radius:12px;
+  background:rgba(255,255,255,.85); color:inherit; padding:0 12px; font:inherit; font-size:14px; font-weight:700;
+  cursor:pointer; display:flex; align-items:center; text-align:start;
+}
+.dev-agent-btn span{ overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.dev-agent-pop{
+  background:#fff; border:1px solid #e2e8f0; border-radius:12px; box-shadow:0 16px 40px rgba(15,23,42,.16);
+  padding:8px; max-height:min(320px, 60vh); display:flex; flex-direction:column;
+}
+.dev-agent-pop[hidden]{ display:none !important; }
+.dev-agent-q{ margin:0 0 6px; flex:0 0 auto; }
+.dev-agent-list{ overflow:auto; }
+.dev-agent-h{ font-size:11px; font-weight:800; color:#64748b; padding:8px 8px 2px; }
+.dev-agent-h[hidden]{ display:none !important; }
+.dev-agent-list button{
+  display:flex; align-items:center; gap:8px; width:100%; min-height:34px; height:auto;
+  border:0; border-radius:8px; background:#fff; padding:0 8px; font:inherit; font-size:13px; font-weight:700;
+  cursor:pointer; text-align:start; color:#0f172a;
+}
+.dev-agent-list button[hidden]{ display:none !important; }
+.dev-agent-list button span{ flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.dev-agent-list button small{ flex:0 0 auto; max-width:46%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#64748b; font-weight:700; }
+.dev-agent-list button.is-on{ background:#ecfdf5; color:#047857; }
+.dev-agent-list button.is-on small{ color:#047857; }
 @media (max-width:760px){
   .dev-board{ margin:0 -4px; border-radius:10px; min-height:calc(100vh - 88px); }
   .dev-search-pop{ position:fixed; inset-inline:12px; top:64px; width:auto; }
@@ -952,6 +993,38 @@ $colDefs = array(
 </div>
 <div class="dev-board" id="devBoard">
     <div class="dev-board-bar">
+        <div class="dev-ops">
+            <button type="button" class="dev-ops-btn" id="devOpsBtn"><?php echo e($isEn ? 'Actions' : 'العمليات'); ?></button>
+            <div class="dev-ops-menu" id="devOpsMenu">
+                <a id="devOpsAdd" href="devices.php?new=1"><?php echo e($isEn ? 'Add device' : 'إضافة جهاز'); ?></a>
+                <button type="button" id="devOpsEdit" hidden><?php echo e($isEn ? 'Edit' : 'تعديل'); ?></button>
+                <button type="button" id="devOpsDel" hidden><?php echo e($isEn ? 'Delete selected' : 'حذف المحدد'); ?></button>
+                <form method="post">
+                    <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
+                    <input type="hidden" name="action" value="poll_all">
+                    <button type="submit"><?php echo e($isEn ? 'Refresh' : 'تحديث'); ?></button>
+                </form>
+                <a data-no-wait="1" href="<?php echo e($exportQs); ?>"><?php echo e($isEn ? 'Export CSV' : 'تصدير CSV'); ?></a>
+                <form method="post" enctype="multipart/form-data" id="devCsvForm">
+                    <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
+                    <input type="hidden" name="action" value="import">
+                    <label class="dev-ops-file"><?php echo e($isEn ? 'Import CSV' : 'استيراد CSV'); ?>
+                        <input type="file" name="csv" id="devCsvFile" accept=".csv,text/csv">
+                    </label>
+                </form>
+                <a href="settings.php?tab=devices"><?php echo e($isEn ? 'Settings' : 'إعدادات'); ?></a>
+                <div class="dev-ops-note"><?php echo e($isEn ? 'Columns' : 'الأعمدة'); ?></div>
+                <div id="devColList">
+                    <?php foreach ($colDefs as $ck => $cl): ?>
+                        <div class="dev-col-row" data-col-row="<?php echo e($ck); ?>">
+                            <button type="button" class="dev-col-shift" data-dir="-1">▲</button>
+                            <button type="button" class="dev-col-shift" data-dir="1">▼</button>
+                            <label><input type="checkbox" data-col="<?php echo e($ck); ?>" checked> <?php echo e($cl); ?></label>
+                        </div>
+                    <?php endforeach; ?>
+                </div>
+            </div>
+        </div>
         <h2><?php echo e($isEn ? 'Radios' : 'المرسلات'); ?> <small><?php echo count($rows); ?></small></h2>
         <div class="dev-search-anchor">
             <button type="button" class="dev-search-btn" id="devSearchBtn"><?php echo e($isEn ? 'Search' : 'بحث'); ?></button>
@@ -987,34 +1060,6 @@ $colDefs = array(
                         <?php endif; ?>
                     </div>
                 </form>
-                <div class="dev-pop-acts">
-                    <a href="devices.php?new=1"><?php echo e($isEn ? 'Add' : 'إضافة'); ?></a>
-                    <button type="submit" form="devDelForm"><?php echo e($isEn ? 'Delete' : 'حذف المحدد'); ?></button>
-                    <form method="post" style="display:inline">
-                        <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
-                        <input type="hidden" name="action" value="poll_all">
-                        <button type="submit"><?php echo e($isEn ? 'Refresh' : 'تحديث'); ?></button>
-                    </form>
-                    <a href="<?php echo e($exportQs); ?>">CSV</a>
-                    <a href="settings.php?tab=devices"><?php echo e($isEn ? 'Settings' : 'إعدادات'); ?></a>
-                </div>
-                <form method="post" enctype="multipart/form-data" style="margin-top:8px">
-                    <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
-                    <input type="hidden" name="action" value="import">
-                    <label>CSV</label>
-                    <input type="file" name="csv" accept=".csv,text/csv">
-                    <div class="dev-pop-acts"><button type="submit"><?php echo e($isEn ? 'Import' : 'استيراد'); ?></button></div>
-                </form>
-                <label style="margin-top:12px"><?php echo e($isEn ? 'Columns' : 'الأعمدة'); ?></label>
-                <div id="devColList">
-                    <?php foreach ($colDefs as $ck => $cl): ?>
-                        <div class="dev-col-row" data-col-row="<?php echo e($ck); ?>">
-                            <button type="button" class="dev-col-shift" data-dir="-1">▲</button>
-                            <button type="button" class="dev-col-shift" data-dir="1">▼</button>
-                            <label><input type="checkbox" data-col="<?php echo e($ck); ?>" checked> <?php echo e($cl); ?></label>
-                        </div>
-                    <?php endforeach; ?>
-                </div>
             </div>
         </div>
     </div>
@@ -1055,7 +1100,7 @@ $colDefs = array(
         <?php endif; ?>
     </div>
     <?php endif; ?>
-    <form method="post" id="devDelForm" class="dev-board-table" onsubmit="return document.querySelectorAll('.dev-pick:checked').length>0;">
+    <form method="post" id="devDelForm" class="dev-board-table" onsubmit="return document.querySelectorAll('.dev-pick:checked').length>0 && confirm(<?php echo json_encode($isEn ? 'Delete the selected devices?' : 'تأكيد حذف الأجهزة المحددة؟'); ?>);">
         <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
         <input type="hidden" name="action" value="delete_many">
         <table id="devGrid">
@@ -1075,7 +1120,16 @@ $colDefs = array(
             <?php if (!$rows): ?>
                 <tr><td colspan="8"><?php echo e($isEn ? 'No devices yet' : 'ماكو أجهزة بعد'); ?></td></tr>
             <?php endif; ?>
-            <?php foreach ($rows as $r):
+            <?php
+            $prevSite = null;
+            foreach ($rows as $r):
+                $siteName = isset($r['site']) ? trim((string) $r['site']) : '';
+                if ($siteName !== $prevSite):
+                    $prevSite = $siteName;
+                    ?>
+                <tr class="dev-site"><td colspan="8"><?php echo e($siteName !== '' ? $siteName : ($isEn ? 'No site' : 'بدون سايت')); ?></td></tr>
+                <?php endif; ?>
+            <?php
                 $snap = array();
                 if (!empty($r['live_snap'])) {
                     $dec = json_decode((string) $r['live_snap'], true);
@@ -1124,6 +1178,10 @@ $colDefs = array(
                 <input name="name" value="<?php echo e($formRow['name']); ?>" required>
             </div>
             <div>
+                <label><?php echo e($isEn ? 'Site' : 'السايت'); ?></label>
+                <input name="site" value="<?php echo e(isset($formRow['site']) ? $formRow['site'] : ''); ?>" placeholder="<?php echo e($isEn ? 'Site name' : 'اسم السايت'); ?>">
+            </div>
+            <div>
                 <label><?php echo e($isEn ? 'Type' : 'النوع'); ?></label>
                 <select name="device_type" id="devTypeSel" required>
                     <?php foreach ($types as $tid => $meta): ?>
@@ -1158,14 +1216,7 @@ $colDefs = array(
             </div>
             <div>
                 <label><?php echo e($isEn ? 'Agent' : 'الوكيل'); ?></label>
-                <select name="agent_user_id">
-                    <option value="0"><?php echo e($isEn ? '— none —' : '— بدون —'); ?></option>
-                    <?php foreach ($agents as $ag): ?>
-                        <option value="<?php echo (int) $ag['id']; ?>" <?php echo (int) $formRow['agent_user_id'] === (int) $ag['id'] ? 'selected' : ''; ?>>
-                            <?php echo e(trim((string) $ag['display_name']) !== '' ? $ag['display_name'] : $ag['username']); ?>
-                        </option>
-                    <?php endforeach; ?>
-                </select>
+                <?php echo devices_agent_picker($agents, (int) $formRow['agent_user_id'], $isEn); ?>
             </div>
             <div style="grid-column:1/-1">
                 <label><?php echo e($isEn ? 'Notes' : 'ملاحظات'); ?></label>
@@ -1221,6 +1272,10 @@ $colDefs = array(
         <input type="hidden" name="action" value="add_found">
         <input type="hidden" name="device_type" value="<?php echo e(isset($scan['type']) ? $scan['type'] : 'ubiquiti'); ?>">
         <h3 style="margin:0 0 8px"><?php echo e($isEn ? 'Pick devices to add' : 'اختَر الأجهزة للإضافة'); ?></h3>
+        <div style="max-width:280px;margin-bottom:8px">
+            <label><?php echo e($isEn ? 'Site' : 'السايت'); ?></label>
+            <input name="site" placeholder="<?php echo e($isEn ? 'Site name' : 'اسم السايت'); ?>">
+        </div>
         <div class="table-wrap">
             <table class="table-compact">
                 <thead>
@@ -1280,12 +1335,7 @@ $colDefs = array(
             </div>
             <div>
                 <label><?php echo e($isEn ? 'Agent' : 'الوكيل'); ?></label>
-                <select name="agent_user_id">
-                    <option value="0"><?php echo e($isEn ? '— none —' : '— بدون —'); ?></option>
-                    <?php foreach ($agents as $ag): ?>
-                        <option value="<?php echo (int) $ag['id']; ?>"><?php echo e(trim((string) $ag['display_name']) !== '' ? $ag['display_name'] : $ag['username']); ?></option>
-                    <?php endforeach; ?>
-                </select>
+                <?php echo devices_agent_picker($agents, 0, $isEn); ?>
             </div>
             <div>
                 <label><?php echo e($isEn ? 'Notes' : 'ملاحظات'); ?></label>
@@ -1324,6 +1374,87 @@ $colDefs = array(
         sel.addEventListener('change', syncMimosa);
         syncMimosa();
       }
+      function bindAgentPick(box) {
+        var val = box.querySelector('input[type="hidden"]');
+        var btn = box.querySelector('.dev-agent-btn');
+        var lbl = btn ? btn.querySelector('span') : null;
+        var pop = box.querySelector('.dev-agent-pop');
+        var q = box.querySelector('.dev-agent-q');
+        var list = box.querySelector('.dev-agent-list');
+        if (!val || !btn || !pop || !list) return;
+        function place() {
+          var r = btn.getBoundingClientRect();
+          var w = Math.max(r.width, 240);
+          var left = r.left;
+          if (left + w > window.innerWidth - 8) left = window.innerWidth - w - 8;
+          if (left < 8) left = 8;
+          pop.style.position = 'fixed';
+          pop.style.zIndex = '100060';
+          pop.style.width = w + 'px';
+          pop.style.left = left + 'px';
+          var top = r.bottom + 4;
+          if (top + 280 > window.innerHeight) top = Math.max(8, r.top - 284);
+          pop.style.top = top + 'px';
+        }
+        function filter() {
+          var n = q ? String(q.value || '').toLowerCase() : '';
+          var buttons = list.querySelectorAll('button');
+          var heads = list.querySelectorAll('[data-h]');
+          for (var i = 0; i < buttons.length; i++) {
+            var t = String(buttons[i].getAttribute('data-find') || '').toLowerCase();
+            buttons[i].hidden = !!(n && t.indexOf(n) === -1);
+          }
+          for (var h = 0; h < heads.length; h++) {
+            var k = heads[h].getAttribute('data-h');
+            var any = false;
+            for (var j = 0; j < buttons.length; j++) {
+              if (buttons[j].getAttribute('data-kind') === k && !buttons[j].hidden) any = true;
+            }
+            heads[h].hidden = !any;
+          }
+        }
+        function open() {
+          document.body.appendChild(pop);
+          pop.hidden = false;
+          place();
+          if (q) { q.value = ''; filter(); q.focus(); }
+        }
+        function close() { pop.hidden = true; }
+        btn.addEventListener('click', function (ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (pop.hidden) open(); else close();
+        });
+        if (q) {
+          q.addEventListener('input', filter);
+          q.addEventListener('keydown', function (ev) {
+            if (ev.key === 'Enter') ev.preventDefault();
+          });
+        }
+        list.addEventListener('click', function (ev) {
+          var b = ev.target;
+          while (b && b !== list && b.tagName !== 'BUTTON') b = b.parentNode;
+          if (!b || b === list) return;
+          ev.preventDefault();
+          val.value = b.getAttribute('data-id') || '0';
+          if (lbl) lbl.textContent = b.getAttribute('data-label') || b.textContent;
+          var all = list.querySelectorAll('button');
+          for (var i = 0; i < all.length; i++) {
+            if (all[i] === b) all[i].classList.add('is-on');
+            else all[i].classList.remove('is-on');
+          }
+          close();
+        });
+        document.addEventListener('click', function (ev) {
+          if (pop.hidden) return;
+          if (box.contains(ev.target) || pop.contains(ev.target)) return;
+          close();
+        });
+        window.addEventListener('resize', function () { if (!pop.hidden) place(); });
+        window.addEventListener('scroll', function () { if (!pop.hidden) place(); }, true);
+      }
+      var agentBoxes = document.querySelectorAll('.dev-agent');
+      for (var ai = 0; ai < agentBoxes.length; ai++) bindAgentPick(agentBoxes[ai]);
     })();
     </script>
 </div>
@@ -1333,6 +1464,58 @@ $colDefs = array(
 (function () {
   var board = document.getElementById('devBoard');
   if (!board) return;
+  var opsBtn = document.getElementById('devOpsBtn');
+  var opsMenu = document.getElementById('devOpsMenu');
+  var opsAdd = document.getElementById('devOpsAdd');
+  var opsEdit = document.getElementById('devOpsEdit');
+  var opsDel = document.getElementById('devOpsDel');
+  function devPicks() {
+    return Array.prototype.slice.call(document.querySelectorAll('.dev-pick:checked'));
+  }
+  function paintOps() {
+    var n = devPicks().length;
+    if (opsAdd) opsAdd.hidden = n !== 0;
+    if (opsDel) opsDel.hidden = n < 1;
+    if (opsEdit) opsEdit.hidden = n !== 1;
+  }
+  if (opsBtn && opsMenu) {
+    opsBtn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      paintOps();
+      opsMenu.classList.toggle('is-open');
+    });
+    document.addEventListener('click', function (e) {
+      if (!opsMenu.contains(e.target) && e.target !== opsBtn) opsMenu.classList.remove('is-open');
+    });
+    document.addEventListener('change', function (e) {
+      if (e.target && (e.target.classList.contains('dev-pick') || e.target.id === 'devPickAll')) paintOps();
+    });
+  }
+  if (opsEdit) {
+    opsEdit.addEventListener('click', function () {
+      var boxes = devPicks();
+      if (boxes.length !== 1) return;
+      window.location.href = 'devices.php?edit=' + encodeURIComponent(boxes[0].value);
+    });
+  }
+  var csvFile = document.getElementById('devCsvFile');
+  var csvForm = document.getElementById('devCsvForm');
+  if (csvFile && csvForm) {
+    csvFile.addEventListener('change', function () {
+      if (csvFile.files && csvFile.files.length) csvForm.submit();
+    });
+  }
+  if (opsDel) {
+    opsDel.addEventListener('click', function () {
+      var form = document.getElementById('devDelForm');
+      if (!form || !devPicks().length) return;
+      if (form.requestSubmit) {
+        form.requestSubmit();
+        return;
+      }
+      if (confirm(<?php echo json_encode($isEn ? 'Delete the selected devices?' : 'تأكيد حذف الأجهزة المحددة؟'); ?>)) form.submit();
+    });
+  }
   var btn = document.getElementById('devSearchBtn');
   var pop = document.getElementById('devSearchPop');
   if (btn && pop) {

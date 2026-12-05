@@ -853,6 +853,104 @@ function tenant_sas_account_logout($pdo, $tenantId, $accountId)
     }
 }
 
+function tenant_sas_export_ready($accountKey)
+{
+    $accountKey = (string) $accountKey;
+    if (!isset($_SESSION['sas_export_ok']) || !is_array($_SESSION['sas_export_ok'])) {
+        return false;
+    }
+    if (!isset($_SESSION['sas_export_ok'][$accountKey])) {
+        return false;
+    }
+    return (time() - (int) $_SESSION['sas_export_ok'][$accountKey]) < 7200;
+}
+
+function tenant_sas_account_cache_where($accountId)
+{
+    $accountId = (int) $accountId;
+    if ($accountId > 0) {
+        return array(
+            'sql' => 'c.tenant_id = :t AND c.sas_account_id = :a',
+            'bind' => array(':a' => $accountId),
+        );
+    }
+    return array(
+        'sql' => 'c.tenant_id = :t AND c.sas_account_id > 0 AND NOT EXISTS (
+            SELECT 1 FROM tenant_sas_accounts a
+            WHERE a.id = c.sas_account_id AND a.tenant_id = c.tenant_id
+        )',
+        'bind' => array(),
+    );
+}
+
+function tenant_sas_account_user_sheet($pdo, $tenantId, $accountId)
+{
+    $tenantId = (int) $tenantId;
+    $where = tenant_sas_account_cache_where($accountId);
+    $sql = 'SELECT c.username, c.phone, c.profile_name, c.parent_name, c.expire_at, c.local_subscriber_id
+            FROM sas_users_cache c
+            WHERE ' . $where['sql'] . '
+            ORDER BY c.username';
+    $st = $pdo->prepare($sql);
+    $bind = array(':t' => $tenantId);
+    foreach ($where['bind'] as $k => $v) {
+        $bind[$k] = $v;
+    }
+    $st->execute($bind);
+    $rows = array();
+    $subIds = array();
+    foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) {
+        $sid = !empty($r['local_subscriber_id']) ? (int) $r['local_subscriber_id'] : 0;
+        if ($sid > 0) {
+            $subIds[$sid] = $sid;
+        }
+        $rows[] = array(
+            isset($r['username']) ? $r['username'] : '',
+            isset($r['phone']) ? $r['phone'] : '',
+            isset($r['profile_name']) ? $r['profile_name'] : '',
+            isset($r['parent_name']) ? $r['parent_name'] : '',
+            isset($r['expire_at']) ? $r['expire_at'] : '',
+            $sid > 0 ? (string) $sid : '',
+        );
+    }
+    return array($rows, array_values($subIds));
+}
+
+function tenant_sas_account_purge_users($pdo, $tenantId, $accountId)
+{
+    $tenantId = (int) $tenantId;
+    $accountId = (int) $accountId;
+    list($rows, $subIds) = tenant_sas_account_user_sheet($pdo, $tenantId, $accountId);
+    $n = count($rows);
+    if ($subIds) {
+        $ph = array();
+        $bind = array();
+        foreach ($subIds as $i => $sid) {
+            $ph[] = ':s' . $i;
+            $bind[':s' . $i] = $sid;
+        }
+        $in = implode(',', $ph);
+        foreach (array('invoices', 'subscriptions') as $table) {
+            try {
+                $pdo->prepare('DELETE FROM `' . $table . '` WHERE subscriber_id IN (' . $in . ')')->execute($bind);
+            } catch (Exception $e) {
+            }
+        }
+        try {
+            $pdo->prepare('DELETE FROM subscribers WHERE tenant_id = :t AND id IN (' . $in . ')')
+                ->execute(array_merge(array(':t' => $tenantId), $bind));
+        } catch (Exception $e) {
+        }
+    }
+    $where = tenant_sas_account_cache_where($accountId);
+    $bindC = array(':t' => $tenantId);
+    foreach ($where['bind'] as $k => $v) {
+        $bindC[$k] = $v;
+    }
+    $pdo->prepare('DELETE c FROM sas_users_cache c WHERE ' . $where['sql'])->execute($bindC);
+    return $n;
+}
+
 function tenant_sas_account_delete($pdo, $tenantId, $accountId)
 {
     ensure_tenant_sas_accounts_schema($pdo);
@@ -862,7 +960,21 @@ function tenant_sas_account_delete($pdo, $tenantId, $accountId)
     if (!$row) {
         return array(false, 'الحساب غير موجود');
     }
+    $leftUsers = 0;
     try {
+        $stc = $pdo->prepare('SELECT COUNT(*) FROM sas_users_cache WHERE tenant_id = :t AND sas_account_id = :a');
+        $stc->execute(array(':t' => $tenantId, ':a' => $accountId));
+        $leftUsers = (int) $stc->fetchColumn();
+    } catch (Exception $e) {
+        $leftUsers = 0;
+    }
+    if ($leftUsers > 0 && !tenant_sas_export_ready('a' . $accountId)) {
+        return array(false, 'نزّل نسخة الإكسل أولاً، وبعد التحميل يصير الحذف');
+    }
+    try {
+        if ($leftUsers > 0) {
+            tenant_sas_account_purge_users($pdo, $tenantId, $accountId);
+        }
         $pdo->prepare('DELETE FROM tenant_sas_accounts WHERE id = :id AND tenant_id = :t')
             ->execute(array(':id' => $accountId, ':t' => $tenantId));
         $left = tenant_sas_accounts_list($pdo, $tenantId);

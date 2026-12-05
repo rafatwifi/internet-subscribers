@@ -1660,6 +1660,42 @@ function saas_parked_agencies($pdo)
     return $out;
 }
 
+function saas_agency_hold_discard($pdo, $oldTenantId)
+{
+    $oldTenantId = (int) $oldTenantId;
+    if ($oldTenantId <= 1) {
+        return array(false, 'ما ينحذف');
+    }
+    saas_agency_hold_ensure($pdo);
+    $hold = $pdo->prepare(
+        'SELECT id FROM agency_data_holds WHERE old_tenant_id = :t AND restored_tenant_id IS NULL LIMIT 1'
+    );
+    $hold->execute(array(':t' => $oldTenantId));
+    if (!(int) $hold->fetchColumn()) {
+        return array(false, 'ماكو بيانات محفوظة لهذا الحساب');
+    }
+    $live = $pdo->prepare('SELECT id FROM tenants WHERE id = :id LIMIT 1');
+    $live->execute(array(':id' => $oldTenantId));
+    if ((int) $live->fetchColumn()) {
+        return array(false, 'الوكالة لسه موجودة');
+    }
+    try {
+        $pdo->prepare(
+            'DELETE i FROM invoices i INNER JOIN subscribers s ON s.id = i.subscriber_id WHERE s.tenant_id = :t'
+        )->execute(array(':t' => $oldTenantId));
+        $pdo->prepare(
+            'DELETE sub FROM subscriptions sub INNER JOIN subscribers s ON s.id = sub.subscriber_id WHERE s.tenant_id = :t'
+        )->execute(array(':t' => $oldTenantId));
+        $pdo->prepare('DELETE FROM subscribers WHERE tenant_id = :t')->execute(array(':t' => $oldTenantId));
+        $pdo->prepare('DELETE FROM sas_users_cache WHERE tenant_id = :t')->execute(array(':t' => $oldTenantId));
+        $pdo->prepare('DELETE FROM agency_data_holds WHERE old_tenant_id = :t AND restored_tenant_id IS NULL')
+            ->execute(array(':t' => $oldTenantId));
+        return array(true, 'تم حذف البيانات المحفوظة');
+    } catch (Exception $e) {
+        return array(false, 'تعذر حذف البيانات');
+    }
+}
+
 function saas_attach_parked_agency($pdo, $newTenantId, $oldTenantId)
 {
     $newTenantId = (int) $newTenantId;

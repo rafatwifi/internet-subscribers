@@ -207,6 +207,7 @@ function ensure_network_devices_schema($pdo)
     devices_add_column($pdo, 'network_devices', 'ping_ms', 'ALTER TABLE network_devices ADD COLUMN ping_ms DECIMAL(10,1) NULL DEFAULT NULL AFTER status');
     devices_add_column($pdo, 'network_devices', 'login_ok', 'ALTER TABLE network_devices ADD COLUMN login_ok TINYINT(1) NULL DEFAULT NULL AFTER ping_ms');
     devices_add_column($pdo, 'network_devices', 'mgmt_port', 'ALTER TABLE network_devices ADD COLUMN mgmt_port INT UNSIGNED NOT NULL DEFAULT 0 AFTER mgmt_ip');
+    devices_add_column($pdo, 'network_devices', 'site', 'ALTER TABLE network_devices ADD COLUMN site VARCHAR(120) NOT NULL DEFAULT "" AFTER name');
     devices_add_column($pdo, 'network_devices', 'live_snap', 'ALTER TABLE network_devices ADD COLUMN live_snap TEXT NULL DEFAULT NULL AFTER station_macs');
     try {
         $pdo->exec(
@@ -365,7 +366,7 @@ function devices_list($pdo, $filters = array())
     $params = array();
     $q = isset($filters['q']) ? trim((string) $filters['q']) : '';
     if ($q !== '') {
-        $where .= ' AND (d.name LIKE :q OR d.mgmt_ip LIKE :q OR d.mac LIKE :q OR d.notes LIKE :q'
+        $where .= ' AND (d.name LIKE :q OR d.site LIKE :q OR d.mgmt_ip LIKE :q OR d.mac LIKE :q OR d.notes LIKE :q'
             . ' OR d.id IN (SELECT device_id FROM network_device_clients WHERE sta_name LIKE :q OR mac LIKE :q))';
         $params[':q'] = '%' . $q . '%';
     }
@@ -389,7 +390,7 @@ function devices_list($pdo, $filters = array())
             FROM network_devices d
             LEFT JOIN admin_users a ON a.id = d.agent_user_id
             WHERE ' . $where . '
-            ORDER BY d.id DESC';
+            ORDER BY (d.site = "") ASC, d.site ASC, d.name ASC, d.id ASC';
     $st = $pdo->prepare($sql);
     $st->execute($params);
     $rows = $st->fetchAll(PDO::FETCH_ASSOC);
@@ -459,6 +460,7 @@ function devices_save($pdo, $id, $fields)
     $now = date('Y-m-d H:i:s');
     $params = array(
         ':name' => trim((string) $fields['name']),
+        ':site' => isset($fields['site']) ? trim((string) $fields['site']) : '',
         ':device_type' => (string) $fields['device_type'],
         ':device_role' => (string) $fields['device_role'],
         ':mgmt_ip' => trim((string) $fields['mgmt_ip']),
@@ -485,7 +487,7 @@ function devices_save($pdo, $id, $fields)
         // الماك ما يُطلب يدوياً — يبقى من فحص المرسلة (station list)
         $pdo->prepare(
             'UPDATE network_devices SET
-                name = :name, device_type = :device_type, device_role = :device_role,
+                name = :name, site = :site, device_type = :device_type, device_role = :device_role,
                 mgmt_ip = :mgmt_ip, mgmt_port = :mgmt_port, username = :username, password = :password,
                 notes = :notes, agent_user_id = :agent_user_id,
                 updated_at = :updated_at
@@ -499,9 +501,9 @@ function devices_save($pdo, $id, $fields)
     $params[':created_at'] = $now;
     $pdo->prepare(
         'INSERT INTO network_devices
-            (tenant_id, agent_user_id, name, device_type, device_role, mgmt_ip, mgmt_port, username, password, mac, notes, status, created_at)
+            (tenant_id, agent_user_id, name, site, device_type, device_role, mgmt_ip, mgmt_port, username, password, mac, notes, status, created_at)
          VALUES
-            (:tenant_id, :agent_user_id, :name, :device_type, :device_role, :mgmt_ip, :mgmt_port, :username, :password, :mac, :notes, "unknown", :created_at)'
+            (:tenant_id, :agent_user_id, :name, :site, :device_type, :device_role, :mgmt_ip, :mgmt_port, :username, :password, :mac, :notes, "unknown", :created_at)'
     )->execute($params);
     return array(true, '', (int) $pdo->lastInsertId());
 }
@@ -542,20 +544,227 @@ function devices_transfer($pdo, $id, $toAgentId)
     return true;
 }
 
+function devices_agent_picker($agents, $selectedId, $isEn)
+{
+    $selectedId = (int) $selectedId;
+    $none = $isEn ? '— none —' : '— بدون —';
+    $chosen = $none;
+    $agentBtns = '';
+    $agencyBtns = '';
+    foreach ($agents as $ag) {
+        $id = (int) $ag['id'];
+        $name = trim((string) $ag['display_name']);
+        if ($name === '') {
+            $name = (string) $ag['username'];
+        }
+        $user = isset($ag['username']) ? (string) $ag['username'] : '';
+        $off = isset($ag['is_active']) && !(int) $ag['is_active'];
+        $label = $name;
+        if ($user !== '' && strcasecmp($name, $user) !== 0) {
+            $label .= ' — ' . $user;
+        }
+        if ($off) {
+            $label .= $isEn ? ' (off)' : ' (متوقف)';
+        }
+        if ($id === $selectedId) {
+            $chosen = $label;
+        }
+        $kind = (isset($ag['kind']) && $ag['kind'] === 'agency') ? 'agency' : 'agent';
+        $btn = '<button type="button" data-id="' . $id . '" data-kind="' . $kind . '" data-label="' . e($label) . '" data-find="' . e($name . ' ' . $user) . '"'
+            . ($id === $selectedId ? ' class="is-on"' : '') . '>'
+            . '<span>' . e($name) . ($off ? e($isEn ? ' (off)' : ' (متوقف)') : '') . '</span>';
+        if ($user !== '' && strcasecmp($name, $user) !== 0) {
+            $btn .= '<small class="ltr">' . e($user) . '</small>';
+        }
+        $btn .= '</button>';
+        if ($kind === 'agency') {
+            $agencyBtns .= $btn;
+        } else {
+            $agentBtns .= $btn;
+        }
+    }
+    $html = '<div class="dev-agent">'
+        . '<input type="hidden" name="agent_user_id" value="' . $selectedId . '">'
+        . '<button type="button" class="dev-agent-btn"><span>' . e($chosen) . '</span></button>'
+        . '<div class="dev-agent-pop" hidden>'
+        . '<input type="search" class="dev-agent-q" placeholder="' . e($isEn ? 'Search' : 'بحث') . '" autocomplete="off">'
+        . '<div class="dev-agent-list">'
+        . '<button type="button" data-id="0" data-kind="none" data-label="' . e($none) . '" data-find="' . e($none) . '"'
+        . ($selectedId === 0 ? ' class="is-on"' : '') . '>' . e($none) . '</button>';
+    if ($agentBtns !== '') {
+        $html .= '<div class="dev-agent-h" data-h="agent">' . e($isEn ? 'Agents' : 'الوكلاء') . '</div>' . $agentBtns;
+    }
+    if ($agencyBtns !== '') {
+        $html .= '<div class="dev-agent-h" data-h="agency">' . e($isEn ? 'Agencies' : 'الوكالات') . '</div>' . $agencyBtns;
+    }
+    $html .= '</div></div></div>';
+    return $html;
+}
+
+function devices_sas_agencies_for_select($pdo, $tid, $seen)
+{
+    $tid = (int) $tid;
+    $file = dirname(__DIR__) . '/storage/cache/sas_managers_t' . $tid . '.json';
+    if ($tid <= 0 || !is_file($file)) {
+        return array();
+    }
+    $list = json_decode((string) @file_get_contents($file), true);
+    if (!is_array($list) || !$list) {
+        return array();
+    }
+    $me = function_exists('current_admin') ? current_admin() : null;
+    $myId = $me ? (int) $me['id'] : 0;
+    $skip = array();
+    if ($me) {
+        if (!empty($me['username'])) {
+            $skip[strtolower(trim((string) $me['username']))] = true;
+        }
+        if (!empty($me['display_name'])) {
+            $skip[strtolower(trim((string) $me['display_name']))] = true;
+        }
+    }
+    try {
+        $tn = $pdo->prepare('SELECT sas_username, name FROM tenants WHERE id = :id LIMIT 1');
+        $tn->execute(array(':id' => $tid));
+        $trow = $tn->fetch(PDO::FETCH_ASSOC);
+        if ($trow) {
+            if (!empty($trow['sas_username'])) {
+                $skip[strtolower(trim((string) $trow['sas_username']))] = true;
+            }
+            if (!empty($trow['name'])) {
+                $skip[strtolower(trim((string) $trow['name']))] = true;
+            }
+        }
+    } catch (Exception $e) {
+    }
+    try {
+        $all = $pdo->query(
+            'SELECT id, username, display_name, role, is_active, tenant_id, sas_manager_id
+             FROM admin_users ORDER BY id ASC'
+        )->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Exception $e) {
+        try {
+            $all = $pdo->query(
+                'SELECT id, username, display_name, role, is_active, tenant_id
+                 FROM admin_users ORDER BY id ASC'
+            )->fetchAll(PDO::FETCH_ASSOC);
+        } catch (Exception $e2) {
+            return array();
+        }
+    }
+    $bySas = array();
+    $byUser = array();
+    $byDisp = array();
+    foreach ($all as $u) {
+        $uid = (int) $u['id'];
+        if (!empty($u['sas_manager_id']) && !isset($bySas[(int) $u['sas_manager_id']])) {
+            $bySas[(int) $u['sas_manager_id']] = $u;
+        }
+        $uk = strtolower(trim((string) $u['username']));
+        if ($uk !== '' && !isset($byUser[$uk])) {
+            $byUser[$uk] = $u;
+        }
+        $dk = strtolower(trim((string) $u['display_name']));
+        if ($dk !== '' && !isset($byDisp[$dk])) {
+            $byDisp[$dk] = $u;
+        }
+        if ($uid === $myId) {
+            $seen[$uid] = true;
+        }
+    }
+    $out = array();
+    foreach ($list as $m) {
+        if (!is_array($m)) {
+            continue;
+        }
+        $sid = isset($m['id']) ? (int) $m['id'] : 0;
+        $name = isset($m['name']) ? trim((string) $m['name']) : '';
+        $key = strtolower($name);
+        if ($sid <= 0 || $name === '' || $name[0] === '#' || isset($skip[$key])) {
+            continue;
+        }
+        $hit = null;
+        if (isset($bySas[$sid])) {
+            $hit = $bySas[$sid];
+        } elseif (isset($byUser[$key])) {
+            $hit = $byUser[$key];
+        } elseif (isset($byDisp[$key])) {
+            $hit = $byDisp[$key];
+        }
+        if (!$hit && function_exists('create_admin_user')) {
+            $username = preg_replace('/[^A-Za-z0-9._@\-]/', '', $name);
+            if (strlen($username) > 60) {
+                $username = substr($username, 0, 60);
+            }
+            if (strlen($username) >= 2 && !isset($byUser[strtolower($username)])) {
+                $pass = substr(md5(uniqid((string) $sid, true)), 0, 12);
+                $res = 'fail';
+                try {
+                    $res = create_admin_user($pdo, $username, $name, $pass, 'agent');
+                } catch (Exception $e) {
+                    $res = 'fail';
+                }
+                $newId = ($res === 'ok') ? (int) $pdo->lastInsertId() : 0;
+                if ($newId <= 0) {
+                    try {
+                        $ex = $pdo->prepare('SELECT id FROM admin_users WHERE username = :u LIMIT 1');
+                        $ex->execute(array(':u' => $username));
+                        $newId = (int) $ex->fetchColumn();
+                    } catch (Exception $e) {
+                        $newId = 0;
+                    }
+                }
+                if ($newId > 0) {
+                    try {
+                        $pdo->prepare('UPDATE admin_users SET sas_manager_id = :m WHERE id = :id AND (sas_manager_id IS NULL OR sas_manager_id = 0)')
+                            ->execute(array(':m' => $sid, ':id' => $newId));
+                    } catch (Exception $e) {
+                    }
+                    $hit = array(
+                        'id' => $newId,
+                        'username' => $username,
+                        'display_name' => $name,
+                        'role' => 'agent',
+                        'is_active' => 1,
+                        'tenant_id' => $tid,
+                        'sas_manager_id' => $sid,
+                    );
+                    $byUser[strtolower($username)] = $hit;
+                    $bySas[$sid] = $hit;
+                }
+            }
+        }
+        if (!$hit) {
+            continue;
+        }
+        $hid = (int) $hit['id'];
+        if ($hid <= 0 || isset($seen[$hid]) || $hid === $myId) {
+            continue;
+        }
+        $hit['kind'] = 'agency';
+        $out[] = $hit;
+        $seen[$hid] = true;
+    }
+    return $out;
+}
+
 function devices_agents_for_select($pdo)
 {
     $tid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 1;
     $rows = array();
     try {
         $st = $pdo->prepare(
-            'SELECT id, username, display_name, role FROM admin_users
-             WHERE tenant_id = :t AND is_active = 1
-             ORDER BY display_name, username'
+            'SELECT id, username, display_name, role, is_active, tenant_id FROM admin_users
+             WHERE tenant_id = :t AND role IN ("agent", "group_manager")
+             ORDER BY is_active DESC, display_name, username'
         );
         $st->execute(array(':t' => $tid));
         $rows = $st->fetchAll(PDO::FETCH_ASSOC);
     } catch (Exception $e) {
-        return array();
+        $rows = array();
+    }
+    if (!is_array($rows)) {
+        $rows = array();
     }
     if (function_exists('is_agent_user') && is_agent_user() && function_exists('current_admin')) {
         $me = current_admin();
@@ -563,6 +772,7 @@ function devices_agents_for_select($pdo)
         $out = array();
         foreach ($rows as $r) {
             if ((int) $r['id'] === $mid) {
+                $r['kind'] = 'agent';
                 $out[] = $r;
             }
         }
@@ -573,12 +783,58 @@ function devices_agents_for_select($pdo)
         $out = array();
         foreach ($rows as $r) {
             if (in_array((int) $r['id'], $ids, true)) {
+                $r['kind'] = 'agent';
                 $out[] = $r;
             }
         }
         return $out;
     }
-    return is_array($rows) ? $rows : array();
+    $seen = array();
+    $out = array();
+    foreach ($rows as $r) {
+        $r['kind'] = 'agent';
+        $out[] = $r;
+        $seen[(int) $r['id']] = true;
+    }
+    if (function_exists('is_admin_user') && is_admin_user()) {
+        foreach (devices_sas_agencies_for_select($pdo, $tid, $seen) as $r) {
+            $out[] = $r;
+            $seen[(int) $r['id']] = true;
+        }
+        if (function_exists('portal_agencies_under_current')) {
+            foreach (portal_agencies_under_current($pdo, '') as $r) {
+                $id = (int) $r['id'];
+                if ($id <= 0 || isset($seen[$id])) {
+                    continue;
+                }
+                $r['kind'] = 'agency';
+                $out[] = $r;
+                $seen[$id] = true;
+            }
+        }
+    }
+    usort($out, function ($a, $b) {
+        $ka = (isset($a['kind']) && $a['kind'] === 'agency') ? 1 : 0;
+        $kb = (isset($b['kind']) && $b['kind'] === 'agency') ? 1 : 0;
+        if ($ka !== $kb) {
+            return $ka - $kb;
+        }
+        $aa = isset($a['is_active']) ? (int) $a['is_active'] : 1;
+        $bb = isset($b['is_active']) ? (int) $b['is_active'] : 1;
+        if ($aa !== $bb) {
+            return $bb - $aa;
+        }
+        $na = trim((string) (isset($a['display_name']) ? $a['display_name'] : ''));
+        $nb = trim((string) (isset($b['display_name']) ? $b['display_name'] : ''));
+        if ($na === '') {
+            $na = (string) $a['username'];
+        }
+        if ($nb === '') {
+            $nb = (string) $b['username'];
+        }
+        return strcasecmp($na, $nb);
+    });
+    return $out;
 }
 
 function devices_export_csv($pdo, $filters = array())

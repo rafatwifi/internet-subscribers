@@ -353,6 +353,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         } catch (Exception $e) {
         }
         $phone = trim((string) post('phone', ''));
+        if ($phone !== '') {
+            $chkPhone = function_exists('whatsapp_check_number')
+                ? whatsapp_check_number(isset($config['whatsapp']) ? $config['whatsapp'] : array(), $phone)
+                : array('exists' => false);
+            if (empty($chkPhone['exists'])) {
+                flash('error', $isEn ? 'This number has no WhatsApp' : 'لا يتوفر واتساب بهذا الرقم');
+                redirect('agents.php');
+            }
+            $phone = isset($chkPhone['phone']) ? (string) $chkPhone['phone'] : $phone;
+        }
         try {
             $pdo->prepare('UPDATE admin_users SET phone = :p WHERE id = :id AND role = "agent"')
                 ->execute(array(':p' => $phone !== '' ? $phone : null, ':id' => $uid));
@@ -614,9 +624,9 @@ $canEditAgents = !(function_exists('is_agent_user') && is_agent_user());
 $importTid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 1;
 $importFile = dirname(__DIR__) . '/storage/cache/agents_import_t' . $importTid . '.txt';
 $importAge = is_file($importFile) ? (time() - (int) trim((string) @file_get_contents($importFile))) : 99999;
-if ($sasReady && $canEditAgents && function_exists('sas_page_connector') && !empty($agentsAjaxStock) && $importAge > 600) {
+if ($sasReady && $canEditAgents && function_exists('sas_page_connector') && $importAge > 600) {
     @file_put_contents($importFile, (string) time());
-    if (function_exists('app_session_close')) {
+    if (!empty($agentsAjaxStock) && function_exists('app_session_close')) {
         app_session_close();
     }
     try {

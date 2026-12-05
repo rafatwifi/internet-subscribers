@@ -46,6 +46,7 @@ function device_watch_ensure($pdo)
         'interval_sec' => 'ALTER TABLE device_watch ADD COLUMN interval_sec INT UNSIGNED NULL DEFAULT NULL AFTER up_at',
         'timeout_ms' => 'ALTER TABLE device_watch ADD COLUMN timeout_ms INT UNSIGNED NULL DEFAULT NULL AFTER interval_sec',
         'notify_phones' => 'ALTER TABLE device_watch ADD COLUMN notify_phones TEXT NULL DEFAULT NULL AFTER timeout_ms',
+        'notify_groups' => 'ALTER TABLE device_watch ADD COLUMN notify_groups TEXT NULL DEFAULT NULL AFTER notify_phones',
     ) as $col => $sql) {
         try {
             $has = $pdo->query("SHOW COLUMNS FROM device_watch LIKE " . $pdo->quote($col))->fetch();
@@ -496,6 +497,23 @@ function device_watch_message($pdo, $userId, $case, $vars)
     return device_watch_fill_lines($body, is_array($vars) ? $vars : array());
 }
 
+function device_watch_row_groups($row, $pref)
+{
+    if (is_array($row) && array_key_exists('notify_groups', $row) && $row['notify_groups'] !== null && $row['notify_groups'] !== '') {
+        $list = json_decode((string) $row['notify_groups'], true);
+        if (is_array($list)) {
+            return $list;
+        }
+    }
+    $out = array();
+    foreach (device_watch_target_list($pref) as $target) {
+        if (is_array($target) && isset($target['type']) && $target['type'] === 'group' && !empty($target['id'])) {
+            $out[] = $target;
+        }
+    }
+    return $out;
+}
+
 function device_watch_notify($pdo, $config, $pref, $message, $row = null)
 {
     $message = trim((string) $message);
@@ -505,7 +523,7 @@ function device_watch_notify($pdo, $config, $pref, $message, $row = null)
     $uid = isset($pref['user_id']) ? (int) $pref['user_id'] : device_watch_uid();
     $session = device_watch_session_for($pdo, $uid);
     $ok = false;
-    foreach (device_watch_target_list($pref) as $target) {
+    foreach (device_watch_row_groups($row, $pref) as $target) {
         if (!is_array($target) || empty($target['type']) || $target['type'] === 'phone') {
             continue;
         }

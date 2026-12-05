@@ -76,6 +76,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $dest = (string) post('data_dest', '');
         list($ok, $msg) = saas_admin_delete_user($pdo, $tid, $dest);
         flash($ok ? 'success' : 'error', $msg);
+    } elseif ($action === 'discard_hold') {
+        $oldTid = (int) post('old_tenant_id', '0');
+        list($ok, $msg) = function_exists('saas_agency_hold_discard')
+            ? saas_agency_hold_discard($pdo, $oldTid)
+            : array(false, 'غير متاح');
+        flash($ok ? 'success' : 'error', $msg);
     } elseif ($action === 'approve') {
         list($ok, $msg) = saas_approve_tenant($pdo, $tid, $settings);
         flash($ok ? 'success' : 'error', $msg);
@@ -283,6 +289,23 @@ $viewLabel = array(
             <?php endif; ?>
         </div>
     </form>
+    <?php if (empty($editRow)):
+        $parkedDel = function_exists('saas_parked_agencies') ? saas_parked_agencies($pdo) : array();
+        if ($parkedDel):
+    ?>
+    <div class="panel" style="margin-top:12px">
+        <h3 style="margin:0 0 8px"><?php echo e($isEn ? 'Saved agency data' : 'بيانات وكالات محفوظة'); ?></h3>
+        <?php foreach ($parkedDel as $parkDel): ?>
+        <form method="post" style="display:flex;gap:8px;align-items:center;margin:0 0 8px" onsubmit="return confirm(<?php echo json_encode($isEn ? 'Delete this saved data permanently?' : 'حذف البيانات المحفوظة نهائياً؟'); ?>);">
+            <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
+            <input type="hidden" name="action" value="discard_hold">
+            <input type="hidden" name="old_tenant_id" value="<?php echo (int) $parkDel['old_tenant_id']; ?>">
+            <span><?php echo e($parkDel['username']); ?> — <?php echo (int) $parkDel['subscribers']; ?> <?php echo e($isEn ? 'subscribers' : 'مشترك'); ?></span>
+            <button class="btn danger sm" type="submit"><?php echo e($isEn ? 'Delete saved data' : 'حذف المحفوظ'); ?></button>
+        </form>
+        <?php endforeach; ?>
+    </div>
+    <?php endif; endif; ?>
     <div class="table-wrap">
         <table class="table-compact" id="saasAgentTable">
             <thead>
