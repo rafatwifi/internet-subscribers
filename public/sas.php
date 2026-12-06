@@ -3558,23 +3558,14 @@ $maintBlockGiveTest = function_exists('app_maintenance_blocks') && app_maintenan
   box-shadow: 0 14px 32px rgba(22, 163, 74, 0.35), 0 0 0 0 rgba(74, 222, 128, 0.4) !important;
   text-align: center !important;
   box-sizing: border-box !important;
-  animation: sasFabPulse 1.9s ease-in-out infinite !important;
+  animation: none !important;
   cursor: pointer !important;
   transform-origin: center;
 }
 #sasActModal #sasActSubmit::before,
-#sasActModal .sas-act-main-btn::before,
-#sasActModal #sasActSubmit::before,
 #sasActModal .sas-act-main-btn::before {
-  content: '';
-  position: absolute;
-  inset: -40% auto auto -30%;
-  width: 48%;
-  height: 180%;
-  background: linear-gradient(90deg, transparent, rgba(255,255,255,0.38), transparent);
-  transform: rotate(18deg);
-  animation: sasFabShine 2.2s ease-in-out infinite;
-  pointer-events: none;
+  content: none;
+  animation: none;
 }
 .sas-act-confirm-layer {
   position: fixed;
@@ -3584,9 +3575,7 @@ $maintBlockGiveTest = function_exists('app_maintenance_blocks') && app_maintenan
   align-items: center;
   justify-content: center;
   padding: 20px;
-  background: rgba(15, 23, 42, 0.55);
-  -webkit-backdrop-filter: blur(3px);
-  backdrop-filter: blur(3px);
+  background: rgba(15, 23, 42, 0.45);
   box-sizing: border-box;
 }
 .sas-act-confirm-layer.hidden,
@@ -3611,18 +3600,11 @@ $maintBlockGiveTest = function_exists('app_maintenance_blocks') && app_maintenan
   transform-origin: center;
 }
 .sas-act-confirm-layer .sas-act-fab-confirm.is-emo {
-  animation: sasFabPop .38s cubic-bezier(.2,1.2,.3,1), sasFabPulse 1.8s ease-in-out .4s infinite;
+  animation: none;
 }
 .sas-act-confirm-layer .sas-act-fab-confirm::before {
-  content: '';
-  position: absolute;
-  inset: -40% auto auto -30%;
-  width: 50%;
-  height: 180%;
-  background: linear-gradient(90deg, transparent, rgba(255,255,255,0.38), transparent);
-  transform: rotate(18deg);
-  animation: sasFabShine 2.2s ease-in-out infinite;
-  pointer-events: none;
+  content: none;
+  animation: none;
 }
 .sas-act-confirm-layer .sas-act-fab-confirm:hover {
   filter: brightness(1.05);
@@ -3650,18 +3632,11 @@ $maintBlockGiveTest = function_exists('app_maintenance_blocks') && app_maintenan
   background: linear-gradient(135deg, #16a34a 0%, #22c55e 55%, #4ade80 100%) !important;
   border: 0 !important;
   box-shadow: 0 12px 28px rgba(22, 163, 74, 0.35);
-  animation: sasFabPop .34s cubic-bezier(.2,1.2,.3,1), sasFabPulse 1.8s ease-in-out .35s infinite;
+  animation: none;
 }
 #sasAskModal.is-emotion #sasAskYes::before {
-  content: '';
-  position: absolute;
-  inset: -40% auto auto -30%;
-  width: 45%;
-  height: 180%;
-  background: linear-gradient(90deg, transparent, rgba(255,255,255,0.35), transparent);
-  transform: rotate(18deg);
-  animation: sasFabShine 2.2s ease-in-out infinite;
-  pointer-events: none;
+  content: none;
+  animation: none;
 }
 /* قديم: لا تخفي طبقة التأكيد الحالية (.sas-act-confirm-layer) */
 .sas-act-confirm:not(.sas-act-confirm-layer) { display: none !important; }
@@ -5227,6 +5202,7 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
     <div class="ops-sep" id="opsSep" hidden></div>
     <div class="ops-item" id="opsItemHint" style="cursor:default;color:#64748b"><?php echo e($lang === 'en' ? 'Select a subscriber first' : 'حدد مشتركاً من الجدول أولاً'); ?></div>
     <button type="button" class="ops-item" data-ops="open" id="opsItemOpen" hidden><?php echo e($lang === 'en' ? 'Edit' : 'تعديل'); ?></button>
+    <button type="button" class="ops-item" data-ops="profile" id="opsItemProfile" hidden><?php echo e($lang === 'en' ? 'Change package' : 'تغيير الباقة'); ?></button>
     <button type="button" class="ops-item" data-ops="pay" id="opsItemPay" hidden><?php echo e(t('pay_debts')); ?></button>
     <button type="button" class="ops-item" data-ops="activate" id="opsItemActivate" hidden><?php echo e(t('activate')); ?></button>
     <button type="button" class="ops-item" data-ops="give_test" id="opsItemGiveTest" hidden data-profile-id="0"><?php echo e(t('give_test')); ?></button>
@@ -6454,6 +6430,7 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
     showEl(document.getElementById('opsSep'), n > 0);
     showEl(document.getElementById('opsItemHint'), n === 0);
     showEl(document.getElementById('opsItemOpen'), !!one);
+    showEl(document.getElementById('opsItemProfile'), !!one);
     showEl(document.getElementById('opsItemPay'), anyDebt);
     showEl(document.getElementById('opsItemActivate'), !!one && !maintBlockActivate);
     showEl(document.getElementById('opsItemEnable'), !!(one && !one.enabled));
@@ -6565,6 +6542,10 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
     closeMenus();
     if (action === 'open' && one) {
       window.location.href = 'sas_user.php?u=' + encodeURIComponent(one.id);
+      return;
+    }
+    if (action === 'profile' && one) {
+      openProfModal(one);
       return;
     }
     if (action === 'activate' && one) {
@@ -7000,12 +6981,13 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
   }
   function loadCards(username, profileId, profileName) {
     loadQuote(username, profileId, profileName);
-    if (Array.isArray(cardsCacheAll) && cardsCacheAll.length) {
-      return Promise.resolve(cardsForProfile(profileId, profileName));
-    }
-    return prefetchCards(false).then(function () {
-      return cardsForProfile(profileId, profileName);
-    });
+    var pick = function () { return cardsForProfile(profileId, profileName); };
+    var hit = (Array.isArray(cardsCacheAll) && cardsCacheAll.length) ? pick() : [];
+    if (hit.length) return Promise.resolve(hit);
+    return softRefreshCards(true).then(pick);
+  }
+  if (document.querySelector('[data-card-seen="1"]')) {
+    softRefreshCards(true).then(function () { refreshActCardsIfOpen(); });
   }
   function moneyAct(n) {
     var cur = actBill.currency || '';

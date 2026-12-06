@@ -63,6 +63,9 @@ if (isset($_GET['ajax']) && (string) $_GET['ajax'] === 'groups') {
 }
 if (isset($_GET['ajax']) && (string) $_GET['ajax'] === 'tick') {
     header('Content-Type: application/json; charset=utf-8');
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        session_write_close();
+    }
     $ids = array();
     if (!empty($_GET['ids'])) {
         foreach (explode(',', (string) $_GET['ids']) as $one) {
@@ -86,7 +89,58 @@ if (isset($_GET['ajax']) && (string) $_GET['ajax'] === 'tick') {
             $own = $st->fetchAll(PDO::FETCH_COLUMN);
         }
     }
-    echo json_encode(array('ok' => true, 'rows' => device_watch_tick_ids($pdo, $config, $own)));
+    $forceTick = isset($_GET['force']) && (string) $_GET['force'] === '1';
+    echo json_encode(array(
+        'ok' => true,
+        'rows' => device_watch_tick_ids($pdo, $config, $own, $forceTick, $forceTick ? 60 : 40),
+    ));
+    exit;
+}
+if (isset($_GET['ajax']) && (string) $_GET['ajax'] === 'live') {
+    header('Content-Type: application/json; charset=utf-8');
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        session_write_close();
+    }
+    $ids = array();
+    if (!empty($_GET['ids'])) {
+        foreach (explode(',', (string) $_GET['ids']) as $one) {
+            $one = (int) $one;
+            if ($one > 0) {
+                $ids[$one] = $one;
+            }
+        }
+    }
+    $views = array();
+    if ($ids) {
+        $st = $pdo->prepare(
+            'SELECT id, last_up, pending_up, up_at FROM device_watch WHERE tenant_id = :t AND user_id = :u AND id IN (' . implode(',', $ids) . ')'
+        );
+        $st->execute(array(':t' => $tid, ':u' => $uid));
+        foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $views[] = device_watch_tick_view($row);
+        }
+    }
+    echo json_encode(array('ok' => true, 'rows' => $views));
+    exit;
+}
+if (isset($_GET['ajax']) && (string) $_GET['ajax'] === 'log') {
+    header('Content-Type: application/json; charset=utf-8');
+    $logId = isset($_GET['id']) ? (int) $_GET['id'] : 0;
+    $st = $pdo->prepare('SELECT * FROM device_watch WHERE id = :id AND tenant_id = :t AND user_id = :u LIMIT 1');
+    $st->execute(array(':id' => $logId, ':t' => $tid, ':u' => $uid));
+    $logRow = $st->fetch(PDO::FETCH_ASSOC);
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        session_write_close();
+    }
+    if (!$logRow) {
+        echo json_encode(array('ok' => false, 'rows' => array()));
+        exit;
+    }
+    echo json_encode(array(
+        'ok' => true,
+        'name' => (string) $logRow['name'],
+        'rows' => device_watch_log_rows($pdo, $logRow),
+    ));
     exit;
 }
 
@@ -174,10 +228,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         if ($hasDevice && $savedId <= 0) {
             $isNewDev = true;
-            $pdo->prepare('INSERT INTO device_watch (tenant_id, user_id, name, site, ip, kind, enabled, last_up, last_check_at, created_at) VALUES (:t, :u, :n, :site, :ip, :k, 1, NULL, :seen, :made)')
+            $pdo->prepare('INSERT INTO device_watch (tenant_id, user_id, name, site, ip, kind, enabled, last_up, last_check_at, created_at) VALUES (:t, :u, :n, :site, :ip, :k, 1, NULL, NULL, :made)')
                 ->execute(array(
                     ':t' => $tid, ':u' => $uid, ':n' => $name, ':site' => $site, ':ip' => $ip, ':k' => $kind,
-                    ':seen' => $now, ':made' => $now,
+                    ':made' => $now,
                 ));
             $savedId = (int) $pdo->lastInsertId();
         }
@@ -269,9 +323,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $pdo->prepare('UPDATE device_watch SET last_up = 1, pending_up = NULL, pending_at = NULL, up_at = :c, last_check_at = :c2 WHERE id = :id')
                 ->execute(array(':c' => $checkedAt, ':c2' => $checkedAt, ':id' => $savedId));
             $stateKey = 'up';
-        } else {
+        } elseif ($up === false) {
             $pdo->prepare('UPDATE device_watch SET last_up = NULL, pending_up = 0, pending_at = :p, last_check_at = :c WHERE id = :id')
                 ->execute(array(':p' => $checkedAt, ':c' => $checkedAt, ':id' => $savedId));
+            $stateKey = 'pending';
+        } else {
             $stateKey = 'pending';
         }
         $pref = device_watch_pref($pdo, $tid, $uid);
@@ -454,6 +510,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             $in = implode(',', $ph);
             if ($action === 'delete') {
+                try {
+                    $pdo->prepare('DELETE FROM device_watch_log WHERE tenant_id = :t AND user_id = :u AND device_id IN (' . $in . ')')->execute($bind);
+                } catch (Exception $e) {
+                }
                 $pdo->prepare('DELETE FROM device_watch WHERE tenant_id = :t AND user_id = :u AND id IN (' . $in . ')')->execute($bind);
                 flash('success', $isEn ? 'Deleted' : 'تم الحذف');
             } else {
@@ -674,7 +734,18 @@ render_header($isEn ? 'Watch & alerts' : 'مراقبة الأجهزة والإش
 .dw-pick-groups .dw-acts{ flex-shrink:0; margin-top:4px; }
 .dw-empty-tools{ display:flex; gap:8px; justify-content:center; padding:8px; }
 .dw-page{ display:flex; gap:8px; align-items:center; justify-content:space-between; flex-wrap:wrap; padding:8px 10px; font-size:13px; font-weight:800; }
-.dw-tpl-link{ font-size:13px; font-weight:800; color:#0f766e; text-decoration:none; white-space:nowrap; }
+.dw-log{ position:fixed; inset:0; z-index:100060; background:rgba(15,23,42,.35); display:flex; align-items:center; justify-content:center; padding:16px; }
+.dw-log[hidden]{ display:none !important; }
+.dw-log-card{ width:min(520px,100%); max-height:min(86vh,640px); background:#fff; border-radius:14px; padding:14px; display:flex; flex-direction:column; gap:8px; }
+.dw-log-card h3{ margin:0; font-size:16px; }
+.dw-log-list{ overflow:auto; display:flex; flex-direction:column; gap:6px; }
+.dw-log-row{ display:flex; align-items:center; gap:8px; min-height:36px; border:1px solid #e2e8f0; border-radius:10px; padding:6px 10px; font-size:13px; font-weight:700; }
+.dw-log-row b{ flex:0 0 auto; }
+.dw-log-row span{ flex:1; min-width:0; color:#64748b; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.dw-log-row em{ font-style:normal; font-weight:800; color:#0f172a; }
+.dw-log-row.is-on b{ color:#15803d; }
+.dw-log-row.is-off b{ color:#be123c; }
+a.name, button.name{ font-weight:800; color:#1d4ed8; background:none; border:0; padding:0; cursor:pointer; font:inherit; font-weight:800; text-align:start; }
 .dw-sizes,.dw-pages{ display:flex; gap:4px; align-items:center; }
 .pager-n{ display:inline-flex; align-items:center; justify-content:center; min-width:28px; height:28px; padding:0 8px; border-radius:8px; border:1px solid #e2e8f0; background:#fff; color:#334155; text-decoration:none; font-size:13px; font-weight:800; }
 .pager-n.is-on{ background:#0f172a; color:#fff; border-color:#0f172a; }
@@ -703,6 +774,7 @@ render_header($isEn ? 'Watch & alerts' : 'مراقبة الأجهزة والإش
     <div class="dw-bar">
         <div class="dw-ops-anchor">
             <button type="button" class="dw-ops-btn" id="dwOpsBtn"><?php echo e($isEn ? 'Actions' : 'العمليات'); ?></button>
+            <button type="button" class="dw-ops-btn" id="dwRefresh"><?php echo e($isEn ? 'Refresh' : 'تحديث'); ?></button>
             <div class="dw-menu" id="dwMenu" hidden>
                 <button type="button" id="dwMenuAdd"><?php echo e($isEn ? 'Add device' : 'إضافة جهاز جديد'); ?></button>
                 <a data-no-wait="1" href="devices.php?tab=watch&export=excel"><?php echo e($isEn ? 'Export Excel' : 'تصدير إكسل'); ?></a>
@@ -719,7 +791,6 @@ render_header($isEn ? 'Watch & alerts' : 'مراقبة الأجهزة والإش
             </div>
         </div>
         <h2><?php echo e($isEn ? 'Watch' : 'المراقبة'); ?> <small><?php echo (int) $total; ?></small></h2>
-        <a class="dw-tpl-link" href="messages.php?mode=templates#dwMsgs"><?php echo e($isEn ? 'Edit messages' : 'تعديل نص الرسالة'); ?></a>
         <form class="dw-search" method="get" action="devices.php">
             <input type="hidden" name="tab" value="watch">
             <input name="q" value="<?php echo e($q); ?>" placeholder="<?php echo e($isEn ? 'Search name, site or IP' : 'بحث بالاسم أو السايت أو الآيبي'); ?>">
@@ -904,14 +975,13 @@ render_header($isEn ? 'Watch & alerts' : 'مراقبة الأجهزة والإش
                 <tr class="g"><td colspan="5"><?php echo e($siteName !== '' ? $siteName : ($isEn ? 'No site' : 'بدون سايت')); ?></td></tr>
             <?php endif;
             $n++;
-            $up = $r['last_up'];
-            $stCls = ($up === null || $up === '') ? '' : ((int) $up === 1 ? 'on' : 'off');
+            $showUp = device_watch_show_up($r);
+            $stCls = $showUp === null ? '' : ($showUp === 1 ? 'on' : 'off');
             $seen = '';
             if ($stCls === 'off' && !empty($r['up_at'])) {
                 $seenTs = strtotime((string) $r['up_at']);
                 $seen = $seenTs ? date('Y-m-d H:i', $seenTs) : '';
             }
-            $href = 'devices.php?tab=watch&edit=' . (int) $r['id'] . ($q !== '' ? ('&q=' . rawurlencode($q)) : '') . ($page > 1 ? ('&page=' . $page) : '');
             ?>
             <tr data-id="<?php echo (int) $r['id']; ?>">
                 <?php
@@ -937,9 +1007,9 @@ render_header($isEn ? 'Watch & alerts' : 'مراقبة الأجهزة والإش
                 }
                 ?>
                 <td><span class="dw-idx"><input type="checkbox" class="dw-pick" form="dwAct" name="ids[]" value="<?php echo (int) $r['id']; ?>" data-on="<?php echo !empty($r['enabled']) ? '1' : '0'; ?>" data-interval="<?php echo e(device_watch_interval_text($rowInterval)); ?>" data-timeout="<?php echo (int) $rowTimeout; ?>" data-phone="<?php $rowPhones = device_watch_device_phones($r); echo e($rowPhones ? $rowPhones[0] : ''); ?>" data-groups="<?php echo e(implode(',', $rowGroupIds)); ?>" data-group-names="<?php echo e(implode('، ', $rowGroupNames)); ?>"><span><?php echo (int) $n; ?></span></span></td>
-                <td><a class="name" href="<?php echo e($href); ?>"><?php echo e($r['name']); ?></a></td>
+                <td><button type="button" class="name dw-log-open" data-id="<?php echo (int) $r['id']; ?>"><?php echo e($r['name']); ?></button></td>
                 <td class="ip"><a class="ip-go" href="http://<?php echo e($r['ip']); ?>" target="_blank" rel="noopener"><?php echo e($r['ip']); ?></a></td>
-                <td><span class="dw-live <?php echo $stCls === 'on' ? 'is-on' : ($stCls === 'off' ? 'is-off' : ''); ?>" data-st="<?php echo (int) $r['id']; ?>"><b><?php echo $stCls === 'on' ? '🟢' : ($stCls === 'off' ? '🔴' : '⚪'); ?></b> <em><?php echo $stCls === 'off' ? 'Down' : 'Live'; ?></em><?php if ($seen !== ''): ?><small><?php echo e($seen); ?></small><?php endif; ?></span></td>
+                <td><span class="dw-live <?php echo $stCls === 'on' ? 'is-on' : ($stCls === 'off' ? 'is-off' : ''); ?>" data-st="<?php echo (int) $r['id']; ?>"><b><?php echo $stCls === 'on' ? '🟢' : ($stCls === 'off' ? '🔴' : '⚪'); ?></b> <em><?php echo $stCls === 'on' ? 'Live' : ($stCls === 'off' ? 'Down' : '—'); ?></em><?php if ($seen !== ''): ?><small><?php echo e($seen); ?></small><?php endif; ?></span></td>
                 <td>
                     <form method="post" action="devices.php?tab=watch" style="margin:0">
                         <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
@@ -1344,17 +1414,33 @@ render_header($isEn ? 'Watch & alerts' : 'مراقبة الأجهزة والإش
       })
       .catch(function () {});
   }
-  var ids = <?php echo json_encode($ids); ?>;
+})();
+</script>
+<div class="dw-log" id="dwLog" hidden>
+  <div class="dw-log-card">
+    <h3 id="dwLogTitle"></h3>
+    <div class="dw-log-list" id="dwLogList"></div>
+    <button class="dw-ops-btn" type="button" id="dwLogClose"><?php echo e($isEn ? 'Close' : 'إغلاق'); ?></button>
+  </div>
+</div>
+<script>
+(function () {
+  var ids = <?php echo json_encode(isset($ids) ? $ids : array()); ?>;
+  var logEmpty = <?php echo json_encode($isEn ? 'No log yet' : 'ماكو سجل بعد'); ?>;
+  var logOn = <?php echo json_encode($isEn ? 'Up' : 'اشتغال'); ?>;
+  var logOff = <?php echo json_encode($isEn ? 'Down' : 'انطفاء'); ?>;
+  var logNow = <?php echo json_encode($isEn ? 'ongoing' : 'مستمر'); ?>;
   function paint(rows) {
     (rows || []).forEach(function (r) {
       var dot = document.querySelector('[data-st="' + r.id + '"]');
-      if (!dot || r.up === null || typeof r.up === 'undefined') return;
-      var on = parseInt(r.up, 10) === 1;
-      dot.className = 'dw-live ' + (on ? 'is-on' : 'is-off');
+      if (!dot) return;
+      var known = !(r.up === null || typeof r.up === 'undefined');
+      var on = known && parseInt(r.up, 10) === 1;
+      dot.className = 'dw-live' + (known ? (on ? ' is-on' : ' is-off') : '');
       var emo = dot.querySelector('b');
-      if (emo) emo.textContent = on ? '🟢' : '🔴';
+      if (emo) emo.textContent = known ? (on ? '🟢' : '🔴') : '⚪';
       var word = dot.querySelector('em');
-      if (word) word.textContent = on ? 'Live' : 'Down';
+      if (word) word.textContent = known ? (on ? 'Live' : 'Down') : '—';
       var when = dot.querySelector('small');
       if (!on && r.seen) {
         if (!when) {
@@ -1367,15 +1453,88 @@ render_header($isEn ? 'Watch & alerts' : 'مراقبة الأجهزة والإش
       }
     });
   }
-  function tick() {
+  var tickBusy = false;
+  function tick(force) {
+    if (!ids.length || tickBusy) return;
+    if (!force && document.hidden) return;
+    tickBusy = true;
+    if (force && window.appBusySet) window.appBusySet();
+    var url = 'devices.php?tab=watch&ajax=tick&ids=' + encodeURIComponent(ids.join(','));
+    if (force) url += '&force=1';
+    fetch(url, { credentials: 'same-origin' })
+      .then(function (r) { return r.json(); })
+      .then(function (d) { if (d && d.rows) paint(d.rows); })
+      .catch(function () {})
+      .then(function () {
+        tickBusy = false;
+        if (force && window.appBusyDone) window.appBusyDone();
+      });
+  }
+  var refreshBtn = document.getElementById('dwRefresh');
+  if (refreshBtn) refreshBtn.addEventListener('click', function () { tick(true); });
+  var logBox = document.getElementById('dwLog');
+  var logTitle = document.getElementById('dwLogTitle');
+  var logList = document.getElementById('dwLogList');
+  var logId = 0;
+  function paintLog(d) {
+    if (!logList) return;
+    if (logTitle) logTitle.textContent = (d && d.name) ? d.name : '';
+    logList.innerHTML = '';
+    var rows = (d && d.rows) ? d.rows : [];
+    if (!rows.length) {
+      var empty = document.createElement('div');
+      empty.className = 'dw-log-row';
+      empty.textContent = logEmpty;
+      logList.appendChild(empty);
+      return;
+    }
+    rows.forEach(function (row) {
+      var line = document.createElement('div');
+      var on = parseInt(row.state, 10) === 1;
+      line.className = 'dw-log-row ' + (on ? 'is-on' : 'is-off');
+      var b = document.createElement('b');
+      b.textContent = on ? logOn : logOff;
+      var span = document.createElement('span');
+      span.textContent = (row.start || '') + (row.end ? (' → ' + row.end) : '');
+      var em = document.createElement('em');
+      em.textContent = row.open ? (logNow + ' ' + (row.dur || '')) : (row.dur || '');
+      line.appendChild(b);
+      line.appendChild(span);
+      line.appendChild(em);
+      logList.appendChild(line);
+    });
+  }
+  function loadLog() {
+    if (!logId) return;
+    fetch('devices.php?tab=watch&ajax=log&id=' + logId, { credentials: 'same-origin' })
+      .then(function (r) { return r.json(); })
+      .then(paintLog)
+      .catch(function () {});
+  }
+  function openLog(id) {
+    logId = parseInt(id, 10) || 0;
+    if (!logBox || !logId) return;
+    if (logBox.parentNode !== document.body) document.body.appendChild(logBox);
+    logBox.hidden = false;
+    loadLog();
+  }
+  document.querySelectorAll('.dw-log-open').forEach(function (btn) {
+    btn.addEventListener('click', function () { openLog(btn.getAttribute('data-id')); });
+  });
+  var logClose = document.getElementById('dwLogClose');
+  if (logClose) logClose.addEventListener('click', function () { logId = 0; if (logBox) logBox.hidden = true; });
+  if (logBox) logBox.addEventListener('click', function (ev) { if (ev.target === logBox) { logId = 0; logBox.hidden = true; } });
+  function live() {
     if (!ids.length || document.hidden) return;
-    fetch('devices.php?tab=watch&ajax=tick&ids=' + encodeURIComponent(ids.join(',')), { credentials: 'same-origin' })
+    fetch('devices.php?tab=watch&ajax=live&ids=' + encodeURIComponent(ids.join(',')), { credentials: 'same-origin' })
       .then(function (r) { return r.json(); })
       .then(function (d) { if (d && d.rows) paint(d.rows); })
       .catch(function () {});
+    if (logId && logBox && !logBox.hidden) loadLog();
   }
-  setTimeout(tick, 600);
-  setInterval(tick, 60000);
+  setTimeout(function () { tick(false); }, 400);
+  setInterval(function () { tick(false); }, 15000);
+  setInterval(live, 5000);
 })();
 </script>
 <?php

@@ -4421,7 +4421,7 @@ function sas_agent_unused_cards_for_ui($pdo, $config, $force = false)
         $age = time() - $at;
         $empty = !$_SESSION[$sessKey];
         // فارغ: كاش قصير فقط. بعد تحويل كروت لازم ينعاد الجلب بسرعة.
-        if ((!$empty && $age < 90) || ($empty && $age < 8)) {
+        if ((!$empty && $age < 12) || ($empty && $age < 4)) {
             return $_SESSION[$sessKey];
         }
     }
@@ -6493,6 +6493,23 @@ function sas_write_user($pdo, $config, $action, $username, $fields)
             $payload['username'] = $newUser;
             $renamedOk = true;
         }
+        $newPid = isset($payload['profile_id']) ? (int) $payload['profile_id'] : 0;
+        $oldPid = ($cache && !empty($cache['profile_id'])) ? (int) $cache['profile_id'] : 0;
+        $profileSaved = false;
+        if ($newPid > 0 && $newPid !== $oldPid && method_exists($api, 'changeUserProfile')) {
+            unset($payload['profile_id']);
+            $chg = $api->changeUserProfile($sasUserId, $newPid, $username);
+            $chgBlocked = is_array($chg) && !empty($chg['_profile_blocked']);
+            $chgMsg = is_array($chg) && isset($chg['message']) ? strtolower((string) $chg['message']) : '';
+            if ($chgBlocked || strpos($chgMsg, 'still_active') !== false) {
+                return array(false, 'الساس ما يغيّر نوع الاشتراك والمشترك لسه مدته شغّالة — انتظر انتهاء الاشتراك ثم غيّر الباقة', array());
+            }
+            $chgOk = (function_exists('sas_response_success') && sas_response_success($chg)) || (is_array($chg) && !empty($chg['_scheduled']));
+            if (!$chgOk) {
+                return array(false, 'SAS: ' . (function_exists('sas_response_message') ? sas_response_message($chg) : 'فشل تغيير الباقة'), array());
+            }
+            $profileSaved = true;
+        }
         if ($payload) {
             $res = $api->updateUser($sasUserId, $payload);
             if (function_exists('sas_response_success') && !sas_response_success($res)) {
@@ -6512,8 +6529,8 @@ function sas_write_user($pdo, $config, $action, $username, $fields)
         if (isset($payload['enabled'])) {
             $patch['enabled'] = $payload['enabled'];
         }
-        if (isset($payload['profile_id'])) {
-            $patch['profile_id'] = $payload['profile_id'];
+        if ($profileSaved || isset($payload['profile_id'])) {
+            $patch['profile_id'] = $profileSaved ? $newPid : $payload['profile_id'];
             if (!empty($fields['profile_name'])) {
                 $patch['profile_name'] = trim((string) $fields['profile_name']);
             }
@@ -6550,6 +6567,13 @@ function sas_write_user($pdo, $config, $action, $username, $fields)
         }
         if ($action !== 'sas_inline') {
             sas_cache_refresh_one($pdo, $config, $username, $sasUserId);
+            if (!empty($profileSaved) && $newPid > 0) {
+                $keepProf = array('profile_id' => $newPid);
+                if (!empty($fields['profile_name'])) {
+                    $keepProf['profile_name'] = trim((string) $fields['profile_name']);
+                }
+                sas_cache_patch($pdo, $username, $keepProf);
+            }
         }
         $outVal = '';
         if ($field === 'username') {

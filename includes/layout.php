@@ -1240,17 +1240,28 @@ function render_header($title, $active = '', $subtitle = '', $titleAfter = '', $
             }
             $accSeesAgents = function_exists('is_accountant_user') && is_accountant_user()
                 && function_exists('user_boss_has_downline') && user_boss_has_downline(isset($pdo) ? $pdo : null);
-            $sasNavReady = 0;
-            if ($can('agents') && $navChildAgents <= 0 && isset($pdo)) {
-                try {
-                    $stSasNav = $pdo->prepare('SELECT COUNT(*) FROM tenant_sas_accounts WHERE tenant_id = :t AND sas_enabled = 1');
-                    $stSasNav->execute(array(':t' => $navTidEarly));
-                    $sasNavReady = (int) $stSasNav->fetchColumn();
-                } catch (Exception $eNav) {
-                    $sasNavReady = 0;
+            $navHasDownline = $navChildAgents > 0;
+            if (!$navHasDownline && $can('agents') && isset($pdo) && function_exists('is_admin_user') && is_admin_user() && function_exists('current_admin')) {
+                $navMeRow = current_admin();
+                $navMeId = $navMeRow ? (int) $navMeRow['id'] : 0;
+                if ($navMeId > 0) {
+                    try {
+                        $stDown = $pdo->prepare(
+                            'SELECT COUNT(*) FROM admin_users
+                             WHERE tenant_id = :t AND id <> :me AND role IN ("agent", "group_manager")'
+                        );
+                        $stDown->execute(array(':t' => $navTidEarly, ':me' => $navMeId));
+                        $navHasDownline = ((int) $stDown->fetchColumn()) > 0;
+                    } catch (Exception $eNav) {
+                        $navHasDownline = false;
+                    }
+                }
+                if (!$navHasDownline && function_exists('portal_agencies_under_current')) {
+                    $navAgencies = portal_agencies_under_current($pdo, '');
+                    $navHasDownline = is_array($navAgencies) && count($navAgencies) > 0;
                 }
             }
-            $showAgentsNav = ($can('agents') && ($navChildAgents > 0 || $sasNavReady > 0)) || $accSeesAgents;
+            $showAgentsNav = ($can('agents') && $navHasDownline) || $accSeesAgents;
             $showAccountantNav = $can('agents') || (function_exists('is_agent_user') && is_agent_user()) || (function_exists('is_group_manager_user') && is_group_manager_user());
             $navCab = isset($pdo) && function_exists('tenant_is_ftth') && tenant_is_ftth($pdo);
             $navRentOn = !function_exists('rental_system_is_on') || rental_system_is_on();

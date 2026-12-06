@@ -156,7 +156,25 @@ function agent_price_copy_down($pdo, $userIds, $lines)
             if ($retail < $price) {
                 $retail = $price;
             }
-            if (agent_card_price_save($pdo, $uid, $pid, $name, $price, $price, $retail, $price)) {
+            $old = function_exists('agent_card_price_get') ? agent_card_price_get($pdo, $uid, $pid, $name) : null;
+            $ap = $price;
+            $rp = $retail;
+            $sp = $price;
+            if (is_array($old)) {
+                $oldAp = isset($old['agent_price']) ? (float) $old['agent_price'] : 0;
+                $oldRp = isset($old['retail_price']) ? (float) $old['retail_price'] : 0;
+                $oldSp = isset($old['subagent_price']) ? (float) $old['subagent_price'] : 0;
+                if ($oldAp > $ap) {
+                    $ap = $oldAp;
+                }
+                if ($oldRp > $rp) {
+                    $rp = $oldRp;
+                }
+                if ($oldSp > $sp) {
+                    $sp = $oldSp;
+                }
+            }
+            if (agent_card_price_save($pdo, $uid, $pid, $name, $price, $ap, $rp, $sp)) {
                 $wrote = true;
             }
         }
@@ -1160,7 +1178,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             $check = array();
             if ($agentId !== $homeId && isset($row['retail_price'])) {
-                $check[] = array($postedR, $floorR);
+                $agentFloor = $postedA > $floorR ? $postedA : $floorR;
+                $check[] = array($postedR, $agentFloor);
             } elseif ($isAccPrice) {
                 $check[] = array($postedR, $floorR);
             } elseif ($agentId === $homeId && isset($row['retail_price'])) {
@@ -1189,6 +1208,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($agentId === $homeId && isset($row['subagent_price'])) {
                 $postedSubCheck = (float) $row['subagent_price'];
                 $check[] = array($postedSubCheck, $postedW > 0 ? $postedW : $floorA);
+                if (isset($row['retail_price']) && $postedSubCheck > 0 && $postedR < $postedSubCheck) {
+                    $tooLow[] = $profileName;
+                }
             }
             foreach ($check as $pair) {
                 if ($pair[1] > 0 && $pair[0] < $pair[1]) {
@@ -1787,12 +1809,20 @@ foreach ($picker as $downOpt) {
     <?php if (!$isSelf && !$isAccPrice): ?>
         <p class="meta"><?php echo e($isEn
             ? 'The package price is shown. Set the agent sale at that price or higher.'
-            : 'سعر التكلفة ثابت. سعر الوكيل نفسه أو أعلى، والربح فرق الاثنين. الحفظ ينزل على هذا الوكيل وعلى كل اللي تحته.'); ?>
+            : 'سعرك لهذا الوكيل نفسه أو أعلى من تكلفتك. الفرق ربحك أنت فقط. سعر المشترك إذا أعلى فهو ربح الوكيل، مو ربحك.'); ?>
             <?php if ($underCount > 0): ?> <?php echo e($isEn ? ('Under him: ' . $underCount) : ('اللي تحته: ' . $underCount)); ?><?php endif; ?></p>
     <?php elseif (!$isSelf): ?>
         <p class="meta"><?php echo e($isEn
             ? 'The package price is already set. Set the cost and the subscriber price at that price or higher.'
             : 'سعر الباقة معتمد. هنا تسعّر سعر التكلفة وسعر المشترك النهائي، نفسه أو أعلى.'); ?></p>
+    <?php elseif ($hasDownline): ?>
+        <p class="meta"><?php echo e($isEn
+            ? 'Your profit is only the gap between your cost and the price you set for the agent under you.'
+            : 'ربحك هو الفرق بين تكلفتك والسعر اللي تحطه للوكيل اللي تحتك. فرق سعر المشترك عن سعر الوكيل ربحه هو.'); ?></p>
+    <?php else: ?>
+        <p class="meta"><?php echo e($isEn
+            ? 'Your profit is only the gap between your cost and the subscriber price.'
+            : 'ربحك هو الفرق بين تكلفتك والسعر اللي تسعره للمشترك، وهذا الفرق إلك فقط.'); ?></p>
     <?php endif; ?>
     <?php if (!$lines): ?>
         <p class="meta"><?php echo e($isEn ? 'No packages from SAS yet. Sync SAS then reopen this page.' : 'ماكو فئات من الساس بعد. زامن الساس ثم ارجع لهنا.'); ?></p>
@@ -1815,6 +1845,7 @@ foreach ($picker as $downOpt) {
                     <th><?php echo e($isEn ? 'Agent' : 'الوكيل'); ?></th>
                     <?php endif; ?>
                     <th><?php echo e($isEn ? 'Final' : 'النهائي'); ?></th>
+                    <th><?php echo e($isEn ? 'Profit' : 'الربح'); ?></th>
                     <?php else: ?>
                     <th><?php echo e($isEn ? 'Cost' : 'التكلفة'); ?></th>
                     <th><?php echo e($isEn ? 'Agent' : 'الوكيل'); ?></th>
@@ -1926,8 +1957,24 @@ foreach ($picker as $downOpt) {
                     if ($isSelf && $hasDownline && $subagent <= 0 && $selfCost > 0 && !$openSheet) {
                         $subagent = $selfCost;
                     }
-                    $profitBase = $knownW > 0 ? $knownW : ($isSelf ? $orig : $mine);
+                    if (!$isSelf && !$openSheet && $sell > $floorR) {
+                        $floorR = $sell;
+                    }
+                    if ($isSelf && $hasDownline && $subagent > $floorR) {
+                        $floorR = $subagent;
+                    }
+                    $profitMode = 'agent';
+                    $profitBase = $knownW > 0 ? $knownW : $orig;
                     $profitNow = $sell - $profitBase;
+                    if ($isSelf && $hasDownline) {
+                        $profitMode = 'sub';
+                        $profitBase = $orig;
+                        $profitNow = $subagent - $orig;
+                    } elseif ($isSelf) {
+                        $profitMode = 'retail';
+                        $profitBase = $orig;
+                        $profitNow = $retail - $orig;
+                    }
                     if ($profitNow < 0) {
                         $profitNow = 0;
                     }
@@ -1951,7 +1998,7 @@ foreach ($picker as $downOpt) {
                         <td data-label="<?php echo e($isEn ? 'Cost' : 'التكلفة'); ?>"><input class="ltr pkg-price" data-col="w" type="text" readonly tabindex="-1" value="<?php echo (int) $orig; ?>"></td>
                         <td data-label="<?php echo e($isEn ? 'Agent' : 'الوكيل'); ?>"><input class="ltr js-price" data-col="a" type="number" min="0" step="1" data-floor="<?php echo (int) $floorA; ?>" name="rows[<?php echo (int) $i; ?>][agent_price]" value="<?php echo (int) $sell; ?>"></td>
                         <td data-label="<?php echo e($isEn ? 'Final' : 'النهائي'); ?>"><input class="ltr js-price" data-col="r" type="number" min="0" step="1" data-floor="<?php echo (int) $floorR; ?>" name="rows[<?php echo (int) $i; ?>][retail_price]" value="<?php echo (int) $retail; ?>"></td>
-                        <td class="ltr js-profit" data-label="<?php echo e($isEn ? 'Profit' : 'الربح'); ?>" style="font-weight:800"><?php echo (int) $profitNow; ?></td>
+                        <td class="ltr js-profit" data-mode="agent" data-label="<?php echo e($isEn ? 'Profit' : 'الربح'); ?>" style="font-weight:800"><?php echo (int) $profitNow; ?></td>
                         <?php elseif ($isSelf): ?>
                         <td data-label="<?php echo e($isEn ? 'Cost' : 'التكلفة'); ?>">
                             <?php if ($openSheet || $isPriceAdmin || $isAccPrice): ?>
@@ -1965,6 +2012,7 @@ foreach ($picker as $downOpt) {
                         <td data-label="<?php echo e($isEn ? 'Agent' : 'الوكيل'); ?>"><input class="ltr js-price" data-col="s" data-bind="1" type="number" min="0" step="1" data-floor="<?php echo (int) $floorA; ?>" name="rows[<?php echo (int) $i; ?>][subagent_price]" value="<?php echo (int) $subagent; ?>"></td>
                         <?php endif; ?>
                         <td data-label="<?php echo e($isEn ? 'Final' : 'النهائي'); ?>"><input class="ltr js-price" data-col="r" data-bind="1" type="number" min="0" step="1" data-floor="<?php echo (int) $floorR; ?>" name="rows[<?php echo (int) $i; ?>][retail_price]" value="<?php echo (int) $retail; ?>"></td>
+                        <td class="ltr js-profit" data-mode="<?php echo e($profitMode); ?>" data-label="<?php echo e($isEn ? 'Profit' : 'الربح'); ?>" style="font-weight:800"><?php echo (int) $profitNow; ?></td>
                         <?php else: ?>
                         <?php if ($isAccPrice): ?>
                         <td data-label="<?php echo e($isEn ? 'Cost' : 'التكلفة'); ?>"><input class="ltr js-price" data-col="w" type="number" min="0" step="1" inputmode="numeric" data-floor="<?php echo (int) $floorW; ?>" name="rows[<?php echo (int) $i; ?>][wholesale_price]" value="<?php echo (int) $orig; ?>" <?php echo $lockWholesale ? 'readonly' : ''; ?>></td>
@@ -2023,11 +2071,20 @@ window.agentPriceBind = function (root) {
     var over = floor > 0 && val < floor;
     if (over) input.classList.add('is-over');
     else input.classList.remove('is-over');
-    if (tr && input.getAttribute('data-col') === 'a') {
+    if (tr) {
       var cell = tr.querySelector('.js-profit');
-      if (cell) {
-        if (over) cell.textContent = '—';
-        else cell.textContent = String(Math.round(val - floor));
+      var mode = cell ? (cell.getAttribute('data-mode') || 'agent') : '';
+      var col = input.getAttribute('data-col') || '';
+      var watch = (mode === 'agent' && col === 'a') || (mode === 'sub' && col === 's') || (mode === 'retail' && col === 'r');
+      if (cell && watch) {
+        var baseEl = tr.querySelector('[data-col="w"]');
+        var base = baseEl ? parseFloat(baseEl.value) : floor;
+        if (isNaN(base)) base = 0;
+        cell.textContent = over ? '—' : String(Math.round(val - base));
+      }
+      if (col === 'a' || col === 's') {
+        var retailIn = tr.querySelector('[data-col="r"]');
+        if (retailIn && val > 0) retailIn.setAttribute('data-floor', String(val));
       }
     }
     return !over;

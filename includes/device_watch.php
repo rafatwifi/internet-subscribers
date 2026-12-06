@@ -69,6 +69,21 @@ function device_watch_ensure($pdo)
         } catch (Exception $e) {
         }
     }
+    try {
+        $pdo->exec(
+            'CREATE TABLE IF NOT EXISTS device_watch_log (
+                id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                device_id INT UNSIGNED NOT NULL,
+                tenant_id INT UNSIGNED NOT NULL,
+                user_id INT UNSIGNED NOT NULL,
+                state TINYINT(1) NOT NULL,
+                started_at DATETIME NOT NULL,
+                ended_at DATETIME NULL DEFAULT NULL,
+                INDEX idx_dwl_dev (device_id, id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4'
+        );
+    } catch (Exception $e) {
+    }
 }
 
 function device_watch_uid()
@@ -573,6 +588,144 @@ function device_watch_row_timeout($row, $pref)
     return $n > 10000 ? 10000 : $n;
 }
 
+function device_watch_dur_text($sec)
+{
+    $sec = (int) $sec;
+    if ($sec < 0) {
+        $sec = 0;
+    }
+    $d = (int) floor($sec / 86400);
+    $h = (int) floor(($sec % 86400) / 3600);
+    $m = (int) floor(($sec % 3600) / 60);
+    $s = $sec % 60;
+    $parts = array();
+    if ($d > 0) {
+        $parts[] = $d . 'ي';
+    }
+    if ($h > 0) {
+        $parts[] = $h . 'س';
+    }
+    if ($m > 0) {
+        $parts[] = $m . 'د';
+    }
+    if (!$parts || $s > 0) {
+        $parts[] = $s . 'ث';
+    }
+    return implode(' ', $parts);
+}
+
+function device_watch_log_set($pdo, $row, $state, $atTs)
+{
+    if (!$pdo || !is_array($row) || empty($row['id'])) {
+        return;
+    }
+    device_watch_ensure($pdo);
+    $deviceId = (int) $row['id'];
+    $state = $state ? 1 : 0;
+    if ($atTs <= 0) {
+        $atTs = time();
+    }
+    $at = date('Y-m-d H:i:s', $atTs);
+    try {
+        $st = $pdo->prepare('SELECT id, state, started_at FROM device_watch_log WHERE device_id = :id AND ended_at IS NULL ORDER BY id DESC LIMIT 1');
+        $st->execute(array(':id' => $deviceId));
+        $open = $st->fetch(PDO::FETCH_ASSOC);
+        if ($open && (int) $open['state'] === $state) {
+            return;
+        }
+        if ($open) {
+            $endAt = $at;
+            $started = strtotime((string) $open['started_at']);
+            if ($started && $atTs < $started) {
+                $endAt = $open['started_at'];
+            }
+            $pdo->prepare('UPDATE device_watch_log SET ended_at = :e WHERE id = :id')
+                ->execute(array(':e' => $endAt, ':id' => (int) $open['id']));
+        }
+        $pdo->prepare(
+            'INSERT INTO device_watch_log (device_id, tenant_id, user_id, state, started_at) VALUES (:d, :t, :u, :s, :a)'
+        )->execute(array(
+            ':d' => $deviceId,
+            ':t' => (int) $row['tenant_id'],
+            ':u' => (int) $row['user_id'],
+            ':s' => $state,
+            ':a' => $at,
+        ));
+    } catch (Exception $e) {
+    }
+}
+
+function device_watch_log_seed($pdo, $row)
+{
+    if (!$pdo || !is_array($row) || empty($row['id'])) {
+        return;
+    }
+    device_watch_ensure($pdo);
+    $state = device_watch_show_up($row);
+    if ($state === null) {
+        $state = (isset($row['last_up']) && $row['last_up'] !== null && $row['last_up'] !== '') ? (int) $row['last_up'] : null;
+    }
+    if ($state === null) {
+        return;
+    }
+    try {
+        $st = $pdo->prepare('SELECT id FROM device_watch_log WHERE device_id = :id LIMIT 1');
+        $st->execute(array(':id' => (int) $row['id']));
+        if ($st->fetchColumn()) {
+            return;
+        }
+    } catch (Exception $e) {
+        return;
+    }
+    $start = '';
+    if ((int) $state === 1 && !empty($row['up_at'])) {
+        $start = (string) $row['up_at'];
+    } elseif (!empty($row['last_check_at'])) {
+        $start = (string) $row['last_check_at'];
+    } elseif (!empty($row['created_at'])) {
+        $start = (string) $row['created_at'];
+    }
+    $ts = $start !== '' ? strtotime($start) : time();
+    if (!$ts) {
+        $ts = time();
+    }
+    device_watch_log_set($pdo, $row, $state, $ts);
+}
+
+function device_watch_log_rows($pdo, $row)
+{
+    device_watch_log_seed($pdo, $row);
+    $out = array();
+    try {
+        $st = $pdo->prepare(
+            'SELECT state, started_at, ended_at FROM device_watch_log WHERE device_id = :id AND tenant_id = :t AND user_id = :u ORDER BY id DESC LIMIT 80'
+        );
+        $st->execute(array(
+            ':id' => (int) $row['id'],
+            ':t' => (int) $row['tenant_id'],
+            ':u' => (int) $row['user_id'],
+        ));
+        $now = time();
+        foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $one) {
+            $startTs = !empty($one['started_at']) ? strtotime((string) $one['started_at']) : 0;
+            $endTs = !empty($one['ended_at']) ? strtotime((string) $one['ended_at']) : $now;
+            if (!$startTs) {
+                $startTs = $endTs;
+            }
+            $out[] = array(
+                'state' => (int) $one['state'],
+                'start' => $startTs ? date('Y-m-d H:i', $startTs) : '',
+                'end' => !empty($one['ended_at']) && $endTs ? date('Y-m-d H:i', $endTs) : '',
+                'open' => empty($one['ended_at']) ? 1 : 0,
+                'dur' => device_watch_dur_text($endTs - $startTs),
+            );
+        }
+    } catch (Exception $e) {
+        return array();
+    }
+    return $out;
+}
+
 function device_watch_apply_check($pdo, $config, $row, $up)
 {
     $pref = device_watch_pref($pdo, (int) $row['tenant_id'], (int) $row['user_id']);
@@ -585,11 +738,23 @@ function device_watch_apply_check($pdo, $config, $row, $up)
     if ($prev === null || $prev === '') {
         $pdo->prepare('UPDATE device_watch SET last_up = :u, pending_up = NULL, pending_at = NULL, last_check_at = :c, up_at = IF(:u2 = 1, :c2, up_at) WHERE id = :id')
             ->execute(array(':u' => $upN, ':u2' => $upN, ':c' => $now, ':c2' => $now, ':id' => $id));
+        device_watch_log_set($pdo, $row, $upN, $nowTs);
         return;
     }
     if ((int) $prev === $upN) {
         $pdo->prepare('UPDATE device_watch SET pending_up = NULL, pending_at = NULL, last_check_at = :c, up_at = IF(:u = 1, :c2, up_at) WHERE id = :id')
             ->execute(array(':c' => $now, ':c2' => $now, ':u' => $upN, ':id' => $id));
+        return;
+    }
+    if ((int) $prev === 0 && $upN === 1) {
+        $pdo->prepare('UPDATE device_watch SET last_up = 1, pending_up = NULL, pending_at = NULL, last_check_at = :c, up_at = :c2 WHERE id = :id')
+            ->execute(array(':c' => $now, ':c2' => $now, ':id' => $id));
+        device_watch_log_set($pdo, $row, 1, $nowTs);
+        $pref['user_id'] = (int) $row['user_id'];
+        $msg = device_watch_message($pdo, (int) $row['user_id'], 'device_watch_up', device_watch_vars_from_row($row, 'up', date('Y-m-d H:i', $nowTs)));
+        if ($msg !== '') {
+            device_watch_notify($pdo, $config, $pref, $msg, $row);
+        }
         return;
     }
     $pending = array_key_exists('pending_up', $row) ? $row['pending_up'] : null;
@@ -606,6 +771,7 @@ function device_watch_apply_check($pdo, $config, $row, $up)
     }
     $pdo->prepare('UPDATE device_watch SET last_up = :u, pending_up = NULL, pending_at = NULL, last_check_at = :c, up_at = IF(:u2 = 1, :c2, up_at) WHERE id = :id')
         ->execute(array(':u' => $upN, ':u2' => $upN, ':c' => $now, ':c2' => $now, ':id' => $id));
+    device_watch_log_set($pdo, $row, $upN, $pendingAt > 0 ? $pendingAt : $nowTs);
     $pref['user_id'] = (int) $row['user_id'];
     $when = date('Y-m-d H:i', $pendingAt > 0 ? $pendingAt : $nowTs);
     $case = $up ? 'device_watch_up' : 'device_watch_down';
@@ -615,12 +781,8 @@ function device_watch_apply_check($pdo, $config, $row, $up)
     }
 }
 
-function device_watch_ping_up($ip, $timeoutMs = 1000)
+function device_watch_ping_seconds($timeoutMs)
 {
-    $ip = trim((string) $ip);
-    if ($ip === '' || !filter_var($ip, FILTER_VALIDATE_IP) || !function_exists('shell_exec')) {
-        return null;
-    }
     $sec = (int) ceil(((int) $timeoutMs) / 1000);
     if ($sec < 1) {
         $sec = 1;
@@ -628,27 +790,116 @@ function device_watch_ping_up($ip, $timeoutMs = 1000)
     if ($sec > 8) {
         $sec = 8;
     }
-    $out = @shell_exec('ping -c 1 -W ' . $sec . ' ' . escapeshellarg($ip) . ' 2>&1');
-    if (!is_string($out) || trim($out) === '') {
-        return null;
-    }
-    if (preg_match('/(\d+)\s+received/i', $out, $m)) {
+    return $sec;
+}
+
+function device_watch_ping_read($text, $code)
+{
+    $text = (string) $text;
+    if (preg_match('/(\d+)\s+received/i', $text, $m)) {
         return ((int) $m[1]) > 0;
     }
-    if (preg_match('/time[=<]\s*[\d.]+\s*ms/i', $out)) {
+    if (preg_match('/time[=<]\s*[\d.]+\s*ms/i', $text)) {
         return true;
     }
-    if (stripos($out, '100% packet loss') !== false || stripos($out, 'unreachable') !== false) {
+    if (stripos($text, '100% packet loss') !== false || stripos($text, 'unreachable') !== false || stripos($text, 'timed out') !== false) {
+        return false;
+    }
+    if ((int) $code === 0 && trim($text) !== '') {
+        return true;
+    }
+    if ((int) $code === 1) {
         return false;
     }
     return null;
 }
 
+function device_watch_ping_wave($jobs)
+{
+    $running = array();
+    foreach ($jobs as $id => $job) {
+        $ip = isset($job['ip']) ? trim((string) $job['ip']) : '';
+        if ($ip === '' || !filter_var($ip, FILTER_VALIDATE_IP)) {
+            continue;
+        }
+        $sec = device_watch_ping_seconds(isset($job['ms']) ? $job['ms'] : 1000);
+        $cmd = 'ping -c 1 -W ' . $sec . ' ' . escapeshellarg($ip) . ' 2>&1';
+        $pipes = array();
+        $proc = @proc_open($cmd, array(
+            0 => array('pipe', 'r'),
+            1 => array('pipe', 'w'),
+            2 => array('pipe', 'w'),
+        ), $pipes);
+        if (!is_resource($proc)) {
+            continue;
+        }
+        if (isset($pipes[0]) && is_resource($pipes[0])) {
+            fclose($pipes[0]);
+        }
+        if (isset($pipes[2]) && is_resource($pipes[2])) {
+            fclose($pipes[2]);
+        }
+        $running[$id] = array('proc' => $proc, 'out' => $pipes[1]);
+    }
+    $result = array();
+    foreach ($running as $id => $info) {
+        $text = is_resource($info['out']) ? (string) stream_get_contents($info['out']) : '';
+        if (is_resource($info['out'])) {
+            fclose($info['out']);
+        }
+        $code = proc_close($info['proc']);
+        $result[$id] = device_watch_ping_read($text, $code);
+    }
+    return $result;
+}
+
+function device_watch_ping_map($jobs)
+{
+    $out = array();
+    $chunk = array();
+    $n = 0;
+    foreach ($jobs as $id => $job) {
+        $chunk[$id] = $job;
+        $n++;
+        if ($n >= 30) {
+            foreach (device_watch_ping_wave($chunk) as $k => $v) {
+                $out[$k] = $v;
+            }
+            $chunk = array();
+            $n = 0;
+        }
+    }
+    if ($chunk) {
+        foreach (device_watch_ping_wave($chunk) as $k => $v) {
+            $out[$k] = $v;
+        }
+    }
+    return $out;
+}
+
+function device_watch_ping_up($ip, $timeoutMs = 1000)
+{
+    $map = device_watch_ping_map(array(1 => array('ip' => $ip, 'ms' => $timeoutMs)));
+    return array_key_exists(1, $map) ? $map[1] : null;
+}
+
+function device_watch_show_up($row)
+{
+    if (!is_array($row)) {
+        return null;
+    }
+    if (array_key_exists('pending_up', $row) && $row['pending_up'] !== null && $row['pending_up'] !== '') {
+        return (int) $row['pending_up'];
+    }
+    if (!array_key_exists('last_up', $row) || $row['last_up'] === null || $row['last_up'] === '') {
+        return null;
+    }
+    return (int) $row['last_up'];
+}
+
 function device_watch_tick_view($row)
 {
-    $up = (!is_array($row) || !array_key_exists('last_up', $row) || $row['last_up'] === null || $row['last_up'] === '')
-        ? null
-        : (int) $row['last_up'];
+    $up = device_watch_show_up($row);
     $seen = '';
     if ($up === 0 && !empty($row['up_at'])) {
         $ts = strtotime((string) $row['up_at']);
@@ -661,69 +912,149 @@ function device_watch_tick_view($row)
     );
 }
 
-function device_watch_tick_ids($pdo, $config, $ids)
+function device_watch_row_due($row, $pref, $force)
 {
+    if (empty($row['enabled'])) {
+        return false;
+    }
+    if ($force) {
+        return true;
+    }
+    $last = !empty($row['last_check_at']) ? strtotime((string) $row['last_check_at']) : 0;
+    if (!$last) {
+        return true;
+    }
+    $elapsed = time() - $last;
+    if (device_watch_show_up($row) === 0) {
+        return $elapsed >= 15;
+    }
+    $interval = device_watch_row_interval($row, $pref);
+    return $elapsed >= $interval;
+}
+
+function device_watch_tick_ids($pdo, $config, $ids, $force = false, $limit = 40)
+{
+    $clean = array();
+    foreach ($ids as $id) {
+        $id = (int) $id;
+        if ($id > 0 && !isset($clean[$id])) {
+            $clean[$id] = $id;
+        }
+    }
+    $ids = array_values($clean);
     if (!$ids) {
         return array();
     }
     device_watch_ensure($pdo);
-    $out = array();
+    $limit = (int) $limit;
+    if ($limit < 1) {
+        $limit = 40;
+    }
+    if ($limit > 200) {
+        $limit = 200;
+    }
+    $rows = $pdo->query(
+        'SELECT * FROM device_watch WHERE id IN (' . implode(',', $ids) . ')'
+    )->fetchAll(PDO::FETCH_ASSOC);
+    $byId = array();
+    foreach ($rows as $row) {
+        $byId[(int) $row['id']] = $row;
+    }
+    $prefs = array();
+    $jobs = array();
     $n = 0;
     foreach ($ids as $id) {
-        if ($n >= 5) {
-            break;
-        }
-        $id = (int) $id;
-        if ($id <= 0) {
+        if (!isset($byId[$id]) || $n >= $limit) {
             continue;
         }
-        $st = $pdo->prepare('SELECT * FROM device_watch WHERE id = :id AND enabled = 1 LIMIT 1');
-        $st->execute(array(':id' => $id));
-        $row = $st->fetch(PDO::FETCH_ASSOC);
-        if (!$row) {
+        $row = $byId[$id];
+        $key = (int) $row['tenant_id'] . ':' . (int) $row['user_id'];
+        if (!isset($prefs[$key])) {
+            $prefs[$key] = device_watch_pref($pdo, (int) $row['tenant_id'], (int) $row['user_id']);
+        }
+        if (!device_watch_row_due($row, $prefs[$key], $force)) {
             continue;
         }
-        $prefRow = device_watch_pref($pdo, (int) $row['tenant_id'], (int) $row['user_id']);
-        $interval = device_watch_row_interval($row, $prefRow);
-        if (!empty($row['last_check_at']) && (time() - strtotime((string) $row['last_check_at'])) < $interval) {
-            $out[] = device_watch_tick_view($row);
-            continue;
-        }
-        $timeoutMs = device_watch_row_timeout($row, $prefRow);
-        $up = device_watch_ping_up($row['ip'], $timeoutMs);
-        if ($up === null) {
-            continue;
-        }
-        device_watch_apply_check($pdo, $config, $row, $up);
-        $fresh = $pdo->prepare('SELECT id, last_up, up_at FROM device_watch WHERE id = :id LIMIT 1');
-        $fresh->execute(array(':id' => $id));
-        $got = $fresh->fetch(PDO::FETCH_ASSOC);
-        $out[] = device_watch_tick_view($got ? $got : $row);
+        $jobs[$id] = array(
+            'ip' => $row['ip'],
+            'ms' => device_watch_row_timeout($row, $prefs[$key]),
+        );
         $n++;
+    }
+    if ($jobs) {
+        $pings = device_watch_ping_map($jobs);
+        foreach ($jobs as $id => $job) {
+            if (!array_key_exists($id, $pings) || $pings[$id] === null || !isset($byId[$id])) {
+                continue;
+            }
+            device_watch_apply_check($pdo, $config, $byId[$id], $pings[$id]);
+        }
+        $fresh = $pdo->query(
+            'SELECT id, last_up, pending_up, up_at, last_check_at FROM device_watch WHERE id IN (' . implode(',', array_keys($jobs)) . ')'
+        )->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($fresh as $row) {
+            $id = (int) $row['id'];
+            if (!isset($byId[$id])) {
+                $byId[$id] = $row;
+                continue;
+            }
+            foreach ($row as $col => $val) {
+                $byId[$id][$col] = $val;
+            }
+        }
+    }
+    $out = array();
+    foreach ($ids as $id) {
+        if (!isset($byId[$id])) {
+            continue;
+        }
+        $out[] = device_watch_tick_view($byId[$id]);
     }
     return $out;
 }
 
 function device_watch_cron_slice($pdo, $config)
 {
-    $stamp = dirname(__DIR__) . '/storage/cache/device_watch.stamp';
-    $dir = dirname($stamp);
+    $lockPath = dirname(__DIR__) . '/storage/cache/device_watch.lock';
+    $dir = dirname($lockPath);
     if (!is_dir($dir)) {
         @mkdir($dir, 0775, true);
     }
-    if (is_file($stamp) && (time() - (int) @filemtime($stamp)) < 20) {
+    $fh = @fopen($lockPath, 'c');
+    if (!$fh || !@flock($fh, LOCK_EX | LOCK_NB)) {
+        if (is_resource($fh)) {
+            fclose($fh);
+        }
         return;
     }
-    @touch($stamp);
     device_watch_ensure($pdo);
     try {
         $rows = $pdo->query(
-            'SELECT id FROM device_watch WHERE enabled = 1 AND (last_check_at IS NULL OR last_check_at < DATE_SUB(NOW(), INTERVAL 90 SECOND)) ORDER BY (last_check_at IS NULL) DESC, last_check_at ASC LIMIT 5'
-        )->fetchAll(PDO::FETCH_COLUMN);
+            'SELECT * FROM device_watch WHERE enabled = 1 AND (last_check_at IS NULL OR last_check_at < DATE_SUB(NOW(), INTERVAL 15 SECOND)) ORDER BY (last_check_at IS NULL) DESC, last_check_at ASC LIMIT 240'
+        )->fetchAll(PDO::FETCH_ASSOC);
     } catch (Exception $e) {
+        flock($fh, LOCK_UN);
+        fclose($fh);
         return;
     }
-    if ($rows) {
-        device_watch_tick_ids($pdo, $config, $rows);
+    $due = array();
+    $prefs = array();
+    foreach ($rows as $row) {
+        $key = (int) $row['tenant_id'] . ':' . (int) $row['user_id'];
+        if (!isset($prefs[$key])) {
+            $prefs[$key] = device_watch_pref($pdo, (int) $row['tenant_id'], (int) $row['user_id']);
+        }
+        if (!device_watch_row_due($row, $prefs[$key], false)) {
+            continue;
+        }
+        $due[] = (int) $row['id'];
+        if (count($due) >= 180) {
+            break;
+        }
     }
+    if ($due) {
+        device_watch_tick_ids($pdo, $config, $due, false, 180);
+    }
+    flock($fh, LOCK_UN);
+    fclose($fh);
 }
