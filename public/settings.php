@@ -546,12 +546,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $keepCover[] = $pid;
             }
         }
-        $aud = isset($_POST['wa_audience']) ? strtolower(trim((string) $_POST['wa_audience'])) : 'agents';
+        $aud = isset($_POST['wa_audience']) ? strtolower(trim((string) $_POST['wa_audience'])) : '';
         if ($aud !== 'subscribers' && $aud !== 'agents' && $aud !== 'both') {
-            $aud = 'agents';
+            flash('error', $lang === 'en' ? 'Choose who this number notifies' : 'اختَر من ينشعر: الوكلاء أو المشتركين أو كلاهما');
+            redirect('settings.php?tab=whatsapp');
         }
         try {
-            $pdo->prepare('UPDATE admin_users SET wa_cover_ids = :c, wa_audience = :a WHERE id = :id')
+            $pdo->prepare('UPDATE admin_users SET wa_cover_ids = :c, wa_audience = :a, wa_aud_set = 1 WHERE id = :id')
                 ->execute(array(
                     ':c' => implode(',', $keepCover),
                     ':a' => $aud,
@@ -3222,7 +3223,7 @@ $waCoverTargets = ($waNotifyOn && function_exists('whatsapp_cover_targets')) ? w
 $waMe = function_exists('current_admin') ? current_admin() : null;
 $waMeId = $waMe ? (int) $waMe['id'] : 0;
 $waCoverOn = ($waMeId > 0 && function_exists('whatsapp_cover_selected')) ? whatsapp_cover_selected($pdo, $waMeId) : array();
-$waAud = ($waMeId > 0 && function_exists('whatsapp_audience_mode')) ? whatsapp_audience_mode($pdo, $waMeId) : 'agents';
+$waAud = ($waMeId > 0 && function_exists('whatsapp_audience_mode')) ? whatsapp_audience_mode($pdo, $waMeId) : '';
 if ($waNotifyOn):
     usort($waCoverTargets, function ($a, $b) {
         $an = isset($a['display_name']) && trim((string) $a['display_name']) !== '' ? (string) $a['display_name'] : (string) $a['username'];
@@ -3247,6 +3248,7 @@ $waCoverGroups = array(
 ?>
 <div class="wa-card">
     <h2><?php echo e($lang === 'en' ? 'Who this number covers' : 'من يشملهم هذا الرقم'); ?></h2>
+    <?php if ($waAud === ''): ?><p class="wa-lead" style="color:#be123c;font-weight:800"><?php echo e($lang === 'en' ? 'Choose one before notices go out.' : 'لازم تختار: الوكلاء، أو المشتركين، أو كلاهما. بدون اختيار ما ينرسل إشعار.'); ?></p><?php endif; ?>
     <p class="wa-lead"><?php echo e($lang === 'en'
         ? 'Pick who this linked number notifies. Agent boxes are for a card-transfer message and a short statement. Subscriber notices go out a few at a time.'
         : 'اختر من يوصلهم هذا الرقم بعد الربط. مربعات الوكلاء لإشعار تحويل الكروت وكشف حساب قصير. إشعار المشتركين ينرسل على دفعات صغيرة حتى ما يثقل الصفحة.'); ?></p>
@@ -3254,9 +3256,9 @@ $waCoverGroups = array(
         <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
         <input type="hidden" name="section" value="wa_cover">
         <div class="wa-aud">
-            <label><input type="radio" name="wa_audience" value="subscribers" <?php echo $waAud === 'subscribers' ? 'checked' : ''; ?>><?php echo e($lang === 'en' ? 'Subscriber notices' : 'إشعار المشتركين'); ?></label>
-            <label><input type="radio" name="wa_audience" value="agents" <?php echo $waAud === 'agents' ? 'checked' : ''; ?>><?php echo e($lang === 'en' ? 'Agent notices' : 'إشعار الوكلاء'); ?></label>
-            <label><input type="radio" name="wa_audience" value="both" <?php echo $waAud === 'both' ? 'checked' : ''; ?>><?php echo e($lang === 'en' ? 'Both' : 'كلاهما'); ?></label>
+            <label><input type="radio" name="wa_audience" value="subscribers" required <?php echo $waAud === 'subscribers' ? 'checked' : ''; ?>><?php echo e($lang === 'en' ? 'Subscriber notices' : 'إشعار المشتركين'); ?></label>
+            <label><input type="radio" name="wa_audience" value="agents" required <?php echo $waAud === 'agents' ? 'checked' : ''; ?>><?php echo e($lang === 'en' ? 'Agent notices' : 'إشعار الوكلاء'); ?></label>
+            <label><input type="radio" name="wa_audience" value="both" required <?php echo $waAud === 'both' ? 'checked' : ''; ?>><?php echo e($lang === 'en' ? 'Both' : 'كلاهما'); ?></label>
         </div>
         <?php if ($waCoverTargets): ?>
         <div class="wa-cover-tools">

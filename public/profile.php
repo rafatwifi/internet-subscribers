@@ -16,7 +16,7 @@ if (!$row) {
     redirect('index.php');
 }
 
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && empty($_POST['setup_wizard'])) {
     if (!verify_csrf(post('csrf'))) {
         flash('error', $lang === 'en' ? 'Invalid request' : 'طلب غير صالح');
         redirect('profile.php');
@@ -61,7 +61,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     if ($action === 'password') {
-        $old = (string) post('old_password', '');
         $new = (string) post('new_password', '');
         $new2 = (string) post('new_password2', '');
         if (strlen($new) < 4) {
@@ -70,10 +69,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         if ($new !== $new2) {
             flash('error', $lang === 'en' ? 'Passwords do not match' : 'الرمزين مو متطابقين');
-            redirect('profile.php');
-        }
-        if (!verify_user_password($pdo, $me['id'], $old)) {
-            flash('error', $lang === 'en' ? 'Current password wrong' : 'الرمز الحالي غلط');
             redirect('profile.php');
         }
         change_user_password($pdo, $me['id'], $new);
@@ -113,6 +108,41 @@ render_header($lang === 'en' ? 'My profile' : 'بروفايلي', 'profile');
     </div>
 </div>
 
+<?php
+$setupInfo = function_exists('portal_setup_row') ? portal_setup_row($pdo, (int) $me['id']) : array();
+$setupBrand = isset($setupInfo['brand_name']) ? trim((string) $setupInfo['brand_name']) : '';
+$setupHolder = isset($setupInfo['master_holder']) ? trim((string) $setupInfo['master_holder']) : '';
+$setupPan = isset($setupInfo['master_pan']) ? trim((string) $setupInfo['master_pan']) : '';
+$setupMasterOn = !empty($setupInfo['master_on']);
+?>
+<div class="panel panel-compact">
+    <h2><?php echo e($lang === 'en' ? 'Edit details' : 'تعديل المعلومات'); ?></h2>
+    <p class="meta" style="margin-top:-4px">
+        <?php echo e($lang === 'en'
+            ? 'Office name and master card used in your messages.'
+            : 'اسم المكتب وبطاقة الماستر اللي تنزل بالرسائل.'); ?>
+    </p>
+    <div class="form-grid cols-2">
+        <div>
+            <label><?php echo e($lang === 'en' ? 'Office or company' : 'اسم المكتب أو الشركة'); ?></label>
+            <input value="<?php echo e($setupBrand !== '' ? $setupBrand : '—'); ?>" disabled>
+        </div>
+        <div>
+            <label><?php echo e($lang === 'en' ? 'Master card' : 'حساب الماستر'); ?></label>
+            <?php
+            $masterColor = $setupMasterOn ? '#16a34a' : '#dc2626';
+            $masterText = $setupMasterOn
+                ? (($lang === 'en' ? 'On' : 'مفعّل') . ($setupPan !== '' ? ' — ' . $setupPan : '') . ($setupHolder !== '' ? ' — ' . $setupHolder : ''))
+                : ($lang === 'en' ? 'Off' : 'غير مفعّل');
+            ?>
+            <input value="<?php echo e($masterText); ?>" disabled style="color:<?php echo $masterColor; ?>;-webkit-text-fill-color:<?php echo $masterColor; ?>;font-weight:800;opacity:1">
+        </div>
+    </div>
+    <div class="actions">
+        <a class="btn" href="profile.php?setup=1"><?php echo e($lang === 'en' ? 'Edit details' : 'تعديل المعلومات'); ?></a>
+    </div>
+</div>
+
 <div class="panel panel-compact">
     <h2><?php echo e($lang === 'en' ? 'Edit profile' : 'تعديل البروفايل'); ?></h2>
     <form method="post" enctype="multipart/form-data">
@@ -147,11 +177,7 @@ render_header($lang === 'en' ? 'My profile' : 'بروفايلي', 'profile');
     <form method="post">
         <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
         <input type="hidden" name="action" value="password">
-        <div class="form-grid cols-3">
-            <div>
-                <label><?php echo e($lang === 'en' ? 'Current password' : 'الرمز الحالي'); ?></label>
-                <input type="password" name="old_password" required autocomplete="current-password">
-            </div>
+        <div class="form-grid cols-2">
             <div>
                 <label><?php echo e($lang === 'en' ? 'New password' : 'الرمز الجديد'); ?></label>
                 <input type="password" name="new_password" required minlength="4" autocomplete="new-password">

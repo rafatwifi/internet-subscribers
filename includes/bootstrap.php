@@ -235,6 +235,49 @@ $tenantsFile = __DIR__ . '/tenants.php';
 if (is_file($tenantsFile)) {
     require_once $tenantsFile;
 }
+if (!empty($_SESSION['admin_logged_in'])
+    && isset($_POST['setup_wizard'])
+    && function_exists('portal_setup_save')
+    && function_exists('current_admin')
+    && function_exists('verify_csrf')
+    && verify_csrf(isset($_POST['csrf']) ? $_POST['csrf'] : '')) {
+    $setupAdmin = current_admin();
+    if ($setupAdmin && !empty($setupAdmin['id'])) {
+        $setupUid = (int) $setupAdmin['id'];
+        $setupSkip = isset($_POST['setup_skip']) && (string) $_POST['setup_skip'] === '1';
+        $setupOk = true;
+        if ($setupSkip) {
+            portal_setup_ensure($pdo);
+            $pdo->prepare('UPDATE admin_users SET setup_done = 1 WHERE id = :id')->execute(array(':id' => $setupUid));
+        } else {
+            $setupName = isset($_POST['setup_name']) ? trim((string) $_POST['setup_name']) : '';
+            $setupOk = portal_setup_save($pdo, $setupUid, array(
+                'display_name' => isset($_POST['setup_name']) ? $_POST['setup_name'] : '',
+                'brand_name' => isset($_POST['setup_brand']) ? $_POST['setup_brand'] : '',
+                'master_on' => isset($_POST['setup_master']) && (string) $_POST['setup_master'] === '1',
+                'master_pan' => isset($_POST['setup_pan']) ? $_POST['setup_pan'] : '',
+                'master_holder' => isset($_POST['setup_holder']) ? $_POST['setup_holder'] : '',
+            ), true);
+            if ($setupOk && $setupName !== '') {
+                $_SESSION['admin_display_name'] = $setupName;
+            }
+        }
+        if ($setupOk) {
+            if (!$setupSkip && function_exists('flash')) {
+                flash('success', (isset($lang) && $lang === 'en') ? 'Saved' : 'تم حفظ المعلومات');
+            }
+            $setupBack = isset($_POST['setup_back']) ? (string) $_POST['setup_back'] : 'profile.php';
+            if (!preg_match('/^[A-Za-z0-9_]+\.php$/', $setupBack)) {
+                $setupBack = 'profile.php';
+            }
+            redirect($setupBack);
+        }
+        $_GET['setup'] = '1';
+        $_SESSION['setup_form_error'] = (isset($lang) && $lang === 'en')
+            ? 'Master needs at least 10 digits and the name on the card, or leave it off.'
+            : 'الماستر يحتاج رقم حساب من 10 أرقام أو أكثر واسم الحامل، أو خلّه مطفي.';
+    }
+}
 $zaincashFile = __DIR__ . '/zaincash.php';
 if (is_file($zaincashFile)) {
     require_once $zaincashFile;

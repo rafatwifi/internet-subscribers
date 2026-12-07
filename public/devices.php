@@ -31,7 +31,8 @@ if (isset($_GET['ajax'])) {
         $doPoll = !isset($_GET['poll']) || (string) $_GET['poll'] !== '0';
         $meta = array();
         $st = isset($row['status']) ? (string) $row['status'] : 'unknown';
-        if ($doPoll) {
+        $polledAt = !empty($row['polled_at']) ? strtotime((string) $row['polled_at']) : 0;
+        if ($doPoll && (!$polledAt || (time() - $polledAt) >= 40)) {
             list($okP, $st, $meta) = devices_poll($pdo, $row);
             $row = devices_get($pdo, $id);
             unset($okP);
@@ -88,23 +89,52 @@ if (isset($_GET['ajax'])) {
             echo json_encode(array('ok' => false));
             exit;
         }
-        if (!isset($_GET['poll']) || (string) $_GET['poll'] !== '0') {
+        $wantPoll = !isset($_GET['poll']) || (string) $_GET['poll'] !== '0';
+        $polledAt = !empty($row['polled_at']) ? strtotime((string) $row['polled_at']) : 0;
+        if ($wantPoll && (!$polledAt || (time() - $polledAt) >= 40)) {
             devices_poll($pdo, $row);
             $row = devices_get($pdo, $id);
         }
+        $ssid = '';
+        if ($row && !empty($row['live_snap'])) {
+            $snapLive = json_decode((string) $row['live_snap'], true);
+            if (is_array($snapLive) && !empty($snapLive['ssid'])) {
+                $ssid = (string) $snapLive['ssid'];
+            }
+        }
         $pub = $row ? devices_row_public($row) : array();
         $clients = devices_clients_for($pdo, $id, false);
+        $byMac = array();
+        try {
+            $stMac = $pdo->prepare('SELECT username, display_name, mac_address, framed_ip FROM sas_users_cache WHERE tenant_id = :t AND mac_address IS NOT NULL AND mac_address <> ""');
+            $stMac->execute(array(':t' => (int) $row['tenant_id']));
+            foreach ($stMac->fetchAll(PDO::FETCH_ASSOC) as $sr) {
+                $fold = devices_mac_fold($sr['mac_address']);
+                if ($fold !== '') {
+                    $byMac[$fold] = $sr;
+                }
+            }
+        } catch (Exception $eMac) {
+            $byMac = array();
+        }
         $outC = array();
         foreach ($clients as $c) {
+            $mac = isset($c['mac']) ? (string) $c['mac'] : '';
+            $fold = devices_mac_fold($mac);
+            $sub = ($fold !== '' && isset($byMac[$fold])) ? $byMac[$fold] : null;
             $outC[] = array(
                 'name' => isset($c['sta_name']) ? (string) $c['sta_name'] : '',
-                'mac' => isset($c['mac']) ? (string) $c['mac'] : '',
+                'mac' => $mac,
                 'signal' => isset($c['signal_dbm']) && $c['signal_dbm'] !== null && $c['signal_dbm'] !== '' ? (float) $c['signal_dbm'] : null,
                 'ccq' => isset($c['ccq']) && $c['ccq'] !== null && $c['ccq'] !== '' ? (float) $c['ccq'] : null,
                 'sinr' => isset($c['sinr']) && $c['sinr'] !== null && $c['sinr'] !== '' ? (float) $c['sinr'] : null,
-                'uptime' => isset($c['uptime_txt']) ? (string) $c['uptime_txt'] : '',
+                'uptime' => devices_dur_text(isset($c['uptime_txt']) ? $c['uptime_txt'] : ''),
+                'ssid' => $ssid,
                 'online' => !empty($c['online']) ? 1 : 0,
                 'last_seen' => isset($c['last_seen_at']) ? (string) $c['last_seen_at'] : '',
+                'ip' => $sub && !empty($sub['framed_ip']) ? (string) $sub['framed_ip'] : '',
+                'subscriber' => $sub ? (trim((string) $sub['display_name']) !== '' ? (string) $sub['display_name'] : (string) $sub['username']) : '',
+                'user' => $sub ? (string) $sub['username'] : '',
             );
         }
         echo json_encode(array('ok' => true, 'device' => $pub, 'clients' => $outC));
@@ -401,6 +431,39 @@ $rows = devices_list($pdo, $filters);
 $clientHits = ($q !== '' && function_exists('devices_client_search')) ? devices_client_search($pdo, $q) : array();
 $stats = devices_count_by_status($pdo);
 $agents = devices_agents_for_select($pdo);
+$mePick = function_exists('current_admin') ? current_admin() : null;
+if ($mePick) {
+    $haveMe = false;
+    foreach ($agents as $agHave) {
+        if ((int) $agHave['id'] === (int) $mePick['id']) {
+            $haveMe = true;
+            break;
+        }
+    }
+    if (!$haveMe) {
+        array_unshift($agents, array(
+            'id' => (int) $mePick['id'],
+            'username' => isset($mePick['username']) ? $mePick['username'] : '',
+            'display_name' => $isEn ? 'You' : 'أنت',
+            'is_active' => 1,
+            'kind' => 'agent',
+            'role' => isset($mePick['role']) ? $mePick['role'] : 'admin',
+        ));
+    }
+}
+$siteHints = array();
+try {
+    $stSites = $pdo->prepare('SELECT site FROM network_devices WHERE tenant_id = :t AND site <> "" GROUP BY site ORDER BY MIN(id) ASC');
+    $stSites->execute(array(':t' => function_exists('current_tenant_id') ? (int) current_tenant_id() : 1));
+    foreach ($stSites->fetchAll(PDO::FETCH_COLUMN) as $siteHint) {
+        $siteHint = trim((string) $siteHint);
+        if ($siteHint !== '') {
+            $siteHints[] = $siteHint;
+        }
+    }
+} catch (Exception $eSites) {
+    $siteHints = array();
+}
 $types = devices_types();
 $roles = devices_roles();
 $statuses = devices_statuses();
@@ -540,6 +603,25 @@ render_header($detailOnly
 #devGrid tr.dev-site td{ background:#eef2ff; color:#1e3a8a; font-size:12px; font-weight:800; }
 #devGrid .dev-name{ font-weight:800; color:#1d4ed8; text-decoration:none; }
 .dev-clients{ border:0; background:transparent; color:#1d4ed8; font-weight:800; cursor:pointer; padding:0; font-size:14px; }
+.dev-row.is-dead td, body.dev-dead .dev-hero, body.dev-dead .dev-grid4, body.dev-dead .dev-spec{ filter:grayscale(1); opacity:.72; }
+.dev-client-row.is-off{ color:#be123c; }
+.dev-client-row.is-off small{ color:#be123c; }
+.dev-client-sheet{position:fixed;inset:0;z-index:100060;background:rgba(15,23,42,.4);display:flex;align-items:flex-end;justify-content:center;padding:12px}
+.dev-client-sheet[hidden]{display:none !important}
+.dev-client-card{width:min(560px,100%);max-height:min(78vh,640px);background:#fff;border-radius:18px;padding:14px;display:flex;flex-direction:column;gap:8px}
+.dev-client-card h3{margin:0;font-size:16px}
+.dev-client-list{overflow:auto;display:flex;flex-direction:column;gap:6px}
+.dev-client-row{display:flex;align-items:center;gap:8px;min-height:40px;border:1px solid #e2e8f0;border-radius:12px;padding:0 10px;font-weight:800;white-space:nowrap}
+.dev-client-row span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.dev-client-row .grow{flex:1}
+.dev-client-row small{color:#64748b;font-weight:700}
+.dev-client-row.is-off{opacity:.55}
+@media (max-width:760px){
+  #devStaTable thead{display:none}
+  #devStaTable,#devStaTable tbody,#devStaTable tr,#devStaTable td{display:block;width:100%}
+  #devStaTable tr{display:flex;flex-wrap:nowrap;gap:8px;align-items:center;border-bottom:1px solid #e2e8f0;padding:6px 0}
+  #devStaTable td{border:0;padding:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;width:auto}
+}
 .dev-eth-bad{ color:#be123c; font-weight:800; }
 .dev-subrow td{ background:#f8fafc; white-space:normal; }
 .dev-mini{ width:100%; border-collapse:collapse; min-width:640px; }
@@ -642,6 +724,7 @@ render_header($detailOnly
         $sigPct = max(0, min(100, (($sigNum + 90) / 60) * 100));
     }
 ?>
+<div id="devWarn" class="alert alert-error" hidden style="font-weight:800"></div>
 <div class="dev-detail-top">
     <div>
         <a class="btn ghost sm" href="devices.php">← <?php echo e($isEn ? 'Back' : 'رجوع'); ?></a>
@@ -682,8 +765,8 @@ render_header($detailOnly
         <div class="sub" id="devRatesSub"><?php echo e(($viewRow['tx_rate'] ? $viewRow['tx_rate'] : '—') . ' / ' . ($viewRow['rx_rate'] ? $viewRow['rx_rate'] : '—')); ?> Mbps</div>
     </div>
     <div class="dev-card status">
-        <h3><?php echo e($isEn ? 'Device mode' : 'وضعية الجهاز'); ?></h3>
-        <div class="big" id="devModeBig" style="font-size:26px"><?php echo e(devices_role_label($viewRow['device_role'], $lang)); ?></div>
+        <h3><?php echo e($isEn ? 'Connected' : 'المتصلين'); ?></h3>
+        <div class="big" id="devModeBig" style="font-size:26px"><?php echo (int) (isset($viewStations) ? count($viewStations) : 0); ?></div>
         <div class="sub" id="devModeSub">
             <?php echo e(devices_login_label($vLogin, $lang)); ?>
             · <?php echo e($isEn ? 'Ping' : 'بنق'); ?> <span id="devPingSub"><?php echo e($vPing !== null ? ($vPing . ' ms') : '—'); ?></span>
@@ -696,16 +779,19 @@ render_header($detailOnly
     <div class="dev-mini"><b><?php echo e($isEn ? 'Noise' : 'النويز'); ?></b><span id="devNoise"><?php echo e($noiseNum !== null ? ($noiseNum . ' dBm') : '—'); ?></span></div>
     <div class="dev-mini"><b><?php echo e($isEn ? 'Frequency' : 'التردد'); ?></b><span id="devFreq"><?php echo e($freqNum !== null ? ($freqNum . ' MHz') : '—'); ?></span></div>
     <div class="dev-mini"><b>Uptime</b><span id="devUptime">—</span></div>
-    <div class="dev-mini"><b><?php echo e($isEn ? 'Load' : 'الحمل'); ?></b><span id="devLoad"><?php echo e(($viewRow['load_pct'] !== null && $viewRow['load_pct'] !== '') ? ($viewRow['load_pct'] . '%') : '—'); ?></span></div>
-    <div class="dev-mini"><b><?php echo e($isEn ? 'Login' : 'الدخول'); ?></b><span id="devLogin"><?php echo e(devices_login_label($vLogin, $lang)); ?></span></div>
+    <div class="dev-mini"><b><?php echo e($isEn ? 'CPU' : 'المعالج'); ?></b><span id="devLoad"><?php
+        $cpuShow = devices_cpu_pct($viewRow['load_pct']);
+        echo e($cpuShow !== null ? ($cpuShow . '%') : '—');
+    ?></span></div>
 </div>
 
 <div class="dev-spec">
     <div class="head">
-        <h3><?php echo e($isEn ? 'Spectrum analyzer' : 'سبكتروم أنالايزر'); ?></h3>
+        <h3><?php echo e($isEn ? 'Spectrum' : 'الطيف الترددي'); ?></h3>
         <span class="dev-pulse"><i></i> <span id="devSpecHint"><?php echo e($isEn ? 'Live RF view' : 'عرض تردد حي'); ?></span></span>
     </div>
     <canvas id="devSpectrum" width="960" height="220"></canvas>
+    <div class="sub" id="devSpecMeta" style="margin-top:8px;color:#cbd5e1;font-weight:700"></div>
 </div>
 
 <div class="panel glass-panel" style="margin:0 0 12px">
@@ -723,15 +809,17 @@ render_header($detailOnly
         <table class="table-compact dev-sta-table" id="devStaTable">
             <thead>
             <tr>
-                <th><?php echo e($isEn ? 'MAC' : 'ماك'); ?></th>
+                <th>#</th>
+                <th>SSID</th>
+                <th>IP</th>
+                <th><?php echo e($isEn ? 'Link uptime' : 'ابتايم الربط'); ?></th>
                 <th><?php echo e($isEn ? 'Signal' : 'الإشارة'); ?></th>
-                <th><?php echo e($isEn ? 'Name' : 'الاسم'); ?></th>
                 <th><?php echo e($isEn ? 'Subscriber' : 'المشترك'); ?></th>
             </tr>
             </thead>
             <tbody id="devStaBody">
             <?php if (!$viewStations): ?>
-                <tr><td colspan="4"><?php echo e($isEn ? 'Waiting for live data…' : 'بانتظار بيانات حية…'); ?></td></tr>
+                <tr><td colspan="6"><?php echo e($isEn ? 'Waiting for live data…' : 'بانتظار بيانات حية…'); ?></td></tr>
             <?php else:
                 $linkedByMac = array();
                 foreach ($linkedSubs as $ls) {
@@ -829,7 +917,7 @@ render_header($detailOnly
     var bwBars = Math.max(4, Math.round((state.bw || 80) / 5));
     for (var i = 0; i < bars; i++) {
       var dist = Math.abs(i - center);
-      var base = noise - 5 + Math.sin(state.t * 0.08 + i * 0.35) * 3 + (Math.random() * 4 - 2);
+      var base = noise + Math.sin(state.t * 0.05 + i * 0.45) * 0.8;
       var peak = 0;
       if (dist < bwBars) {
         peak = (sig - noise) * Math.exp(-(dist * dist) / (2 * (bwBars * 0.35) * (bwBars * 0.35)));
@@ -839,9 +927,12 @@ render_header($detailOnly
       var bh = norm * (h - 28);
       var x = (i / bars) * w;
       var bw = w / bars * 0.82;
-      var col = peak > 8 ? '#38bdf8' : (peak > 2 ? '#22d3ee' : '#334155');
-      if (db > -55) col = '#f472b6';
-      else if (db > -65) col = '#a78bfa';
+      var col = '#22c55e';
+      if (db > -62) col = '#ef4444';
+      else if (db > -72) col = '#f97316';
+      else if (db > -82) col = '#eab308';
+      else if (db > -92) col = '#84cc16';
+      if (peak > 6) col = '#38bdf8';
       ctx.fillStyle = col;
       ctx.fillRect(x, h - 18 - bh, bw, bh);
     }
@@ -850,17 +941,17 @@ render_header($detailOnly
     var f = state.freq != null ? state.freq : 0;
     var label = f ? ((f - 40).toFixed(0) + ' — ' + f.toFixed(0) + ' — ' + (f + 40).toFixed(0) + ' MHz') : 'MHz';
     ctx.fillText(label, 10, h - 4);
+    ctx.fillStyle = '#ef4444'; ctx.fillRect(w - 168, h - 14, 10, 8);
+    ctx.fillStyle = '#eab308'; ctx.fillRect(w - 154, h - 14, 10, 8);
+    ctx.fillStyle = '#22c55e'; ctx.fillRect(w - 140, h - 14, 10, 8);
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillText(isEn ? 'noise' : 'نويز', w - 126, h - 6);
     if (state.signal != null) {
       ctx.fillStyle = '#7dd3fc';
       ctx.fillText('RSSI ' + state.signal + ' dBm', w - 120, 16);
     }
   }
-  function animate() {
-    state.t++;
-    drawSpectrum();
-    requestAnimationFrame(animate);
-  }
-  requestAnimationFrame(animate);
+  drawSpectrum();
 
   function applyPayload(data) {
     if (!data || !data.ok || !data.device) return;
@@ -886,8 +977,29 @@ render_header($detailOnly
     setTxt('devRatesSub', ((d.tx_rate || '—') + ' / ' + (d.rx_rate || '—')) + ' Mbps');
     setTxt('devNoise', d.noise_dbm != null ? (d.noise_dbm + ' dBm') : '—');
     setTxt('devFreq', d.freq_mhz != null ? (d.freq_mhz + ' MHz') : '—');
-    var upShow = live.uptime || (live.uptime_sec != null ? (live.uptime_sec + 's') : '—');
+    var upShow = live.uptime || (live.uptime_sec != null ? fmtDur(live.uptime_sec) : '—');
     setTxt('devUptime', upShow);
+    var dead = (d.status === 'offline' || d.status === 'timeout' || String(d.login_ok) === '0');
+    document.body.classList.toggle('dev-dead', dead);
+    var warn = document.getElementById('devWarn');
+    if (warn) {
+      if (!dead) warn.hidden = true;
+      else {
+        warn.hidden = false;
+        warn.textContent = (String(d.login_ok) === '0')
+          ? (isEn ? 'Password problem or the radio rejected login' : 'مشكلة بالباسورد أو الجهاز رفض الدخول')
+          : (isEn ? 'Radio is not reachable on the network' : 'الجهاز غير متصل بالشبكة');
+      }
+    }
+    var specMeta = document.getElementById('devSpecMeta');
+    if (specMeta) {
+      var lo = (d.freq_mhz && d.freq_mhz < 3000) ? 2412 : 4920;
+      var hi = (d.freq_mhz && d.freq_mhz < 3000) ? 2484 : 6200;
+      specMeta.textContent = (isEn ? 'On ' : 'على ') + (d.freq_mhz != null ? d.freq_mhz : '—') + ' MHz'
+        + (isEn ? '  width ' : '  عرض ') + (state.bw || '—')
+        + (isEn ? '  supported ' : '  المدعوم ') + lo + '-' + hi;
+    }
+    drawSpectrum();
     var ethBox = document.getElementById('devEthBody');
     if (ethBox) {
       var eths = live.ethernet || [];
@@ -899,7 +1011,8 @@ render_header($detailOnly
         }).join('');
       }
     }
-    setTxt('devLoad', d.load_pct != null ? (d.load_pct + '%') : '—');
+    setTxt('devLoad', d.cpu != null ? (Math.round(d.cpu) + '%') : '—');
+    setTxt('devModeBig', String((d.stations || []).length));
     setTxt('devLogin', (data.labels && data.labels.login) ? data.labels.login : '—');
     setTxt('devPingSub', d.ping_ms != null ? (d.ping_ms + ' ms') : '—');
     if (live.device_mode) setTxt('devModeBig', live.device_mode);
@@ -924,9 +1037,9 @@ render_header($detailOnly
     if (body) {
       var stas = d.stations || [];
       if (!stas.length) {
-        body.innerHTML = '<tr><td colspan="4">' + esc(isEn ? 'No stations' : 'ماكو محطات') + '</td></tr>';
+        body.innerHTML = '<tr><td colspan="6">' + esc(isEn ? 'No stations' : 'ماكو محطات') + '</td></tr>';
       } else {
-        body.innerHTML = stas.map(function (s) {
+        body.innerHTML = stas.map(function (s, i) {
           var fold = String(s.mac || '').toLowerCase().replace(/[^0-9a-f]/g, '');
           var ls = linked[fold];
           var sub = '—';
@@ -934,33 +1047,39 @@ render_header($detailOnly
             var dn = ls.display_name || ls.username || '';
             sub = '<a href="sas_user.php?u=' + encodeURIComponent(ls.username || '') + '">' + esc(dn) + '</a>';
           }
-          return '<tr><td class="ltr" style="direction:ltr">' + esc(s.mac || '') + '</td><td>' +
-            esc(s.signal != null ? (s.signal + ' dBm') : '—') + '</td><td>' +
-            esc(s.name || '—') + '</td><td>' + sub + '</td></tr>';
+          var ip = (ls && ls.framed_ip) ? ls.framed_ip : '—';
+          var up = (s.uptime != null && s.uptime !== '') ? fmtDur(s.uptime) : '—';
+          return '<tr><td>' + (i + 1) + '</td><td>' + esc(s.ssid || live.ssid || s.name || '—') + '</td><td class="ltr">' + esc(ip) + '</td><td>' + esc(up) + '</td><td>' +
+            esc(s.signal != null ? (s.signal + ' dBm') : '—') + '</td><td>' + sub + '</td></tr>';
         }).join('');
       }
     }
   }
 
   var busy = false;
+  function fmtDur(sec) {
+    sec = parseInt(sec, 10) || 0;
+    var d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60);
+    var p = [];
+    if (d) p.push(d + ' يوم');
+    if (h) p.push(h + ' ساعات');
+    p.push(m + ' د');
+    return p.join(' ');
+  }
+  var polls = 0;
   function tick() {
     if (busy || document.hidden) return;
     busy = true;
-    var t0 = Date.now();
-    var ringTimer = setTimeout(function () {
-      if (window.appBusySet) window.appBusySet({ force: true });
-    }, 700);
-    fetch('devices.php?ajax=live_one&id=' + id + '&poll=1&_=' + Date.now(), { credentials: 'same-origin' })
+    var hard = (polls % 20) === 0;
+    polls++;
+    fetch('devices.php?ajax=live_one&id=' + id + '&poll=' + (hard ? '1' : '0') + '&_=' + Date.now(), { credentials: 'same-origin' })
       .then(function (r) { return r.json(); })
       .then(function (data) { applyPayload(data); })
       .catch(function () {})
-      .then(function () {
-        clearTimeout(ringTimer);
-        if (window.appBusyDone) window.appBusyDone();
-        busy = false;
-      });
+      .then(function () { busy = false; });
   }
   tick();
+  setInterval(tick, 2000);
 })();
 </script>
 <?php
@@ -1028,6 +1147,7 @@ $colDefs = array(
         <h2><?php echo e($isEn ? 'Radios' : 'المرسلات'); ?> <small><?php echo count($rows); ?></small></h2>
         <div class="dev-search-anchor">
             <button type="button" class="dev-search-btn" id="devSearchBtn"><?php echo e($isEn ? 'Search' : 'بحث'); ?></button>
+            <button type="button" class="dev-search-btn" id="devFoldAll" style="background:#334155"><?php echo e($isEn ? 'Clients' : 'المتصلين'); ?></button>
             <div class="dev-search-pop" id="devSearchPop">
                 <form method="get" action="devices.php">
                     <label><?php echo e($isEn ? 'Subscriber or radio' : 'مشترك أو مرسلة'); ?></label>
@@ -1106,6 +1226,7 @@ $colDefs = array(
         <table id="devGrid">
             <thead>
             <tr>
+                <th>#</th>
                 <th><input type="checkbox" id="devPickAll"></th>
                 <th class="col-name"><?php echo e($colDefs['name']); ?></th>
                 <th class="col-ip">IP</th>
@@ -1122,12 +1243,14 @@ $colDefs = array(
             <?php endif; ?>
             <?php
             $prevSite = null;
+            $nDev = 0;
             foreach ($rows as $r):
+                $nDev++;
                 $siteName = isset($r['site']) ? trim((string) $r['site']) : '';
                 if ($siteName !== $prevSite):
                     $prevSite = $siteName;
                     ?>
-                <tr class="dev-site"><td colspan="8"><?php echo e($siteName !== '' ? $siteName : ($isEn ? 'No site' : 'بدون سايت')); ?></td></tr>
+                <tr class="dev-site"><td colspan="9"><?php echo e($siteName !== '' ? $siteName : ($isEn ? 'No site' : 'بدون سايت')); ?></td></tr>
                 <?php endif; ?>
             <?php
                 $snap = array();
@@ -1137,25 +1260,28 @@ $colDefs = array(
                         $snap = $dec;
                     }
                 }
-                $cpuTxt = (isset($snap['cpu']) && $snap['cpu'] !== null && $snap['cpu'] !== '') ? ($snap['cpu'] . '%') : '—';
-                $ramTxt = (isset($snap['ram']) && $snap['ram'] !== null && $snap['ram'] !== '') ? ($snap['ram'] . '%') : '—';
-                $upTxt = (isset($snap['uptime']) && $snap['uptime'] !== '') ? (string) $snap['uptime'] : '—';
-                if ($upTxt !== '—' && is_numeric($upTxt)) {
-                    $upTxt = devices_fmt_dur((int) $upTxt);
-                }
-                $ethSp = isset($snap['eth_speed']) ? trim((string) $snap['eth_speed']) : '';
+                $cpuNum = devices_cpu_pct(isset($snap['cpu']) ? $snap['cpu'] : null);
+                $cpuTxt = $cpuNum !== null ? ($cpuNum . '%') : '—';
+                $ramNum = (isset($snap['ram']) && $snap['ram'] !== null && $snap['ram'] !== '' && is_numeric($snap['ram'])) ? (int) round((float) $snap['ram']) : null;
+                $ramTxt = $ramNum !== null ? ($ramNum . '%') : '—';
+                $upTxt = devices_dur_text(isset($snap['uptime']) ? $snap['uptime'] : '');
+                $ethSp = devices_eth_label(isset($snap['eth_speed']) ? $snap['eth_speed'] : '');
                 $ethErr = isset($snap['eth_error']) ? trim((string) $snap['eth_error']) : '';
                 $cliN = isset($snap['clients']) ? (int) $snap['clients'] : 0;
                 ?>
-                <tr data-id="<?php echo (int) $r['id']; ?>">
+                <tr class="dev-row<?php echo ($r['status'] === 'offline' || (isset($r['login_ok']) && (string) $r['login_ok'] === '0')) ? ' is-dead' : ''; ?>" data-id="<?php echo (int) $r['id']; ?>">
+                    <td class="dev-no"><?php echo (int) $nDev; ?></td>
                     <td><input type="checkbox" class="dev-pick" name="ids[]" value="<?php echo (int) $r['id']; ?>"></td>
                     <td class="col-name"><a class="dev-name" href="devices.php?id=<?php echo (int) $r['id']; ?>"><?php echo e($r['name']); ?></a></td>
-                    <td class="col-ip ltr" dir="ltr"><?php echo e($r['mgmt_ip']); ?></td>
+                    <td class="col-ip ltr" dir="ltr"><a href="http://<?php echo e($r['mgmt_ip']); ?>" target="_blank" rel="noopener"><?php echo e($r['mgmt_ip']); ?></a></td>
                     <td class="col-cpu" data-k="cpu"><?php echo e($cpuTxt); ?></td>
                     <td class="col-ram" data-k="ram"><?php echo e($ramTxt); ?></td>
                     <td class="col-up" data-k="up"><?php echo e($upTxt); ?></td>
                     <td class="col-eth" data-k="eth"><?php echo e($ethSp !== '' ? $ethSp : '—'); ?><?php if ($ethErr !== ''): ?> <span class="dev-eth-bad"><?php echo e($ethErr); ?></span><?php endif; ?></td>
                     <td class="col-clients"><button type="button" class="dev-clients" data-clients="<?php echo (int) $r['id']; ?>"><?php echo (int) $cliN; ?></button></td>
+                </tr>
+                <tr class="dev-clients-row" data-for="<?php echo (int) $r['id']; ?>" hidden>
+                    <td colspan="9"><div class="dev-client-list" id="devc<?php echo (int) $r['id']; ?>"></div></td>
                 </tr>
             <?php endforeach; ?>
             </tbody>
@@ -1179,7 +1305,12 @@ $colDefs = array(
             </div>
             <div>
                 <label><?php echo e($isEn ? 'Site' : 'السايت'); ?></label>
-                <input name="site" value="<?php echo e(isset($formRow['site']) ? $formRow['site'] : ''); ?>" placeholder="<?php echo e($isEn ? 'Site name' : 'اسم السايت'); ?>">
+                <input name="site" list="devSiteList" value="<?php echo e(isset($formRow['site']) ? $formRow['site'] : ''); ?>" placeholder="<?php echo e(!empty($siteHints[0]) ? $siteHints[0] : ($isEn ? 'Site name' : 'اسم السايت')); ?>">
+                <datalist id="devSiteList">
+                    <?php foreach ($siteHints as $siteHint): ?>
+                        <option value="<?php echo e($siteHint); ?>"></option>
+                    <?php endforeach; ?>
+                </datalist>
             </div>
             <div>
                 <label><?php echo e($isEn ? 'Type' : 'النوع'); ?></label>
@@ -1629,47 +1760,76 @@ $colDefs = array(
     if (btn && dev.clients != null) btn.textContent = dev.clients;
   }
   var tbody = document.getElementById('devicesTbody');
+  var openKey = 'devClientsOpen';
+  function openMap() {
+    try { return JSON.parse(localStorage.getItem(openKey) || '{}') || {}; } catch (e) { return {}; }
+  }
+  function saveOpen(map) {
+    try { localStorage.setItem(openKey, JSON.stringify(map)); } catch (e) {}
+  }
+  function paintClients(id, rows) {
+    var box = document.getElementById('devc' + id);
+    if (!box) return;
+    if (!rows || !rows.length) { box.innerHTML = '<div class="dev-client-row"><span>ماكو متصلين</span></div>'; return; }
+    box.innerHTML = rows.map(function (c) {
+      var who = c.subscriber ? ('<a href="sas_user.php?u=' + encodeURIComponent(c.user || '') + '">' + esc(c.subscriber) + '</a>') : esc(c.name || '—');
+      var when = c.online ? '' : (' · ' + esc(c.last_seen || ''));
+      return '<div class="dev-client-row' + (c.online ? '' : ' is-off') + '">' +
+        '<span class="grow">' + who + when + '</span>' +
+        '<small>' + esc(c.ssid || '—') + '</small>' +
+        '<small class="ltr">' + esc(c.ip || '—') + '</small>' +
+        '<small class="ltr">' + esc(c.uptime || '—') + '</small>' +
+        '<small class="ltr">' + esc(c.signal != null ? (c.signal + ' dBm') : '—') + '</small>' +
+        '</div>';
+    }).join('');
+  }
+  var lastPoll = {};
+  function loadClients(id, force) {
+    var age = lastPoll[id] ? (Date.now() - lastPoll[id]) : 999999;
+    var poll = (force || age > 40000) ? '1' : '0';
+    if (poll === '1') lastPoll[id] = Date.now();
+    fetch('devices.php?ajax=clients&id=' + encodeURIComponent(id) + '&poll=' + poll + '&_=' + Date.now(), { credentials: 'same-origin' })
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        if (!data || !data.ok) return;
+        var tr = document.querySelector('tr.dev-row[data-id="' + id + '"]');
+        fillRow(tr, data.device || {});
+        paintClients(id, data.clients || []);
+      })
+      .catch(function () {});
+  }
+  function setOpen(id, on) {
+    var row = document.querySelector('tr.dev-clients-row[data-for="' + id + '"]');
+    if (!row) return;
+    row.hidden = !on;
+    var map = openMap();
+    if (on) { map[id] = 1; loadClients(id, false); }
+    else delete map[id];
+    saveOpen(map);
+  }
   if (tbody) {
+    var saved = openMap();
+    Object.keys(saved).forEach(function (id) { setOpen(id, true); });
     tbody.addEventListener('click', function (e) {
       var b = e.target && e.target.closest ? e.target.closest('.dev-clients') : null;
       if (!b) return;
       var id = b.getAttribute('data-clients');
-      var tr = b.closest('tr');
-      if (!tr || !id) return;
-      var next = tr.nextElementSibling;
-      if (next && next.className === 'dev-subrow') {
-        next.parentNode.removeChild(next);
-        return;
-      }
-      var hold = document.createElement('tr');
-      hold.className = 'dev-subrow';
-      hold.innerHTML = '<td colspan="8">…</td>';
-      tr.parentNode.insertBefore(hold, tr.nextSibling);
-      fetch('devices.php?ajax=clients&id=' + encodeURIComponent(id) + '&poll=1&_=' + Date.now(), { credentials: 'same-origin' })
-        .then(function (r) { return r.json(); })
-        .then(function (data) {
-          if (!data || !data.ok) { hold.innerHTML = '<td colspan="8">—</td>'; return; }
-          fillRow(tr, data.device || {});
-          var rows = data.clients || [];
-          if (!rows.length) { hold.innerHTML = '<td colspan="8">—</td>'; return; }
-          var body = rows.map(function (c) {
-            var off = !c.online;
-            return '<tr class="' + (off ? 'is-off' : '') + '">' +
-              '<td>' + esc(c.name || '—') + '</td>' +
-              '<td class="ltr">' + esc(c.signal != null ? c.signal : '—') + '</td>' +
-              '<td class="ltr">' + esc(c.ccq != null ? c.ccq : '—') + '</td>' +
-              '<td class="ltr">' + esc(c.sinr != null ? c.sinr : '—') + '</td>' +
-              '<td>' + esc(c.uptime || '—') + '</td>' +
-              '<td class="ltr" dir="ltr">' + esc(c.mac || '—') + '</td>' +
-              '<td class="ltr">' + esc(off ? (c.last_seen || '—') : '') + '</td>' +
-              '</tr>';
-          }).join('');
-          hold.innerHTML = '<td colspan="8"><table class="dev-mini"><thead><tr>' +
-            '<th>الاسم</th><th>الإشارة</th><th>CCQ</th><th>SINR</th><th>ابتايم</th><th>MAC</th><th>آخر اتصال</th>' +
-            '</tr></thead><tbody>' + body + '</tbody></table></td>';
-        })
-        .catch(function () { hold.innerHTML = '<td colspan="8">—</td>'; });
+      var row = document.querySelector('tr.dev-clients-row[data-for="' + id + '"]');
+      if (!row) return;
+      setOpen(id, !!row.hidden);
     });
+    var foldAll = document.getElementById('devFoldAll');
+    if (foldAll) foldAll.addEventListener('click', function () {
+      var rows = document.querySelectorAll('tr.dev-clients-row');
+      var anyHidden = false;
+      for (var i = 0; i < rows.length; i++) if (rows[i].hidden) anyHidden = true;
+      for (var j = 0; j < rows.length; j++) setOpen(rows[j].getAttribute('data-for'), anyHidden);
+    });
+    setInterval(function () {
+      if (document.hidden) return;
+      var map = openMap();
+      Object.keys(map).forEach(function (id) { loadClients(id, false); });
+    }, 2000);
   }
 })();
 </script>

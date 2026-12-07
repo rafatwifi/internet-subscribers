@@ -309,8 +309,22 @@ function devices_agent_scope_sql($alias = 'd')
     if (function_exists('is_agent_user') && is_agent_user() && function_exists('current_admin')) {
         $me = current_admin();
         $id = $me ? (int) $me['id'] : 0;
+        $ids = array();
         if ($id > 0) {
-            $sql .= ' AND ' . $a . '.agent_user_id = ' . $id;
+            $ids[] = $id;
+        }
+        if ($id > 0 && isset($GLOBALS['pdo'])) {
+            try {
+                $stKids = $GLOBALS['pdo']->prepare('SELECT id FROM admin_users WHERE reports_to_user_id = :id');
+                $stKids->execute(array(':id' => $id));
+                foreach ($stKids->fetchAll(PDO::FETCH_COLUMN) as $kid) {
+                    $ids[] = (int) $kid;
+                }
+            } catch (Exception $e) {
+            }
+        }
+        if ($ids) {
+            $sql .= ' AND ' . $a . '.agent_user_id IN (' . implode(',', array_map('intval', $ids)) . ')';
         }
     } elseif (function_exists('is_group_manager_user') && is_group_manager_user() && function_exists('group_manager_team_ids') && isset($GLOBALS['pdo'])) {
         $ids = group_manager_team_ids($GLOBALS['pdo']);
@@ -333,7 +347,20 @@ function devices_can_access($pdo, $row)
     }
     if (function_exists('is_agent_user') && is_agent_user() && function_exists('current_admin')) {
         $me = current_admin();
-        return $me && (int) $row['agent_user_id'] === (int) $me['id'];
+        $id = $me ? (int) $me['id'] : 0;
+        $aid = isset($row['agent_user_id']) ? (int) $row['agent_user_id'] : 0;
+        if ($aid === $id) {
+            return true;
+        }
+        if ($id > 0 && $aid > 0) {
+            try {
+                $st = $pdo->prepare('SELECT reports_to_user_id FROM admin_users WHERE id = :id LIMIT 1');
+                $st->execute(array(':id' => $aid));
+                return (int) $st->fetchColumn() === $id;
+            } catch (Exception $e) {
+            }
+        }
+        return false;
     }
     if (function_exists('is_group_manager_user') && is_group_manager_user() && function_exists('group_manager_team_ids')) {
         $ids = group_manager_team_ids($pdo);
@@ -1189,6 +1216,7 @@ function devices_poll_ubiquiti($device)
     if ($tot !== null && $free !== null && $tot > 0) {
         $ram = round((($tot - $free) / $tot) * 100, 1);
     }
+    $cpu = devices_cpu_pct($cpu);
     return array(
         'ok' => true,
         'login_ok' => 1,
@@ -1314,6 +1342,33 @@ function devices_mimosa_parse_phy($getPhy)
     if (isset($parts['rx_phy_rate']) && $parts['rx_phy_rate'] !== '') {
         $out['rx_rate'] = (string) $parts['rx_phy_rate'];
     }
+    return $out;
+}
+
+function devices_mimosa_ethernet($dev)
+{
+    $out = array();
+    if (!is_array($dev)) {
+        return $out;
+    }
+    $speed = '';
+    foreach ($dev as $k => $v) {
+        if (is_array($v) || $v === null || $v === '') {
+            continue;
+        }
+        $key = strtolower((string) $k);
+        if (strpos($key, 'eth') !== false && (strpos($key, 'speed') !== false || strpos($key, 'rate') !== false)) {
+            $speed = (string) $v;
+            break;
+        }
+    }
+    if ($speed === '' && !empty($dev['EthernetSpeed'])) {
+        $speed = (string) $dev['EthernetSpeed'];
+    }
+    if ($speed === '') {
+        return $out;
+    }
+    $out[] = array('name' => 'Ethernet', 'up' => 1, 'speed' => $speed, 'errors' => 0);
     return $out;
 }
 
@@ -1528,10 +1583,10 @@ function devices_poll_mimosa($device)
                 'distance_m' => isset($conn['distance']) && is_numeric($conn['distance']) ? (float) $conn['distance'] : null,
                 'availability' => isset($conn['availability']) && is_numeric($conn['availability']) ? (float) $conn['availability'] : null,
                 'uptime_sec' => isset($conn['ConnectingUptime']) && is_numeric($conn['ConnectingUptime']) ? (int) $conn['ConnectingUptime'] : null,
-                'uptime' => isset($conn['ConnectingUptime']) && is_numeric($conn['ConnectingUptime']) ? ((int) $conn['ConnectingUptime'] . 's') : '',
+                'uptime' => '',
                 'freq' => $freq,
-                'ethernet' => array(),
-                'cpu' => (isset($dev['CPU']) && is_numeric($dev['CPU'])) ? (float) $dev['CPU'] : null,
+                'ethernet' => devices_mimosa_ethernet($dev),
+                'cpu' => devices_cpu_pct(isset($dev['CPU']) ? $dev['CPU'] : null),
                 'ram' => (isset($dev['MemUsed']) && is_numeric($dev['MemUsed'])) ? (float) $dev['MemUsed'] : null,
                 'device_mode' => isset($dev['DeviceMode']) ? (string) $dev['DeviceMode'] : '',
                 'device_name' => isset($dev['DeviceName']) ? (string) $dev['DeviceName'] : '',
@@ -1861,21 +1916,72 @@ function devices_fmt_dur($sec)
     if ($sec < 0) {
         $sec = 0;
     }
-    if ($sec < 60) {
-        return $sec . 'ث';
+    $d = (int) floor($sec / 86400);
+    $h = (int) floor(($sec % 86400) / 3600);
+    $m = (int) floor(($sec % 3600) / 60);
+    $parts = array();
+    if ($d > 0) {
+        $parts[] = $d . ' يوم';
     }
-    $m = (int) floor($sec / 60);
-    if ($m < 60) {
-        return $m . 'د';
+    if ($h > 0) {
+        $parts[] = $h . ' ساعات';
     }
-    $h = (int) floor($m / 60);
-    $m = $m % 60;
-    if ($h < 48) {
-        return $h . 'س ' . $m . 'د';
+    if ($m > 0 || !$parts) {
+        $parts[] = $m . ' د';
     }
-    $d = (int) floor($h / 24);
-    $h = $h % 24;
-    return $d . 'ي ' . $h . 'س';
+    return implode(' ', $parts);
+}
+
+function devices_dur_text($raw)
+{
+    if ($raw === null || $raw === '') {
+        return '—';
+    }
+    if (is_numeric($raw)) {
+        return devices_fmt_dur((int) $raw);
+    }
+    $s = trim((string) $raw);
+    if (preg_match('/^(\d+)\s*s?$/i', $s, $m)) {
+        return devices_fmt_dur((int) $m[1]);
+    }
+    return $s;
+}
+
+function devices_cpu_pct($v)
+{
+    if ($v === null || $v === '' || !is_numeric($v)) {
+        return null;
+    }
+    $n = (float) $v;
+    if ($n > 0 && $n <= 1) {
+        $n = $n * 100;
+    }
+    if ($n < 0 || $n > 100) {
+        return null;
+    }
+    return (int) round($n);
+}
+
+function devices_eth_label($speed)
+{
+    $s = strtolower(trim((string) $speed));
+    if ($s === '' || $s === '0' || $s === '-' || $s === 'unknown') {
+        return '';
+    }
+    if (preg_match('/(\d+(?:\.\d+)?)\s*(gbps|gb|g|mbps|mb|m)?/i', $s, $m)) {
+        $n = (float) $m[1];
+        $u = isset($m[2]) ? strtolower($m[2]) : '';
+        if ($u === 'g' || $u === 'gb' || $u === 'gbps' || $n >= 1000) {
+            $g = ($u === 'g' || $u === 'gb' || $u === 'gbps') ? $n : ($n / 1000);
+            $g = (int) round($g);
+            if ($g < 1) {
+                $g = 1;
+            }
+            return $g . 'G';
+        }
+        return (int) round($n) . 'M';
+    }
+    return strtoupper($s);
 }
 
 function devices_snap_from_poll($poll, $stations)
@@ -1904,10 +2010,12 @@ function devices_snap_from_poll($poll, $stations)
         $onlineN = count($stations);
     }
     return array(
-        'cpu' => isset($live['cpu']) && $live['cpu'] !== null && $live['cpu'] !== '' ? $live['cpu'] : null,
-        'ram' => isset($live['ram']) && $live['ram'] !== null && $live['ram'] !== '' ? $live['ram'] : null,
-        'uptime' => isset($live['uptime']) ? (string) $live['uptime'] : '',
-        'eth_speed' => $speed,
+        'cpu' => devices_cpu_pct(isset($live['cpu']) ? $live['cpu'] : null),
+        'ram' => isset($live['ram']) && $live['ram'] !== null && $live['ram'] !== '' ? (int) round((float) $live['ram']) : null,
+        'uptime' => devices_dur_text(isset($live['uptime_sec']) ? $live['uptime_sec'] : (isset($live['uptime']) ? $live['uptime'] : '')),
+        'eth_speed' => devices_eth_label($speed),
+        'ssid' => isset($live['ssid']) ? (string) $live['ssid'] : '',
+        'bandwidth' => isset($live['bandwidth']) ? (string) $live['bandwidth'] : '',
         'eth_error' => $errTxt,
         'clients' => $onlineN,
     );
@@ -2266,6 +2374,24 @@ function devices_find_by_subscriber_mac($pdo, $mac)
                 return $d;
             }
         }
+    }
+    try {
+        $norm = devices_normalize_mac($mac);
+        if ($norm !== '') {
+            $st = $pdo->prepare(
+                'SELECT d.* FROM network_device_clients c
+                 INNER JOIN network_devices d ON d.id = c.device_id
+                 WHERE c.mac = :m
+                 ORDER BY c.online DESC, c.last_seen_at DESC
+                 LIMIT 1'
+            );
+            $st->execute(array(':m' => $norm));
+            $hit = $st->fetch(PDO::FETCH_ASSOC);
+            if ($hit) {
+                return $hit;
+            }
+        }
+    } catch (Exception $e) {
     }
     return null;
 }

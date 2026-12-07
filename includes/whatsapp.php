@@ -500,6 +500,9 @@ function whatsapp_audience_mode($pdo, $userId)
         } catch (Exception $e) {
         }
     }
+    if (function_exists('portal_setup_ensure')) {
+        portal_setup_ensure($pdo);
+    }
     try {
         $st = $pdo->prepare('SELECT wa_audience FROM admin_users WHERE id = :id LIMIT 1');
         $st->execute(array(':id' => $userId));
@@ -508,6 +511,15 @@ function whatsapp_audience_mode($pdo, $userId)
         $raw = '';
     }
     if ($raw === 'subscribers' || $raw === 'agents' || $raw === 'both') {
+        try {
+            $stSet = $pdo->prepare('SELECT wa_aud_set FROM admin_users WHERE id = :id LIMIT 1');
+            $stSet->execute(array(':id' => $userId));
+            $set = $stSet->fetchColumn();
+            if ($set !== false && (string) $set === '0') {
+                return '';
+            }
+        } catch (Exception $eSet) {
+        }
         return $raw;
     }
     return $mode;

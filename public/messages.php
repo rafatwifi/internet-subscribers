@@ -1467,6 +1467,9 @@ $sendFilters = array(
                     <?php
                     $trow = $catalog[$tk];
                     $bodyVal = isset($trow['body']) ? (string) $trow['body'] : '';
+                    if (function_exists('portal_setup_apply_text')) {
+                        $bodyVal = portal_setup_apply_text($bodyVal);
+                    }
                     $bodyVal = str_replace('{link}', 'http://{ip}', $bodyVal);
                     if ($tk === 'device_watch_new') {
                         $bodyVal = preg_replace('/^[ \t]*\{state\}[ \t]*$/m', "🟢 *اشتغال*", $bodyVal);
@@ -1610,6 +1613,9 @@ $sendFilters = array(
                     }
                 }
                 $bodyVal = isset($trow['body']) ? (string) $trow['body'] : '';
+                if (function_exists('portal_setup_apply_text')) {
+                    $bodyVal = portal_setup_apply_text($bodyVal);
+                }
                 $labVal = isset($trow['label']) ? (string) $trow['label'] : $tk;
                 $tplOnCard = !array_key_exists('on', $trow) || !empty($trow['on']);
                 $searchCard = strtolower($tk . ' ' . $labVal . ' ' . $bodyVal);

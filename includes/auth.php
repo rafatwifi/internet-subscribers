@@ -3118,6 +3118,16 @@ function create_admin_user($pdo, $username, $displayName, $password, $role, $lin
             ));
         }
     }
+    if ($role === 'agent') {
+        try {
+            if (function_exists('portal_setup_ensure')) {
+                portal_setup_ensure($pdo);
+            }
+            $pdo->prepare('UPDATE admin_users SET setup_done = 0, wa_aud_set = 0 WHERE username = :u')
+                ->execute(array(':u' => $username));
+        } catch (Exception $e) {
+        }
+    }
     return 'ok';
 }
 

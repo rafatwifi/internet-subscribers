@@ -90,8 +90,40 @@ function render_header($title, $active = '', $subtitle = '', $titleAfter = '', $
     $name = isset($siteName) ? $siteName : 'WiFi-Net-SALES';
     $page = isset($_SERVER['PHP_SELF']) ? basename($_SERVER['PHP_SELF']) : 'index.php';
     $isEn = ($lang === 'en');
-    $settingsActive = ($active === 'settings' || $active === 'whatsapp' || $active === 'backup' || $active === 'users' || $active === 'schedule' || $active === 'my_sas');
     $adminNow = function_exists('current_admin') ? current_admin() : null;
+    $setupError = '';
+    if (!empty($_SESSION['setup_form_error'])) {
+        $setupError = (string) $_SESSION['setup_form_error'];
+        unset($_SESSION['setup_form_error']);
+    }
+    if ($adminNow && isset($pdo) && isset($_POST['setup_wizard']) && function_exists('portal_setup_save') && function_exists('verify_csrf') && verify_csrf(isset($_POST['csrf']) ? $_POST['csrf'] : '')) {
+        $setupUid = (int) $adminNow['id'];
+        $setupSkip = isset($_POST['setup_skip']) && (string) $_POST['setup_skip'] === '1';
+        if ($setupSkip) {
+            portal_setup_ensure($pdo);
+            $pdo->prepare('UPDATE admin_users SET setup_done = 1 WHERE id = :id')->execute(array(':id' => $setupUid));
+        } else {
+            $setupOk = portal_setup_save($pdo, $setupUid, array(
+                'display_name' => isset($_POST['setup_name']) ? $_POST['setup_name'] : '',
+                'brand_name' => isset($_POST['setup_brand']) ? $_POST['setup_brand'] : '',
+                'master_on' => isset($_POST['setup_master']) && (string) $_POST['setup_master'] === '1',
+                'master_pan' => isset($_POST['setup_pan']) ? $_POST['setup_pan'] : '',
+                'master_holder' => isset($_POST['setup_holder']) ? $_POST['setup_holder'] : '',
+            ), true);
+            if (!$setupOk) {
+                $setupError = $isEn ? 'Master needs at least 10 digits and the name on the card, or leave it off.' : 'الماستر يحتاج رقم حساب من 10 أرقام أو أكثر واسم الحامل، أو خلّه مطفي.';
+                $_GET['setup'] = '1';
+            }
+        }
+        if ($setupError === '' && function_exists('redirect')) {
+            $setupBack = isset($_POST['setup_back']) ? (string) $_POST['setup_back'] : 'index.php';
+            if (!preg_match('/^[A-Za-z0-9_]+\.php$/', $setupBack)) {
+                $setupBack = 'index.php';
+            }
+            redirect($setupBack);
+        }
+    }
+    $settingsActive = ($active === 'settings' || $active === 'whatsapp' || $active === 'backup' || $active === 'users' || $active === 'schedule' || $active === 'my_sas');
     $can = function ($p) {
         return function_exists('user_can') ? user_can($p) : true;
     };
@@ -1104,6 +1136,144 @@ function render_header($title, $active = '', $subtitle = '', $titleAfter = '', $
         echo ' app-bg-color';
     }
 ?>">
+<?php
+$setupRow = ($adminNow && isset($pdo) && function_exists('portal_setup_row')) ? portal_setup_row($pdo, (int) $adminNow['id']) : array();
+$setupForce = isset($_GET['setup']) && (string) $_GET['setup'] === '1';
+$setupDone = $setupRow && isset($setupRow['setup_done']) && (string) $setupRow['setup_done'] === '1';
+$setupEdit = $setupForce && $setupDone;
+$setupOpen = $adminNow && $setupRow && ($setupForce || !$setupDone);
+if ($setupOpen):
+    $setupName = isset($setupRow['display_name']) ? (string) $setupRow['display_name'] : '';
+    $setupBrand = isset($setupRow['brand_name']) ? (string) $setupRow['brand_name'] : '';
+    $setupPan = isset($setupRow['master_pan']) ? (string) $setupRow['master_pan'] : '';
+    $setupHolder = isset($setupRow['master_holder']) ? (string) $setupRow['master_holder'] : '';
+    $setupMaster = !empty($setupRow['master_on']);
+?>
+<div class="setup-veil" id="setupVeil">
+    <form class="setup-card<?php echo $setupEdit ? ' is-edit' : ''; ?>" method="post" id="setupForm"<?php echo $setupEdit ? ' data-edit="1"' : ''; ?>>
+        <input type="hidden" name="csrf" value="<?php echo e(function_exists('csrf_token') ? csrf_token() : ''); ?>">
+        <input type="hidden" name="setup_wizard" value="1">
+        <input type="hidden" name="setup_back" value="<?php echo e($page); ?>">
+        <input type="hidden" name="setup_master" id="setupMasterFlag" value="<?php echo $setupMaster ? '1' : '0'; ?>">
+        <div class="setup-top">
+            <div>
+                <b><?php echo e($setupEdit ? ($isEn ? 'Edit your details' : 'تعديل المعلومات') : ($isEn ? 'Set up your account' : 'تهيئة معلوماتك')); ?></b>
+                <small><?php echo e($setupEdit ? ($isEn ? 'Saved details. Change them and save.' : 'المعلومات المحفوظة. عدّلها واضغط حفظ.') : ($isEn ? 'Once, so messages are ready' : 'مرة وحدة حتى القوالب تصير جاهزة')); ?></small>
+            </div>
+            <div class="setup-dots" id="setupDots">
+                <i class="is-on"></i><i></i><i></i>
+            </div>
+        </div>
+        <?php if ($setupError !== ''): ?><p class="setup-err"><?php echo e($setupError); ?></p><?php endif; ?>
+        <section class="setup-step is-on" data-step="0">
+            <h3><?php echo e($isEn ? 'Your name' : 'اسمك'); ?></h3>
+            <p><?php echo e($isEn ? 'How should the portal greet you?' : 'شلون تحب البوابة تناديك؟'); ?></p>
+            <input name="setup_name" value="<?php echo e($setupName); ?>" placeholder="<?php echo e($isEn ? 'Your name' : 'اسمك'); ?>">
+        </section>
+        <section class="setup-step" data-step="1">
+            <h3><?php echo e($isEn ? 'Master card' : 'حساب الماستر'); ?></h3>
+            <p><?php echo e($isEn ? 'Optional. Used in payment messages.' : 'اختياري. ينزل برسائل التسديد.'); ?></p>
+            <label class="setup-switch"><input type="checkbox" id="setupMasterOn" <?php echo $setupMaster ? 'checked' : ''; ?>><span><?php echo e($isEn ? 'Enable master account' : 'تفعيل حساب الماستر'); ?></span></label>
+            <div id="setupMasterBox" <?php echo $setupMaster ? '' : 'hidden'; ?>>
+                <label><?php echo e($isEn ? 'Account number (10 digits or more)' : 'رقم الحساب (10 أرقام أو أكثر)'); ?></label>
+                <input class="ltr" name="setup_pan" id="setupPan" inputmode="numeric" maxlength="32" value="<?php echo e($setupPan); ?>" placeholder="0000000000">
+                <label><?php echo e($isEn ? 'Name on the card' : 'اسم حامل البطاقة كما هو'); ?></label>
+                <input name="setup_holder" id="setupHolder" value="<?php echo e($setupHolder); ?>">
+            </div>
+        </section>
+        <section class="setup-step" data-step="2">
+            <h3><?php echo e($isEn ? 'Office name' : 'اسم المكتب أو الشركة'); ?></h3>
+            <p><?php echo e($isEn ? 'This name appears to subscribers in your messages.' : 'هذا الاسم يظهر للمشترك داخل الرسائل بدل ما تعدل كل قالب.'); ?></p>
+            <input name="setup_brand" value="<?php echo e($setupBrand); ?>" placeholder="<?php echo e($isEn ? 'Office or company' : 'مكتب فلان أو اسم الشركة'); ?>">
+        </section>
+        <div class="setup-nav">
+            <?php if ($setupEdit): ?>
+            <a class="btn ghost" href="<?php echo e($page); ?>"><?php echo e($isEn ? 'Close' : 'إغلاق'); ?></a>
+            <?php else: ?>
+            <button type="button" class="btn ghost" id="setupPrev" hidden><?php echo e($isEn ? 'Back' : 'رجوع'); ?></button>
+            <button type="submit" class="btn ghost" name="setup_skip" value="1"><?php echo e($isEn ? 'Customize later' : 'تخصيص فيما بعد'); ?></button>
+            <?php endif; ?>
+            <button type="button" class="btn" id="setupNext"><?php echo e($setupEdit ? ($isEn ? 'Save changes' : 'حفظ التعديل') : ($isEn ? 'Next' : 'التالي')); ?></button>
+        </div>
+    </form>
+</div>
+<style>
+.setup-veil{position:fixed;inset:0;z-index:100080;background:rgba(15,23,42,.45);display:flex;align-items:center;justify-content:center;padding:16px}
+.setup-card{width:min(460px,100%);background:#fff;border-radius:22px;padding:22px 20px 16px;box-shadow:0 24px 60px rgba(15,23,42,.2);display:flex;flex-direction:column;gap:12px}
+.setup-top{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.setup-top b{display:block;font-size:18px}
+.setup-top small{color:#64748b;font-weight:700}
+.setup-dots{display:flex;gap:8px}
+.setup-dots i{width:12px;height:12px;border-radius:50%;background:#e2e8f0;display:block;transition:transform .25s,background .25s}
+.setup-dots i.is-on{background:#16a34a;transform:scale(1.25)}
+.setup-dots i.is-done{background:#86efac}
+.setup-step{display:none;animation:setupIn .28s ease}
+.setup-step.is-on{display:block}
+.setup-card.is-edit .setup-step{display:block;margin-bottom:8px}
+.setup-card.is-edit .setup-dots{display:none}
+.setup-step h3{margin:0 0 4px}
+.setup-step p{margin:0 0 10px;color:#64748b;font-weight:700;font-size:13px}
+.setup-step input{width:100%;min-height:44px;border:1px solid #e2e8f0;border-radius:12px;padding:0 12px;font:inherit;font-weight:700}
+.setup-switch{display:flex;align-items:center;gap:8px;font-weight:800;margin-bottom:8px}
+.setup-nav{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
+.setup-err{margin:0;color:#be123c;font-weight:800}
+@keyframes setupIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+</style>
+<script>
+(function () {
+  var form = document.getElementById('setupForm');
+  if (!form) return;
+  var editing = form.getAttribute('data-edit') === '1';
+  var steps = form.querySelectorAll('.setup-step');
+  var dots = document.querySelectorAll('#setupDots i');
+  var prev = document.getElementById('setupPrev');
+  var next = document.getElementById('setupNext');
+  var i = 0;
+  var master = document.getElementById('setupMasterOn');
+  var box = document.getElementById('setupMasterBox');
+  var flag = document.getElementById('setupMasterFlag');
+  function paint() {
+    for (var s = 0; s < steps.length; s++) steps[s].className = 'setup-step' + (s === i ? ' is-on' : '');
+    for (var d = 0; d < dots.length; d++) dots[d].className = d < i ? 'is-done' : (d === i ? 'is-on' : '');
+    if (prev) prev.hidden = i === 0;
+    if (next) next.textContent = i === steps.length - 1 ? '<?php echo $isEn ? 'Save' : 'حفظ'; ?>' : '<?php echo $isEn ? 'Next' : 'التالي'; ?>';
+  }
+  function syncMaster() {
+    var on = master && master.checked;
+    if (box) box.hidden = !on;
+    if (flag) flag.value = on ? '1' : '0';
+  }
+  if (master) master.addEventListener('change', syncMaster);
+  syncMaster();
+  function masterOk() {
+    if (!master || !master.checked) return true;
+    var pan = document.getElementById('setupPan');
+    var holder = document.getElementById('setupHolder');
+    var digits = pan ? String(pan.value || '').replace(/\D/g, '') : '';
+    if (pan) pan.value = digits;
+    if (digits.length < 10 || !holder || !String(holder.value || '').replace(/\s/g, '')) {
+      if (pan) pan.focus();
+      return false;
+    }
+    return true;
+  }
+  if (editing) {
+    if (next) next.addEventListener('click', function () {
+      if (!masterOk()) return;
+      form.submit();
+    });
+    return;
+  }
+  if (next) next.addEventListener('click', function () {
+    if (i === 1 && !masterOk()) return;
+    if (i < steps.length - 1) { i++; paint(); return; }
+    form.submit();
+  });
+  if (prev) prev.addEventListener('click', function () { if (i > 0) { i--; paint(); } });
+  paint();
+})();
+</script>
+<?php endif; ?>
 <?php if ($uiTheme === 'glass' && $glassBgSrc !== ''): ?>
 <div class="ui-glass-photo" style="background-image:url('<?php echo e($glassBgSrc); ?>')" aria-hidden="true"></div>
 <?php endif; ?>

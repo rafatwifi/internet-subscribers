@@ -776,6 +776,9 @@ function tpl_fill($template, $vars)
         }
         $out = str_replace(array('{' . $k . '}', '$' . $k), (string) $v, $out);
     }
+    if (function_exists('portal_setup_apply_text')) {
+        $out = portal_setup_apply_text($out);
+    }
     return $out;
 }
 

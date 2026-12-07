@@ -1085,6 +1085,9 @@ function user_apply_wa_pack_to_config(&$config, $pdo = null, $userId = 0)
     if (!$pdo && isset($GLOBALS['pdo'])) {
         $pdo = $GLOBALS['pdo'];
     }
+    if (function_exists('portal_setup_sync_pack')) {
+        portal_setup_sync_pack($pdo, (int) $userId);
+    }
     $pack = user_wa_pack_get($pdo, (int) $userId);
     if (!$pack) {
         return;
@@ -1313,6 +1316,12 @@ function saas_register_agent($pdo, $agencyName, $username, $displayName, $passwo
             ':ph' => $phone !== '' ? $phone : null,
         ));
         $userId = (int) $pdo->lastInsertId();
+        try {
+            portal_setup_ensure($pdo);
+            $pdo->prepare('UPDATE admin_users SET setup_done = 0, wa_aud_set = 0, brand_name = :b WHERE id = :id')
+                ->execute(array(':b' => ($agencyName !== '' ? $agencyName : $disp), ':id' => $userId));
+        } catch (Exception $eSet) {
+        }
         $pdo->prepare('UPDATE tenants SET owner_user_id = :u WHERE id = :id')
             ->execute(array(':u' => $userId, ':id' => $tenantId));
         $pdo->commit();
@@ -1727,6 +1736,245 @@ function saas_attach_parked_agency($pdo, $newTenantId, $oldTenantId)
     } catch (Exception $e) {
     }
     return true;
+}
+
+function portal_setup_ensure($pdo)
+{
+    if (!$pdo || !function_exists('tenants_ensure_column')) {
+        return;
+    }
+    tenants_ensure_column($pdo, 'admin_users', 'setup_done', 'TINYINT(1) NOT NULL DEFAULT 1');
+    tenants_ensure_column($pdo, 'admin_users', 'brand_name', 'VARCHAR(120) NOT NULL DEFAULT ""');
+    tenants_ensure_column($pdo, 'admin_users', 'master_on', 'TINYINT(1) NOT NULL DEFAULT 0');
+    tenants_ensure_column($pdo, 'admin_users', 'master_pan', 'VARCHAR(32) NOT NULL DEFAULT ""');
+    try {
+        $pdo->exec('ALTER TABLE admin_users MODIFY master_pan VARCHAR(32) NOT NULL DEFAULT ""');
+    } catch (Exception $e) {
+    }
+    tenants_ensure_column($pdo, 'admin_users', 'master_holder', 'VARCHAR(80) NOT NULL DEFAULT ""');
+    tenants_ensure_column($pdo, 'admin_users', 'wa_aud_set', 'TINYINT(1) NOT NULL DEFAULT 1');
+}
+
+function portal_setup_row($pdo, $userId = 0)
+{
+    portal_setup_ensure($pdo);
+    if ($userId <= 0 && function_exists('current_admin')) {
+        $me = current_admin();
+        $userId = $me ? (int) $me['id'] : 0;
+    }
+    $userId = (int) $userId;
+    if ($userId <= 0 || !$pdo) {
+        return array();
+    }
+    try {
+        $st = $pdo->prepare('SELECT id, display_name, username, setup_done, brand_name, master_on, master_pan, master_holder, wa_aud_set FROM admin_users WHERE id = :id LIMIT 1');
+        $st->execute(array(':id' => $userId));
+        $row = $st->fetch(PDO::FETCH_ASSOC);
+        return $row ? $row : array();
+    } catch (Exception $e) {
+        return array();
+    }
+}
+
+function portal_setup_text_for_row($text, $row)
+{
+    $text = (string) $text;
+    if (!is_array($row) || $text === '') {
+        return $text;
+    }
+    $brand = isset($row['brand_name']) ? trim((string) $row['brand_name']) : '';
+    if ($brand !== '') {
+        $text = str_replace(array('{company}', '{office}', 'شركة واي فاي'), $brand, $text);
+    }
+    if (empty($row['master_on'])) {
+        return $text;
+    }
+    $pan = preg_replace('/\D+/', '', isset($row['master_pan']) ? (string) $row['master_pan'] : '');
+    $holder = isset($row['master_holder']) ? trim((string) $row['master_holder']) : '';
+    $mentions = (strpos($text, 'ماستر') !== false || strpos($text, 'بطاقة') !== false || strpos($text, '{master_') !== false);
+    if (!$mentions) {
+        return $text;
+    }
+    if ($pan !== '') {
+        $text = str_replace('{master_account}', $pan, $text);
+        $text = preg_replace_callback('/^.*$/mu', function ($line) use ($pan) {
+            $one = $line[0];
+            if (!preg_match('/رقم|حساب|ماستر|بطاقة/u', $one)) {
+                return $one;
+            }
+            return preg_replace_callback('/\(\s*\d[\d\s]{8,40}\s*\)/u', function ($n) use ($pan) {
+                $digits = preg_replace('/\D+/', '', $n[0]);
+                if (strlen($digits) < 10 || strlen($digits) > 32) {
+                    return $n[0];
+                }
+                return '(' . $pan . ')';
+            }, $one);
+        }, $text);
+    }
+    if ($holder !== '') {
+        $text = str_replace('{master_name}', $holder, $text);
+        $text = preg_replace_callback('/^.*$/mu', function ($line) use ($holder) {
+            $one = $line[0];
+            if (!preg_match('/بطاقة|ماستر/u', $one)) {
+                return $one;
+            }
+            return preg_replace_callback('/(اسم\s*\()\s*[^)\r\n]{1,90}(\s*\))/u', function ($m) use ($holder) {
+                return $m[1] . $holder . $m[2];
+            }, $one);
+        }, $text);
+    }
+    if ($pan !== '' && strpos($text, 'ماستر') !== false && strpos($text, $pan) === false) {
+        $text .= "\nرقم الحساب: " . $pan;
+        if ($holder !== '') {
+            $text .= "\nاسم حامل البطاقة: " . $holder;
+        }
+    }
+    return $text;
+}
+
+function portal_setup_apply_text($text)
+{
+    $text = (string) $text;
+    if ($text === '' || !function_exists('current_admin')) {
+        return $text;
+    }
+    $me = current_admin();
+    if (!$me) {
+        return $text;
+    }
+    global $pdo;
+    $row = (isset($pdo) && $pdo) ? portal_setup_row($pdo, (int) $me['id']) : array();
+    return portal_setup_text_for_row($text, $row);
+}
+
+function portal_setup_sync_pack($pdo, $userId = 0)
+{
+    static $done = array();
+    if ((int) $userId <= 0 && function_exists('user_wa_pack_uid')) {
+        $userId = user_wa_pack_uid();
+    }
+    $userId = (int) $userId;
+    if ($userId <= 0 || !$pdo) {
+        return;
+    }
+    $row = portal_setup_row($pdo, $userId);
+    if (!$row) {
+        return;
+    }
+    $pan = preg_replace('/\D+/', '', isset($row['master_pan']) ? (string) $row['master_pan'] : '');
+    $holder = isset($row['master_holder']) ? trim((string) $row['master_holder']) : '';
+    $brand = isset($row['brand_name']) ? trim((string) $row['brand_name']) : '';
+    if (empty($row['master_on']) && $brand === '') {
+        return;
+    }
+    if ($pan === '' && $holder === '' && $brand === '') {
+        return;
+    }
+    $sig = $userId . '|' . $pan . '|' . $holder . '|' . $brand;
+    if (isset($done[$sig])) {
+        return;
+    }
+    $done[$sig] = true;
+    $pack = user_wa_pack_get($pdo, $userId);
+    if (!empty($pack['templates']) && is_array($pack['templates'])) {
+        $changed = false;
+        foreach ($pack['templates'] as $k => $tRow) {
+            if (!is_array($tRow) || !isset($tRow['body'])) {
+                continue;
+            }
+            $body = (string) $tRow['body'];
+            $new = portal_setup_text_for_row($body, $row);
+            if ($new !== $body) {
+                $pack['templates'][$k]['body'] = $new;
+                $changed = true;
+            }
+        }
+        if ($changed) {
+            user_wa_pack_save($pdo, $pack, $userId);
+        }
+    }
+    portal_setup_sync_tenant_templates($pdo, $userId, $row);
+}
+
+function portal_setup_sync_tenant_templates($pdo, $userId, $row)
+{
+    if (!$pdo || !function_exists('tenant_wa_templates_get') || !function_exists('tenant_wa_templates_save')) {
+        return;
+    }
+    try {
+        $st = $pdo->prepare('SELECT tenant_id FROM admin_users WHERE id = :id LIMIT 1');
+        $st->execute(array(':id' => (int) $userId));
+        $tid = (int) $st->fetchColumn();
+    } catch (Exception $e) {
+        return;
+    }
+    if ($tid <= 1) {
+        return;
+    }
+    $catalog = tenant_wa_templates_get($pdo, $tid);
+    if (!$catalog) {
+        return;
+    }
+    $changed = false;
+    foreach ($catalog as $k => $tRow) {
+        if (!is_array($tRow) || !isset($tRow['body'])) {
+            continue;
+        }
+        $body = (string) $tRow['body'];
+        $new = portal_setup_text_for_row($body, $row);
+        if ($new !== $body) {
+            $catalog[$k]['body'] = $new;
+            $changed = true;
+        }
+    }
+    if ($changed) {
+        tenant_wa_templates_save($pdo, $catalog, $tid);
+    }
+}
+
+function portal_setup_save($pdo, $userId, $fields, $done)
+{
+    portal_setup_ensure($pdo);
+    $userId = (int) $userId;
+    if ($userId <= 0 || !$pdo) {
+        return false;
+    }
+    $name = isset($fields['display_name']) ? trim((string) $fields['display_name']) : '';
+    $brand = isset($fields['brand_name']) ? trim((string) $fields['brand_name']) : '';
+    $masterOn = !empty($fields['master_on']) ? 1 : 0;
+    $pan = preg_replace('/\D+/', '', isset($fields['master_pan']) ? (string) $fields['master_pan'] : '');
+    $holder = isset($fields['master_holder']) ? trim((string) $fields['master_holder']) : '';
+    if ($masterOn) {
+        if (strlen($pan) < 10 || strlen($pan) > 32 || $holder === '') {
+            return false;
+        }
+    } else {
+        $pan = '';
+        $holder = '';
+    }
+    try {
+        $sql = 'UPDATE admin_users SET setup_done = :done, brand_name = :b, master_on = :mo, master_pan = :pan, master_holder = :mh';
+        $bind = array(
+            ':done' => $done ? 1 : 0,
+            ':b' => $brand,
+            ':mo' => $masterOn,
+            ':pan' => $pan,
+            ':mh' => $holder,
+            ':id' => $userId,
+        );
+        if ($name !== '') {
+            $sql .= ', display_name = :dn';
+            $bind[':dn'] = $name;
+        }
+        $sql .= ' WHERE id = :id';
+        $pdo->prepare($sql)->execute($bind);
+        if (function_exists('portal_setup_sync_pack')) {
+            portal_setup_sync_pack($pdo, $userId);
+        }
+        return true;
+    } catch (Exception $e) {
+        return false;
+    }
 }
 
 function saas_mark_expired_tenants($pdo)
