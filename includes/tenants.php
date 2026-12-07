@@ -1189,6 +1189,8 @@ function user_apply_wa_pack_to_config(&$config, $pdo = null, $userId = 0)
         'device_watch_up' => 'device_watch_up',
         'device_watch_down' => 'device_watch_down',
         'device_watch_new' => 'device_watch_new',
+        'device_watch_site_down' => 'device_watch_site_down',
+        'device_watch_site_up' => 'device_watch_site_up',
     );
     $config['wa_cases'] = array();
     $config['wa_case_issues'] = array();
@@ -1318,8 +1320,16 @@ function saas_register_agent($pdo, $agencyName, $username, $displayName, $passwo
         $userId = (int) $pdo->lastInsertId();
         try {
             portal_setup_ensure($pdo);
+            if (function_exists('ensure_admin_users_table')) {
+                ensure_admin_users_table($pdo);
+            }
             $pdo->prepare('UPDATE admin_users SET setup_done = 0, wa_aud_set = 0, brand_name = :b WHERE id = :id')
                 ->execute(array(':b' => ($agencyName !== '' ? $agencyName : $disp), ':id' => $userId));
+            try {
+                $pdo->prepare('UPDATE admin_users SET wa_notify = 0 WHERE id = :id')
+                    ->execute(array(':id' => $userId));
+            } catch (Exception $eWa) {
+            }
         } catch (Exception $eSet) {
         }
         $pdo->prepare('UPDATE tenants SET owner_user_id = :u WHERE id = :id')
@@ -1381,6 +1391,33 @@ function saas_reject_tenant($pdo, $tenantId)
             ->execute(array(':id' => $tenantId));
         $pdo->prepare('UPDATE admin_users SET is_active = 0 WHERE tenant_id = :t')
             ->execute(array(':t' => $tenantId));
+        return true;
+    } catch (Exception $e) {
+        return false;
+    }
+}
+
+function saas_resume_tenant($pdo, $tenantId)
+{
+    $tenantId = (int) $tenantId;
+    if ($tenantId <= 1) {
+        return false;
+    }
+    $row = function_exists('tenant_row') ? tenant_row($pdo, $tenantId) : null;
+    if (!$row) {
+        return false;
+    }
+    $now = time();
+    $sub = !empty($row['subscription_expires_at']) ? strtotime((string) $row['subscription_expires_at']) : 0;
+    $trial = !empty($row['trial_ends_at']) ? strtotime((string) $row['trial_ends_at']) : 0;
+    $end = $sub > $trial ? $sub : $trial;
+    $active = ($end >= $now) ? 1 : 0;
+    $status = $active ? 'active' : 'expired';
+    try {
+        $pdo->prepare('UPDATE tenants SET status = :s, is_active = :a WHERE id = :id')
+            ->execute(array(':s' => $status, ':a' => $active, ':id' => $tenantId));
+        $pdo->prepare('UPDATE admin_users SET is_active = :a WHERE tenant_id = :t AND role = "admin"')
+            ->execute(array(':a' => $active, ':t' => $tenantId));
         return true;
     } catch (Exception $e) {
         return false;

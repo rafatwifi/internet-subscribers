@@ -445,6 +445,45 @@ function agent_price_tree_model($pdo, $pool, $homeId)
             }
         }
     }
+    foreach ($sasParent as $sasId => $sasPid) {
+        $sasId = (int) $sasId;
+        if ($sasId <= 0 || isset($portalBySas[$sasId])) {
+            continue;
+        }
+        $cur = $sasId;
+        $hit = false;
+        for ($hop = 0; $hop < 24 && $cur > 0; $hop++) {
+            if (isset($portalBySas[$cur]) && (int) $portalBySas[$cur] > 0) {
+                $hit = true;
+                break;
+            }
+            if (!isset($sasParent[$cur])) {
+                break;
+            }
+            $nxt = (int) $sasParent[$cur];
+            if ($nxt === $cur) {
+                break;
+            }
+            $cur = $nxt;
+        }
+        if (!$hit) {
+            continue;
+        }
+        $vid = -100000 - $sasId;
+        $nm = isset($sasNameOf[$sasId]) ? (string) $sasNameOf[$sasId] : ('#' . $sasId);
+        $rows[$vid] = array(
+            'id' => $vid,
+            'username' => $nm,
+            'display_name' => $nm,
+            'role' => 'agent',
+            'is_active' => 1,
+            'sas_manager_id' => $sasId,
+            'reports_to_user_id' => 0,
+            'virtual_sas' => 1,
+        );
+        $sasOf[$vid] = $sasId;
+        $portalBySas[$sasId] = $vid;
+    }
     $systemId = -1;
     $parentOf = array();
     $needSystem = false;
@@ -466,7 +505,7 @@ function agent_price_tree_model($pdo, $pool, $homeId)
                 }
                 if (isset($portalBySas[$pSas])) {
                     $pId = (int) $portalBySas[$pSas];
-                    if ($pId > 0 && $pId !== $id && isset($rows[$pId])) {
+                    if ($pId !== 0 && $pId !== $id && isset($rows[$pId])) {
                         $parent = $pId;
                         break;
                     }
@@ -619,6 +658,7 @@ function agent_price_tree_render($rows, $kids, $id, $agentId, $homeId, $isEn, $d
     }
     $r = $rows[$id];
     $isSystem = !empty($r['system_group']);
+    $isVirtual = !empty($r['virtual_sas']);
     $label = $isSystem ? 'System' : agent_price_sas_label($pdo, $r);
     if ($label === '') {
         $label = '#' . $id;
@@ -641,6 +681,10 @@ function agent_price_tree_render($rows, $kids, $id, $agentId, $homeId, $isEn, $d
     if ($isSystem) {
         echo '<span class="ag-hit ag-system">';
         echo '<span class="ag-label">System</span>';
+        echo '</span></div>';
+    } elseif ($isVirtual) {
+        echo '<span class="ag-hit ag-virtual">';
+        echo '<span class="ag-label">' . e($label) . '</span>';
         echo '</span></div>';
     } else {
         echo '<a class="ag-hit" href="agent_prices.php?agent=' . $id . '">';
@@ -1460,6 +1504,7 @@ render_header($isEn ? 'Package prices' : 'تسعير الباقات', 'agent_pri
     .ag-twist svg { width: 14px; height: 14px; transition: transform .15s ease; }
     .ag-twist[data-open="0"] svg { transform: rotate(-90deg); }
     .ag-dot::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: #cbd5e1; }
+    .ag-virtual { cursor: default; }
     .ag-hit {
       display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0;
       text-decoration: none; color: inherit; padding: 8px 6px; min-height: 40px;

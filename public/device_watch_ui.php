@@ -334,7 +334,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $pref['user_id'] = $uid;
         $sent = false;
         $watchMsg = '';
-        $wantSend = $isNewDev && ($pref['group_jid'] !== '' || $phoneJson);
+        $hasGroups = false;
+        foreach ($targets as $oneTarget) {
+            if (is_array($oneTarget) && !empty($oneTarget['id'])) {
+                $hasGroups = true;
+                break;
+            }
+        }
+        $wantSend = $isNewDev && ($hasGroups || $phoneJson || !empty($pref['group_jid']));
         if ($wantSend) {
             if (empty($pref['active'])) {
                 $pdo->prepare('UPDATE device_watch_pref SET active = 1 WHERE tenant_id = :t AND user_id = :u')
@@ -355,7 +362,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
         if ($isNewDev && $wantSend && $watchMsg !== '' && !$sent) {
-            flash('error', $isEn ? 'Device saved. WhatsApp was not sent — turn alerts on and pick the group' : 'الجهاز انحفظ. الواتساب ما انرسل — فعّل الإشعار واختر الكروب');
+            flash('error', $isEn ? 'Device saved. The message did not reach the group' : 'الجهاز انحفظ. الرسالة ما وصلت للكروب');
         } elseif ($isNewDev && !$wantSend) {
             flash('error', $isEn ? 'Device saved. WhatsApp was not sent — turn alerts on and pick the group' : 'الجهاز انحفظ. الواتساب ما انرسل — فعّل الإشعار واختر الكروب');
         } else {
@@ -1007,7 +1014,7 @@ a.name, button.name{ font-weight:800; color:#1d4ed8; background:none; border:0; 
                 }
                 ?>
                 <td><span class="dw-idx"><input type="checkbox" class="dw-pick" form="dwAct" name="ids[]" value="<?php echo (int) $r['id']; ?>" data-on="<?php echo !empty($r['enabled']) ? '1' : '0'; ?>" data-interval="<?php echo e(device_watch_interval_text($rowInterval)); ?>" data-timeout="<?php echo (int) $rowTimeout; ?>" data-phone="<?php $rowPhones = device_watch_device_phones($r); echo e($rowPhones ? $rowPhones[0] : ''); ?>" data-groups="<?php echo e(implode(',', $rowGroupIds)); ?>" data-group-names="<?php echo e(implode('، ', $rowGroupNames)); ?>"><span><?php echo (int) $n; ?></span></span></td>
-                <td><button type="button" class="name dw-log-open" data-id="<?php echo (int) $r['id']; ?>"><?php echo e($r['name']); ?></button></td>
+                <td><a class="name" href="devices.php?tab=watch&edit=<?php echo (int) $r['id']; ?>"><?php echo e($r['name']); ?></a></td>
                 <td class="ip"><a class="ip-go" href="http://<?php echo e($r['ip']); ?>" target="_blank" rel="noopener"><?php echo e($r['ip']); ?></a></td>
                 <td><span class="dw-live <?php echo $stCls === 'on' ? 'is-on' : ($stCls === 'off' ? 'is-off' : ''); ?>" data-st="<?php echo (int) $r['id']; ?>"><b><?php echo $stCls === 'on' ? '🟢' : ($stCls === 'off' ? '🔴' : '⚪'); ?></b> <em><?php echo $stCls === 'on' ? 'Live' : ($stCls === 'off' ? 'Down' : '—'); ?></em><?php if ($seen !== ''): ?><small><?php echo e($seen); ?></small><?php endif; ?></span></td>
                 <td>

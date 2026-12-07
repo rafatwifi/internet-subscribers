@@ -43,9 +43,11 @@ function settings_defaults()
         'tpl_schedule_cut' => "السلام عليكم {name}\nتم قطع الإنترنت بسبب عدم تسديد الديون غير المسددة والبالغة {debt}\nبعد تجاوز أيام السماح ({grace} يوم).\nيرجى التسديد لإعادة الخدمة.",
         'tpl_account_created' => "تم إنشاء الحساب\nالاسم: {name}\nاليوزرنيم: {username}\nالباقة: {package}",
         'tpl_auto_activate_on' => "مرحباً {name}\nتم تفعيل خدمة التفعيل التلقائي لخطك\nنتمنى لك تجربة مميزة",
-        'tpl_device_watch_up' => "🟢 *اشتغال*\n*{name}*\n{site}\nhttp://{ip}\n{time}",
-        'tpl_device_watch_down' => "🔴 *انطفاء*\n*{name}*\n{site}\nhttp://{ip}\n{time}",
-        'tpl_device_watch_new' => "📡 *جهاز جديد*\n*{name}*\n{site}\nhttp://{ip}\n🟢 *اشتغال*",
+        'tpl_device_watch_up' => "🟢 *بطاقة اشتغال*\nالجهاز: *{name}*\nالسايت: *{site}*\nالنوع: *{kind}*\nالرابط: {link}\nالوقت: {time}",
+        'tpl_device_watch_down' => "🔴 *بطاقة انطفاء*\nالجهاز: *{name}*\nالسايت: *{site}*\nالنوع: *{kind}*\nالرابط: {link}\nالوقت: {time}",
+        'tpl_device_watch_new' => "📡 *بطاقة جهاز جديد*\nالجهاز: *{name}*\nالسايت: *{site}*\nالنوع: *{kind}*\nالرابط: {link}\nالحالة: 🟢 *اشتغال*",
+        'tpl_device_watch_site_down' => "🔴 *السايت خارج الخدمة*\nالسايت: *{site}*\nعدد الأجهزة: *{count}*\nالأجهزة: {devices}\nالوقت: {time}",
+        'tpl_device_watch_site_up' => "🟢 *السايت رجع للخدمة*\nالسايت: *{site}*\nعدد الأجهزة: *{count}*\nالأجهزة: {devices}\nالوقت: {time}",
         'wa_case_device_watch_up' => 'device_watch_up',
         'wa_case_device_watch_down' => 'device_watch_down',
         'wa_case_device_watch_new' => 'device_watch_new',
@@ -474,6 +476,8 @@ function wa_legacy_tpl_field_map()
         'device_watch_up' => 'tpl_device_watch_up',
         'device_watch_down' => 'tpl_device_watch_down',
         'device_watch_new' => 'tpl_device_watch_new',
+        'device_watch_site_down' => 'tpl_device_watch_site_down',
+        'device_watch_site_up' => 'tpl_device_watch_site_up',
     );
 }
 
@@ -483,15 +487,23 @@ function wa_device_watch_seeds($lang = 'ar')
     return array(
         'device_watch_up' => array(
             'label' => $en ? 'Device is up' : 'اشتغال جهاز',
-            'body' => "🟢 *اشتغال*\n*{name}*\n{site}\nhttp://{ip}\n{time}",
+            'body' => "🟢 *بطاقة اشتغال*\nالجهاز: *{name}*\nالسايت: *{site}*\nالنوع: *{kind}*\nالرابط: {link}\nالوقت: {time}",
         ),
         'device_watch_down' => array(
             'label' => $en ? 'Device is down' : 'انطفاء جهاز',
-            'body' => "🔴 *انطفاء*\n*{name}*\n{site}\nhttp://{ip}\n{time}",
+            'body' => "🔴 *بطاقة انطفاء*\nالجهاز: *{name}*\nالسايت: *{site}*\nالنوع: *{kind}*\nالرابط: {link}\nالوقت: {time}",
         ),
         'device_watch_new' => array(
             'label' => $en ? 'New watched device' : 'جهاز جديد',
-            'body' => "📡 *جهاز جديد*\n*{name}*\n{site}\nhttp://{ip}\n🟢 *اشتغال*",
+            'body' => "📡 *بطاقة جهاز جديد*\nالجهاز: *{name}*\nالسايت: *{site}*\nالنوع: *{kind}*\nالرابط: {link}\nالحالة: 🟢 *اشتغال*",
+        ),
+        'device_watch_site_down' => array(
+            'label' => $en ? 'Site is down' : 'السايت خارج الخدمة',
+            'body' => "🔴 *السايت خارج الخدمة*\nالسايت: *{site}*\nعدد الأجهزة: *{count}*\nالأجهزة: {devices}\nالوقت: {time}",
+        ),
+        'device_watch_site_up' => array(
+            'label' => $en ? 'Site is back' : 'السايت رجع للخدمة',
+            'body' => "🟢 *السايت رجع للخدمة*\nالسايت: *{site}*\nعدد الأجهزة: *{count}*\nالأجهزة: {devices}\nالوقت: {time}",
         ),
     );
 }
@@ -517,6 +529,8 @@ function wa_default_template_labels($lang = 'ar')
         'device_watch_up' => $en ? 'Device is up' : 'اشتغال جهاز',
         'device_watch_down' => $en ? 'Device is down' : 'انطفاء جهاز',
         'device_watch_new' => $en ? 'New watched device' : 'جهاز جديد',
+        'device_watch_site_down' => $en ? 'Site is down' : 'السايت خارج الخدمة',
+        'device_watch_site_up' => $en ? 'Site is back' : 'السايت رجع للخدمة',
     );
 }
 
@@ -720,6 +734,8 @@ function apply_settings_to_config($config, $settings)
         'device_watch_up' => 'device_watch_up',
         'device_watch_down' => 'device_watch_down',
         'device_watch_new' => 'device_watch_new',
+        'device_watch_site_down' => 'device_watch_site_down',
+        'device_watch_site_up' => 'device_watch_site_up',
     );
     $config['wa_cases'] = array();
     $config['wa_case_issues'] = array();

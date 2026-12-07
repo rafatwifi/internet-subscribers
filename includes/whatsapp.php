@@ -3913,6 +3913,8 @@ function wa_case_labels($lang = 'ar')
         'device_watch_up' => $en ? 'Device is up' : 'اشتغال جهاز',
         'device_watch_down' => $en ? 'Device is down' : 'انطفاء جهاز',
         'device_watch_new' => $en ? 'New watched device' : 'جهاز جديد',
+        'device_watch_site_down' => $en ? 'Site is down' : 'السايت خارج الخدمة',
+        'device_watch_site_up' => $en ? 'Site is back' : 'السايت رجع للخدمة',
         'card_transfer' => $en ? 'Card transfer to an agent' : 'تحويل كروت لوكيل',
         'card_pull' => $en ? 'Pull cards from an agent' : 'سحب كروت من وكيل',
         'auto_activate_on' => $en ? 'Auto-activate enabled' : 'تفعيل التجديد التلقائي',
@@ -4124,6 +4126,24 @@ function wa_system_cases($lang = 'ar')
                         : 'عند إضافة جهاز. النص فوق الصفحة، عدّله هناك. أضف {state} فقط إذا تريد سطر الاشتغال أو الانطفاء.',
                     'required' => false,
                 ),
+                array(
+                    'key' => 'device_watch_site_down',
+                    'label' => isset($labels['device_watch_site_down']) ? $labels['device_watch_site_down'] : ($en ? 'Site is down' : 'السايت خارج الخدمة'),
+                    'vars' => '{site} {count} {devices} {time}',
+                    'hint' => $en
+                        ? 'One red card when every device on a site is down. {count} is how many. {devices} lists their names.'
+                        : 'بطاقة حمراء واحدة إذا كل أجهزة السايت طفت. {count} عددها. {devices} أسماؤها.',
+                    'required' => false,
+                ),
+                array(
+                    'key' => 'device_watch_site_up',
+                    'label' => isset($labels['device_watch_site_up']) ? $labels['device_watch_site_up'] : ($en ? 'Site is back' : 'السايت رجع للخدمة'),
+                    'vars' => '{site} {count} {devices} {time}',
+                    'hint' => $en
+                        ? 'One green card when every device on that site is back.'
+                        : 'بطاقة خضراء واحدة إذا كل أجهزة السايت رجعت تشتغل.',
+                    'required' => false,
+                ),
             ),
         ),
     );
@@ -4133,7 +4153,8 @@ function wa_case_optional($case)
 {
     return $case === 'card_transfer' || $case === 'card_pull'
         || $case === 'account_created' || $case === 'auto_activate_on' || $case === 'phone_added'
-        || $case === 'device_watch_up' || $case === 'device_watch_down' || $case === 'device_watch_new';
+        || $case === 'device_watch_up' || $case === 'device_watch_down' || $case === 'device_watch_new'
+        || $case === 'device_watch_site_down' || $case === 'device_watch_site_up';
 }
 
 function wa_case_issue_message($issue, $caseLabel, $lang = 'ar')
@@ -4213,6 +4234,8 @@ function wa_case_template_key($config, $case)
         'device_watch_up' => 'device_watch_up',
         'device_watch_down' => 'device_watch_down',
         'device_watch_new' => 'device_watch_new',
+        'device_watch_site_down' => 'device_watch_site_down',
+        'device_watch_site_up' => 'device_watch_site_up',
     );
     return isset($fallback[$case]) ? $fallback[$case] : $case;
 }

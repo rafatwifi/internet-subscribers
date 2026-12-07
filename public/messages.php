@@ -1416,17 +1416,37 @@ $sendFilters = array(
         }
         $usedBy[$tk][] = $ck;
     }
-    $commonVars = '{name} {package} {qty} {price} {total} {debt} {from} {to} {amount} {month} {notes} {days} {days_passed} {remaining} {grace} {site} {ip} {link} {time} {state} {kind}';
-    $dwTplOrder = array('device_watch_new', 'device_watch_up', 'device_watch_down');
+    $commonVars = '{name} {package} {qty} {price} {total} {debt} {from} {to} {amount} {month} {notes} {days} {days_passed} {remaining} {grace} {site} {ip} {link} {time} {state} {kind} {count} {devices}';
+    $dwTplOrder = array('device_watch_new', 'device_watch_up', 'device_watch_down', 'device_watch_site_down', 'device_watch_site_up');
     $dwTplOn = !function_exists('devices_system_is_on') || devices_system_is_on();
     if (function_exists('wa_device_watch_seeds')) {
+        $dwLegacy = array(
+            'device_watch_up' => array(
+                "🟢 *اشتغال*\n*{name}*\n{site}\nhttp://{ip}\n{time}",
+                "🟢 *اشتغال*\n*{name}*\n{site}\n{link}\n{time}",
+            ),
+            'device_watch_down' => array(
+                "🔴 *انطفاء*\n*{name}*\n{site}\nhttp://{ip}\n{time}",
+                "🔴 *انطفاء*\n*{name}*\n{site}\n{link}\n{time}",
+            ),
+            'device_watch_new' => array(
+                "📡 *جهاز جديد*\n*{name}*\n{site}\nhttp://{ip}\n🟢 *اشتغال*",
+                "📡 *جهاز جديد*\n*{name}*\n{site}\n{link}\n🟢 *اشتغال*",
+            ),
+        );
         foreach (wa_device_watch_seeds($lang) as $sk => $srow) {
-            if (!isset($catalog[$sk]) || !is_array($catalog[$sk]) || trim((string) $catalog[$sk]['body']) === '') {
+            $curBody = (isset($catalog[$sk]['body'])) ? str_replace(array("\r\n", "\r"), "\n", trim((string) $catalog[$sk]['body'])) : '';
+            $isLegacy = isset($dwLegacy[$sk]) && in_array($curBody, $dwLegacy[$sk], true);
+            if (!isset($catalog[$sk]) || !is_array($catalog[$sk]) || $curBody === '' || $isLegacy) {
+                $keptOn = (isset($catalog[$sk]) && is_array($catalog[$sk]) && array_key_exists('on', $catalog[$sk])) ? $catalog[$sk]['on'] : null;
                 $catalog[$sk] = array(
-                    'label' => $srow['label'],
+                    'label' => (isset($catalog[$sk]['label']) && !$isLegacy) ? $catalog[$sk]['label'] : $srow['label'],
                     'body' => $srow['body'],
                     'builtin' => true,
                 );
+                if ($keptOn !== null) {
+                    $catalog[$sk]['on'] = $keptOn;
+                }
             }
         }
     }

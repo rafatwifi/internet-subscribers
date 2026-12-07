@@ -1624,7 +1624,86 @@ function portal_sas_manager_tree_file($tenantId = 0)
     return dirname(__DIR__) . '/storage/sas_manager_tree_t' . $tenantId . '.json';
 }
 
-/** شجرة مدراء الساس: id واسم والأب. تتحدث مرة باليوم حتى ما نسأل السيرفر بكل صفحة */
+function portal_sync_users_from_sas_tree($pdo, $tenantId, $nodes)
+{
+    $tenantId = (int) $tenantId;
+    if ($tenantId <= 1 || !$pdo || !is_array($nodes) || !$nodes) {
+        return;
+    }
+    $byName = array();
+    $parentOf = array();
+    foreach ($nodes as $node) {
+        if (!is_array($node)) {
+            continue;
+        }
+        $id = isset($node['id']) ? (int) $node['id'] : 0;
+        $name = isset($node['username']) ? strtolower(trim((string) $node['username'])) : '';
+        if ($id <= 0 || $name === '') {
+            continue;
+        }
+        $byName[$name] = $id;
+        $parentOf[$id] = isset($node['parent_id']) ? (int) $node['parent_id'] : 0;
+    }
+    if (!$byName) {
+        return;
+    }
+    try {
+        $st = $pdo->prepare(
+            'SELECT id, username, display_name, sas_manager_id FROM admin_users
+             WHERE tenant_id = :t AND role IN ("admin", "agent", "group_manager")'
+        );
+        $st->execute(array(':t' => $tenantId));
+        $users = $st->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Exception $e) {
+        return;
+    }
+    $sidOf = array();
+    $portalBySas = array();
+    foreach ($users as $user) {
+        $uid = (int) $user['id'];
+        $un = strtolower(trim((string) $user['username']));
+        $dn = strtolower(trim((string) $user['display_name']));
+        $sid = 0;
+        if ($un !== '' && isset($byName[$un])) {
+            $sid = (int) $byName[$un];
+        } elseif ($dn !== '' && isset($byName[$dn])) {
+            $sid = (int) $byName[$dn];
+        }
+        if ($sid <= 0) {
+            continue;
+        }
+        $sidOf[$uid] = $sid;
+        $portalBySas[$sid] = $uid;
+        if ((int) $user['sas_manager_id'] !== $sid) {
+            try {
+                $pdo->prepare('UPDATE admin_users SET sas_manager_id = :s WHERE id = :id')
+                    ->execute(array(':s' => $sid, ':id' => $uid));
+            } catch (Exception $e) {
+            }
+        }
+    }
+    foreach ($sidOf as $uid => $sid) {
+        $cur = isset($parentOf[$sid]) ? (int) $parentOf[$sid] : 0;
+        $boss = 0;
+        for ($hop = 0; $hop < 24 && $cur > 0; $hop++) {
+            if (isset($portalBySas[$cur]) && (int) $portalBySas[$cur] !== (int) $uid) {
+                $boss = (int) $portalBySas[$cur];
+                break;
+            }
+            $cur = isset($parentOf[$cur]) ? (int) $parentOf[$cur] : 0;
+        }
+        if ($boss <= 0) {
+            continue;
+        }
+        try {
+            $pdo->prepare('UPDATE admin_users SET reports_to_user_id = :r WHERE id = :id')
+                ->execute(array(':r' => $boss, ':id' => (int) $uid));
+        } catch (Exception $e) {
+        }
+    }
+}
+
+/** شجرة مدراء الساس: id واسم والأب. تتحدث من الساس كل دقيقتين. */
 function portal_sas_manager_tree($pdo)
 {
     static $memo = null;
@@ -1644,7 +1723,7 @@ function portal_sas_manager_tree($pdo)
         }
     }
     $treeVer = isset($treeVer) ? (int) $treeVer : 0;
-    $treeFresh = ($saved && $treeVer >= 4 && $age >= 0 && $age < 86400);
+    $treeFresh = ($saved && $treeVer >= 5 && $age >= 0 && $age < 120);
     if ($treeFresh || (!empty($GLOBALS['portal_sas_tree_no_fetch']) && $saved && $treeVer >= 4)) {
         $memo = $saved;
         return $memo;
@@ -1655,7 +1734,9 @@ function portal_sas_manager_tree($pdo)
         if (!is_dir($dir)) {
             @mkdir($dir, 0755, true);
         }
-        @file_put_contents($file, json_encode(array('v' => 4, 'at' => time(), 'rows' => $fresh)));
+        @file_put_contents($file, json_encode(array('v' => 5, 'at' => time(), 'rows' => $fresh)));
+        $syncTid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 0;
+        portal_sync_users_from_sas_tree($pdo, $syncTid, $fresh);
         $memo = $fresh;
         return $memo;
     }
@@ -1685,11 +1766,15 @@ function portal_sas_manager_parent_from_detail($one, $selfId)
             continue;
         }
         $cands = array();
-        if (isset($bag['parent_id']) && is_numeric($bag['parent_id'])) {
-            $cands[] = (int) $bag['parent_id'];
+        foreach (array('parent_id', 'owner_id', 'manager_id') as $pk) {
+            if (isset($bag[$pk]) && is_numeric($bag[$pk])) {
+                $cands[] = (int) $bag[$pk];
+            }
         }
-        if (isset($bag['parent']) && is_array($bag['parent']) && isset($bag['parent']['id']) && is_numeric($bag['parent']['id'])) {
-            $cands[] = (int) $bag['parent']['id'];
+        foreach (array('parent', 'owner', 'manager') as $nk) {
+            if (isset($bag[$nk]) && is_array($bag[$nk]) && isset($bag[$nk]['id']) && is_numeric($bag[$nk]['id'])) {
+                $cands[] = (int) $bag[$nk]['id'];
+            }
         }
         foreach ($cands as $p) {
             if ($p === $selfId) {
@@ -1772,11 +1857,23 @@ function portal_sas_manager_tree_fetch($pdo)
                 continue;
             }
             $parentId = 0;
-            if (isset($m['parent_id']) && is_numeric($m['parent_id']) && (int) $m['parent_id'] > 0) {
-                $parentId = (int) $m['parent_id'];
+            foreach (array('parent_id', 'owner_id', 'manager_id') as $pk) {
+                if ($parentId <= 0 && isset($m[$pk]) && is_numeric($m[$pk]) && (int) $m[$pk] > 0) {
+                    $parentId = (int) $m[$pk];
+                }
             }
-            if ($parentId <= 0 && isset($m['parent']) && is_array($m['parent']) && !empty($m['parent']['id'])) {
-                $parentId = (int) $m['parent']['id'];
+            foreach (array('parent', 'owner', 'manager') as $nk) {
+                if ($parentId <= 0 && isset($m[$nk]) && is_array($m[$nk]) && !empty($m[$nk]['id'])) {
+                    $parentId = (int) $m[$nk]['id'];
+                }
+                if ($parentName === '' && isset($m[$nk]) && is_array($m[$nk])) {
+                    foreach (array('username', 'name') as $nk2) {
+                        if (!empty($m[$nk][$nk2]) && !is_array($m[$nk][$nk2])) {
+                            $parentName = trim((string) $m[$nk][$nk2]);
+                            break;
+                        }
+                    }
+                }
             }
             if ($parentId === $id) {
                 $parentId = 0;
@@ -1803,20 +1900,41 @@ function portal_sas_manager_tree_fetch($pdo)
         $start += $length;
     }
     if ($out && function_exists('set_time_limit')) {
-        @set_time_limit(180);
+        @set_time_limit(90);
     }
     $memoDir = dirname(__DIR__) . '/storage/cache';
     if ($out && !is_dir($memoDir)) {
         @mkdir($memoDir, 0775, true);
+    }
+    $knownParents = array();
+    $treeFile = portal_sas_manager_tree_file();
+    if (is_file($treeFile)) {
+        $prevRaw = json_decode((string) @file_get_contents($treeFile), true);
+        if (is_array($prevRaw) && isset($prevRaw['rows']) && is_array($prevRaw['rows'])) {
+            foreach ($prevRaw['rows'] as $prevNode) {
+                if (!is_array($prevNode) || empty($prevNode['id'])) {
+                    continue;
+                }
+                $knownParents[(int) $prevNode['id']] = isset($prevNode['parent_id']) ? (int) $prevNode['parent_id'] : 0;
+            }
+        }
     }
     foreach ($out as $i => $node) {
         $id = (int) $node['id'];
         if ($id <= 0) {
             continue;
         }
+        $listParent = isset($node['parent_id']) ? (int) $node['parent_id'] : 0;
         $memo = $memoDir . '/mgr_parent_' . $id . '.txt';
+        if ($listParent > 0) {
+            $out[$i]['parent_id'] = $listParent;
+            @file_put_contents($memo, (string) $listParent);
+            continue;
+        }
+        $isNew = !isset($knownParents[$id]);
         $detail = null;
-        if (is_file($memo) && (time() - (int) @filemtime($memo)) < 604800) {
+        $memoFresh = is_file($memo) && (time() - (int) @filemtime($memo)) < 900;
+        if (!$isNew && $memoFresh) {
             $cached = trim((string) @file_get_contents($memo));
             if ($cached !== '' && (int) $cached > 0) {
                 $detail = (int) $cached;
@@ -1829,7 +1947,7 @@ function portal_sas_manager_tree_fetch($pdo)
                 @file_put_contents($memo, (string) (int) $detail);
             }
         }
-        if ($detail !== null) {
+        if ($detail !== null && (int) $detail > 0) {
             $out[$i]['parent_id'] = (int) $detail;
             $out[$i]['parent_locked'] = 1;
         }
@@ -1865,7 +1983,7 @@ function portal_sas_manager_tree_fetch($pdo)
         }
     }
     foreach ($out as $i => $node) {
-        if (!empty($node['parent_locked']) || (int) $node['parent_id'] > 0) {
+        if ((int) $node['parent_id'] > 0) {
             continue;
         }
         $pn = strtolower(trim((string) $node['parent_name']));

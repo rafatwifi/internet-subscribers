@@ -2103,7 +2103,15 @@ body.nav-pending .nav-progress { display: block; }
     el.appendChild(span);
     el.appendChild(btn);
     document.body.appendChild(el);
-    if (window.placeCornerToast) window.placeCornerToast(el);
+    el.style.setProperty('position', 'fixed', 'important');
+    el.style.setProperty('z-index', '100050', 'important');
+    el.style.setProperty('top', '50%', 'important');
+    el.style.setProperty('left', '50%', 'important');
+    el.style.setProperty('right', 'auto', 'important');
+    el.style.setProperty('bottom', 'auto', 'important');
+    el.style.setProperty('transform', 'translate(-50%, -50%)', 'important');
+    el.style.setProperty('width', 'min(420px, calc(100vw - 24px))', 'important');
+    el.style.setProperty('text-align', 'center', 'important');
   }
   function clearWaToast() {
     var old = document.getElementById('waLinkToast');
