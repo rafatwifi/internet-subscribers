@@ -2843,7 +2843,16 @@ window.DEBT_ENTRY = {
         <h3 id="payFloatTitle"><?php echo e(t('pay_debts')); ?></h3>
         <p class="meta" id="payFloatWho" style="margin:0 0 10px"></p>
         <div class="pay-float-amt" id="payFloatAmt"></div>
-        <label class="toggle" style="margin:14px 0">
+        <p class="meta" id="payFloatDue" style="margin:0 0 8px"></p>
+        <label class="toggle" style="margin:10px 0">
+            <input type="checkbox" id="payPartToggle">
+            <span class="toggle-ui" aria-hidden="true"></span>
+            <span class="toggle-text"><?php echo e($lang === 'en' ? 'Part of the amount' : 'جزء من المبلغ'); ?></span>
+        </label>
+        <div id="payPartBox" hidden style="margin:0 0 10px">
+            <input class="ltr" type="number" id="payPartAmt" min="1" step="1" inputmode="numeric" placeholder="<?php echo e($lang === 'en' ? 'Amount to pay' : 'المبلغ المراد تسديده'); ?>" style="width:100%;min-height:44px;border:1px solid #e2e8f0;border-radius:12px;padding:0 12px;font:inherit;font-weight:800;text-align:center">
+        </div>
+        <label class="toggle" style="margin:10px 0">
             <input type="checkbox" id="payAutoToggle" checked>
             <span class="toggle-ui" aria-hidden="true"></span>
             <span class="toggle-text"><?php echo e($lang === 'en' ? 'Send WhatsApp' : 'إرسال واتساب'); ?></span>
@@ -2963,6 +2972,10 @@ window.DEBT_ENTRY = {
   var box = document.getElementById('payFloat');
   var who = document.getElementById('payFloatWho');
   var amtEl = document.getElementById('payFloatAmt');
+  var dueEl = document.getElementById('payFloatDue');
+  var partTog = document.getElementById('payPartToggle');
+  var partBox = document.getElementById('payPartBox');
+  var partAmt = document.getElementById('payPartAmt');
   var tog = document.getElementById('payAutoToggle');
   var form = document.getElementById('payConfirmForm');
   var subEl = document.getElementById('payConfirmSub');
@@ -2988,16 +3001,35 @@ window.DEBT_ENTRY = {
     pending = { sub: opts.sub || '', amount: amount, name: opts.name || '' };
     if (who) who.textContent = pending.name;
     if (amtEl) amtEl.textContent = fmt(amount);
+    if (dueEl) dueEl.textContent = (<?php echo json_encode($lang === 'en' ? 'Due' : 'المطلوب'); ?>) + ': ' + fmt(amount);
+    if (partTog) partTog.checked = false;
+    if (partBox) partBox.hidden = true;
+    if (partAmt) partAmt.value = '';
     if (tog) tog.checked = true;
     if (box) box.classList.remove('hidden');
   };
+  if (partTog) {
+    partTog.addEventListener('change', function () {
+      if (partBox) partBox.hidden = !partTog.checked;
+      if (partTog.checked && partAmt) partAmt.focus();
+    });
+  }
   var okBtn = document.getElementById('payFloatOk');
   var cancelBtn = document.getElementById('payFloatCancel');
   if (okBtn) {
     okBtn.addEventListener('click', function () {
       if (!pending || !form) return;
+      var payNow = pending.amount;
+      if (partTog && partTog.checked) {
+        payNow = parseFloat(partAmt && partAmt.value ? partAmt.value : '0') || 0;
+        if (!(payNow > 0)) {
+          alert(<?php echo json_encode($lang === 'en' ? 'Type the amount' : 'اكتب المبلغ'); ?>);
+          return;
+        }
+        if (payNow > pending.amount) payNow = pending.amount;
+      }
       if (subEl) subEl.value = pending.sub;
-      if (amtIn) amtIn.value = String(Math.round(pending.amount));
+      if (amtIn) amtIn.value = String(Math.round(payNow));
       if (waEl) waEl.value = (tog && tog.checked) ? '1' : '0';
       form.submit();
     });

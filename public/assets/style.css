@@ -3653,8 +3653,14 @@ th.status-cell {
 }
 .cell-edit.wa-box.is-ok {
   animation: none;
-  border-color: #16a34a;
-  box-shadow: 0 0 0 2px rgba(22, 163, 74, .22);
+  border-color: transparent;
+  box-shadow: none;
+}
+.wa-phone-ok {
+  display: inline-block;
+  margin-inline-start: 4px;
+  color: #16a34a;
+  font-weight: 800;
 }
 .cell-edit.wa-box.is-bad {
   animation: none;

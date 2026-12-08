@@ -106,6 +106,7 @@ function render_header($title, $active = '', $subtitle = '', $titleAfter = '', $
             $setupOk = portal_setup_save($pdo, $setupUid, array(
                 'display_name' => isset($_POST['setup_name']) ? $_POST['setup_name'] : '',
                 'brand_name' => isset($_POST['setup_brand']) ? $_POST['setup_brand'] : '',
+                'activity_name' => isset($_POST['setup_activity']) ? $_POST['setup_activity'] : '',
                 'master_on' => isset($_POST['setup_master']) && (string) $_POST['setup_master'] === '1',
                 'master_pan' => isset($_POST['setup_pan']) ? $_POST['setup_pan'] : '',
                 'master_holder' => isset($_POST['setup_holder']) ? $_POST['setup_holder'] : '',
@@ -1185,6 +1186,8 @@ if ($setupOpen):
             <h3><?php echo e($isEn ? 'Office name' : 'اسم المكتب أو الشركة'); ?></h3>
             <p><?php echo e($isEn ? 'This name appears to subscribers in your messages.' : 'هذا الاسم يظهر للمشترك داخل الرسائل بدل ما تعدل كل قالب.'); ?></p>
             <input name="setup_brand" value="<?php echo e($setupBrand); ?>" placeholder="<?php echo e($isEn ? 'Office or company' : 'مكتب فلان أو اسم الشركة'); ?>">
+            <label style="display:block;margin-top:10px"><?php echo e($isEn ? 'Business activity' : 'نشاط المكتب'); ?></label>
+            <input name="setup_activity" value="<?php echo e(isset($setupRow['activity_name']) ? $setupRow['activity_name'] : ''); ?>" placeholder="<?php echo e($isEn ? 'What the office does' : 'مثلاً خدمات إنترنت'); ?>">
         </section>
         <div class="setup-nav">
             <?php if ($setupEdit): ?>
@@ -1219,6 +1222,77 @@ if ($setupOpen):
 .setup-err{margin:0;color:#be123c;font-weight:800}
 @keyframes setupIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 </style>
+<?php endif; ?>
+<?php
+$infoMissing = array();
+$infoRemindOff = $setupRow && !empty($setupRow['info_remind_off']);
+$onDash = ($page === 'index.php' || $active === 'dashboard');
+if ($onDash && $adminNow && $setupRow && !$setupOpen && !$infoRemindOff) {
+    $infoBrand = isset($setupRow['brand_name']) ? trim((string) $setupRow['brand_name']) : '';
+    $infoAct = isset($setupRow['activity_name']) ? trim((string) $setupRow['activity_name']) : '';
+    $infoPan = preg_replace('/\D+/', '', isset($setupRow['master_pan']) ? (string) $setupRow['master_pan'] : '');
+    $infoHolder = isset($setupRow['master_holder']) ? trim((string) $setupRow['master_holder']) : '';
+    $infoMaster = !empty($setupRow['master_on']) && $infoPan !== '' && $infoHolder !== '';
+    if (!$infoMaster) {
+        $infoMissing[] = $isEn ? 'Master card' : 'معلومات الماستر';
+    }
+    if ($infoAct === '') {
+        $infoMissing[] = $isEn ? 'Activity' : 'معلومات النشاط';
+    }
+    if ($infoBrand === '') {
+        $infoMissing[] = $isEn ? 'Company name' : 'اسم الشركة';
+    }
+}
+if ($infoMissing):
+?>
+<style>
+.setup-veil{position:fixed;inset:0;z-index:100080;background:rgba(15,23,42,.55);display:flex;align-items:center;justify-content:center;padding:16px}
+.setup-card{width:min(460px,100%);background:#fff;border-radius:22px;padding:22px 20px 16px;box-shadow:0 24px 60px rgba(15,23,42,.28);display:flex;flex-direction:column;gap:12px}
+.setup-switch{display:flex;align-items:center;gap:8px;font-weight:800;margin-bottom:8px}
+.setup-nav{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
+</style>
+<div class="setup-veil" id="infoRemindVeil" role="dialog" aria-modal="true">
+    <form class="setup-card" method="post" id="infoRemindForm">
+        <input type="hidden" name="csrf" value="<?php echo e(function_exists('csrf_token') ? csrf_token() : ''); ?>">
+        <input type="hidden" name="info_remind_skip" value="1">
+        <input type="hidden" name="info_remind_back" value="index.php">
+        <b style="font-size:18px"><?php echo e($isEn ? 'Complete your details' : 'تذكير: كمّل معلوماتك'); ?></b>
+        <p class="meta" style="margin:0"><?php echo e($isEn ? 'These are still empty, so messages show ******.' : 'هذي لسه فاضية، والرسائل تطلع مكانها ******.'); ?></p>
+        <ul style="margin:0;padding-inline-start:18px;font-weight:800">
+            <?php foreach ($infoMissing as $miss): ?><li><?php echo e($miss); ?></li><?php endforeach; ?>
+        </ul>
+        <label class="setup-switch"><input type="checkbox" name="info_remind_off" value="1"><span><?php echo e($isEn ? 'Don\'t remind me again' : 'عدم التذكير مرة أخرى'); ?></span></label>
+        <div class="setup-nav">
+            <button class="btn ghost" type="button" id="infoRemindClose"><?php echo e($isEn ? 'Close' : 'إغلاق'); ?></button>
+            <a class="btn" href="profile.php?setup=1"><?php echo e($isEn ? 'Fill in' : 'ملء المعلومات'); ?></a>
+        </div>
+    </form>
+</div>
+<script>
+(function () {
+  var veil = document.getElementById('infoRemindVeil');
+  var btn = document.getElementById('infoRemindClose');
+  var form = document.getElementById('infoRemindForm');
+  if (!veil) return;
+  try { document.body.appendChild(veil); } catch (e) {}
+  document.body.style.overflow = 'hidden';
+  function closeRemind() {
+    var box = form ? form.querySelector('input[name="info_remind_off"]') : null;
+    if (box && box.checked && form) { form.submit(); return; }
+    veil.style.display = 'none';
+    document.body.style.overflow = '';
+  }
+  if (btn) btn.addEventListener('click', closeRemind);
+  veil.addEventListener('click', function (e) {
+    if (e.target === veil) closeRemind();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && veil.style.display !== 'none') closeRemind();
+  });
+})();
+</script>
+<?php endif; ?>
+<?php if ($setupOpen): ?>
 <script>
 (function () {
   var form = document.getElementById('setupForm');

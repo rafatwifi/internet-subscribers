@@ -356,7 +356,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($phone !== '') {
             $chkPhone = function_exists('whatsapp_check_number')
                 ? whatsapp_check_number(isset($config['whatsapp']) ? $config['whatsapp'] : array(), $phone)
-                : array('exists' => false);
+                : array('success' => false, 'exists' => false);
+            if (empty($chkPhone['success'])) {
+                flash('error', $isEn ? 'Could not verify the WhatsApp number' : 'ما قدرنا نتحقق من رقم الواتساب');
+                redirect('agents.php');
+            }
             if (empty($chkPhone['exists'])) {
                 flash('error', $isEn ? 'This number has no WhatsApp' : 'لا يتوفر واتساب بهذا الرقم');
                 redirect('agents.php');
@@ -1331,7 +1335,8 @@ render_header($accOnly ? ($isEn ? 'Accountant' : 'المحاسب') : ($isEn ? 'A
                     <?php endif; endif; ?>
                 </select>
                 <input name="password" type="password" minlength="4" placeholder="<?php echo e($isEn ? 'New password' : 'رمز جديد'); ?>" style="max-width:140px">
-                <input name="phone" value="<?php echo e(isset($a['phone']) ? $a['phone'] : ''); ?>" placeholder="<?php echo e($isEn ? 'Phone' : 'الهاتف'); ?>" style="max-width:140px">
+                <input class="js-agent-phone ltr" name="phone" value="<?php echo e(isset($a['phone']) ? $a['phone'] : ''); ?>" placeholder="<?php echo e($isEn ? 'WhatsApp number' : 'رقم الواتساب'); ?>" style="max-width:140px">
+                <span class="js-agent-wa" style="font-weight:800;color:#15803d"></span>
                 <label class="toggle" style="margin:0">
                     <input type="checkbox" name="is_active" value="1" <?php echo $active ? 'checked' : ''; ?>>
                     <span class="toggle-ui" aria-hidden="true"></span>
@@ -2211,4 +2216,46 @@ render_header($accOnly ? ($isEn ? 'Accountant' : 'المحاسب') : ($isEn ? 'A
     </script>
 </div>
 <?php echo $agentsStockScript; ?>
+<script>
+(function () {
+  function paint(input, ok) {
+    var mark = input && input.nextElementSibling;
+    if (!mark || !mark.classList || !mark.classList.contains('js-agent-wa')) return;
+    if (ok === true) {
+      mark.style.color = '#15803d';
+      mark.textContent = '✓ تم التحقق';
+    } else if (ok === false) {
+      mark.style.color = '#be123c';
+      mark.textContent = 'لا يوجد واتساب';
+    } else {
+      mark.textContent = '';
+    }
+  }
+  function check(input) {
+    var digits = String(input.value || '').replace(/\D/g, '');
+    if (digits.length < 10) { paint(input, null); return; }
+    var mark = input.nextElementSibling;
+    if (mark) { mark.style.color = '#64748b'; mark.textContent = 'يتحقق…'; }
+    fetch('wa_proxy.php?action=check&phone=' + encodeURIComponent(digits) + '&_=' + Date.now(), { credentials: 'same-origin', cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (!d || !d.success) { paint(input, null); return; }
+        paint(input, d.exists !== false);
+      })
+      .catch(function () { paint(input, null); });
+  }
+  var nodes = document.querySelectorAll('.js-agent-phone');
+  for (var i = 0; i < nodes.length; i++) {
+    (function (input) {
+      var wait = null;
+      input.addEventListener('input', function () {
+        clearTimeout(wait);
+        wait = setTimeout(function () { check(input); }, 450);
+      });
+      input.addEventListener('blur', function () { check(input); });
+      if (String(input.value || '').replace(/\D/g, '').length >= 10) check(input);
+    })(nodes[i]);
+  }
+})();
+</script>
 <?php render_footer(); ?>

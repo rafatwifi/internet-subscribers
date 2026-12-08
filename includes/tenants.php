@@ -1789,6 +1789,8 @@ function portal_setup_ensure($pdo)
     } catch (Exception $e) {
     }
     tenants_ensure_column($pdo, 'admin_users', 'master_holder', 'VARCHAR(80) NOT NULL DEFAULT ""');
+    tenants_ensure_column($pdo, 'admin_users', 'activity_name', 'VARCHAR(120) NOT NULL DEFAULT ""');
+    tenants_ensure_column($pdo, 'admin_users', 'info_remind_off', 'TINYINT(1) NOT NULL DEFAULT 0');
     tenants_ensure_column($pdo, 'admin_users', 'wa_aud_set', 'TINYINT(1) NOT NULL DEFAULT 1');
 }
 
@@ -1804,7 +1806,7 @@ function portal_setup_row($pdo, $userId = 0)
         return array();
     }
     try {
-        $st = $pdo->prepare('SELECT id, display_name, username, setup_done, brand_name, master_on, master_pan, master_holder, wa_aud_set FROM admin_users WHERE id = :id LIMIT 1');
+        $st = $pdo->prepare('SELECT id, display_name, username, setup_done, brand_name, activity_name, master_on, master_pan, master_holder, info_remind_off, wa_aud_set FROM admin_users WHERE id = :id LIMIT 1');
         $st->execute(array(':id' => $userId));
         $row = $st->fetch(PDO::FETCH_ASSOC);
         return $row ? $row : array();
@@ -1820,52 +1822,32 @@ function portal_setup_text_for_row($text, $row)
         return $text;
     }
     $brand = isset($row['brand_name']) ? trim((string) $row['brand_name']) : '';
-    if ($brand !== '') {
-        $text = str_replace(array('{company}', '{office}', 'شركة واي فاي'), $brand, $text);
-    }
-    if (empty($row['master_on'])) {
-        return $text;
-    }
+    $blank = '******';
+    $company = ($brand !== '') ? $brand : $blank;
+    $text = str_replace(array('{company}', '{office}'), $company, $text);
     $pan = preg_replace('/\D+/', '', isset($row['master_pan']) ? (string) $row['master_pan'] : '');
     $holder = isset($row['master_holder']) ? trim((string) $row['master_holder']) : '';
-    $mentions = (strpos($text, 'ماستر') !== false || strpos($text, 'بطاقة') !== false || strpos($text, '{master_') !== false);
-    if (!$mentions) {
-        return $text;
-    }
-    if ($pan !== '') {
-        $text = str_replace('{master_account}', $pan, $text);
-        $text = preg_replace_callback('/^.*$/mu', function ($line) use ($pan) {
-            $one = $line[0];
-            if (!preg_match('/رقم|حساب|ماستر|بطاقة/u', $one)) {
-                return $one;
-            }
-            return preg_replace_callback('/\(\s*\d[\d\s]{8,40}\s*\)/u', function ($n) use ($pan) {
+    $masterOn = !empty($row['master_on']) && $pan !== '';
+    $panShow = $masterOn ? $pan : $blank;
+    $holderShow = ($masterOn && $holder !== '') ? $holder : $blank;
+    $text = str_replace(array('{master_account}', '{master_name}'), array($panShow, $holderShow), $text);
+    $text = preg_replace_callback('/^.*$/mu', function ($line) use ($panShow, $holderShow, $company, $brand) {
+        $one = $line[0];
+        if (preg_match('/رقم|حساب|ماستر|بطاقة/u', $one)) {
+            $one = preg_replace_callback('/\(\s*(?:-|\d[\d\s]{8,40})\s*\)/u', function ($n) use ($panShow) {
                 $digits = preg_replace('/\D+/', '', $n[0]);
-                if (strlen($digits) < 10 || strlen($digits) > 32) {
+                if ($digits !== '' && (strlen($digits) < 10 || strlen($digits) > 32)) {
                     return $n[0];
                 }
-                return '(' . $pan . ')';
+                return '(' . $panShow . ')';
             }, $one);
-        }, $text);
-    }
-    if ($holder !== '') {
-        $text = str_replace('{master_name}', $holder, $text);
-        $text = preg_replace_callback('/^.*$/mu', function ($line) use ($holder) {
-            $one = $line[0];
-            if (!preg_match('/بطاقة|ماستر/u', $one)) {
-                return $one;
-            }
-            return preg_replace_callback('/(اسم\s*\()\s*[^)\r\n]{1,90}(\s*\))/u', function ($m) use ($holder) {
-                return $m[1] . $holder . $m[2];
-            }, $one);
-        }, $text);
-    }
-    if ($pan !== '' && strpos($text, 'ماستر') !== false && strpos($text, $pan) === false) {
-        $text .= "\nرقم الحساب: " . $pan;
-        if ($holder !== '') {
-            $text .= "\nاسم حامل البطاقة: " . $holder;
+            $one = preg_replace('/(اسم\s*\()\s*[^)\r\n]{0,90}(\s*\))/u', '$1' . $holderShow . '$2', $one);
         }
-    }
+        if (preg_match('/^\s*(?:شركة\s+\S|-\s*لخدمات|-|\*{3,})\s*$/u', $one) && strpos($one, '{') === false && !preg_match('/تم |مرحبا|السلام|مبلغ|كارت|تحويل/u', $one)) {
+            return $company;
+        }
+        return $one;
+    }, $text);
     return $text;
 }
 
@@ -1901,13 +1883,7 @@ function portal_setup_sync_pack($pdo, $userId = 0)
     $pan = preg_replace('/\D+/', '', isset($row['master_pan']) ? (string) $row['master_pan'] : '');
     $holder = isset($row['master_holder']) ? trim((string) $row['master_holder']) : '';
     $brand = isset($row['brand_name']) ? trim((string) $row['brand_name']) : '';
-    if (empty($row['master_on']) && $brand === '') {
-        return;
-    }
-    if ($pan === '' && $holder === '' && $brand === '') {
-        return;
-    }
-    $sig = $userId . '|' . $pan . '|' . $holder . '|' . $brand;
+    $sig = $userId . '|' . $pan . '|' . $holder . '|' . $brand . '|' . (empty($row['master_on']) ? '0' : '1');
     if (isset($done[$sig])) {
         return;
     }
@@ -1978,6 +1954,7 @@ function portal_setup_save($pdo, $userId, $fields, $done)
     }
     $name = isset($fields['display_name']) ? trim((string) $fields['display_name']) : '';
     $brand = isset($fields['brand_name']) ? trim((string) $fields['brand_name']) : '';
+    $activity = isset($fields['activity_name']) ? trim((string) $fields['activity_name']) : '';
     $masterOn = !empty($fields['master_on']) ? 1 : 0;
     $pan = preg_replace('/\D+/', '', isset($fields['master_pan']) ? (string) $fields['master_pan'] : '');
     $holder = isset($fields['master_holder']) ? trim((string) $fields['master_holder']) : '';
@@ -1990,10 +1967,11 @@ function portal_setup_save($pdo, $userId, $fields, $done)
         $holder = '';
     }
     try {
-        $sql = 'UPDATE admin_users SET setup_done = :done, brand_name = :b, master_on = :mo, master_pan = :pan, master_holder = :mh';
+        $sql = 'UPDATE admin_users SET setup_done = :done, brand_name = :b, activity_name = :act, master_on = :mo, master_pan = :pan, master_holder = :mh';
         $bind = array(
             ':done' => $done ? 1 : 0,
             ':b' => $brand,
+            ':act' => $activity,
             ':mo' => $masterOn,
             ':pan' => $pan,
             ':mh' => $holder,

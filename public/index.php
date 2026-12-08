@@ -717,6 +717,11 @@ $profitMonth = (float) $pdo->query(
      JOIN subscribers s ON s.id = i.subscriber_id
      WHERE i.status = 'paid' AND i.paid_at >= " . $pdo->quote($monthStart) . " AND i.paid_at < " . $pdo->quote($monthEnd) . $agentScope
 )->fetchColumn();
+$dashMe = function_exists('current_admin') ? current_admin() : null;
+$dashMeId = $dashMe ? (int) $dashMe['id'] : 0;
+if ($dashMeId > 0 && function_exists('card_outgoing_profit_total')) {
+    $profitMonth += (float) card_outgoing_profit_total($pdo, $dashMeId, $monthStart);
+}
 $salesMonth = (float) $pdo->query(
     "SELECT COALESCE(SUM(sub.monthly_price),0) FROM subscriptions sub
      JOIN subscribers s ON s.id = sub.subscriber_id

@@ -9496,7 +9496,7 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
     function clearPhoneWaMarks(el) {
       var td = el && el.closest ? el.closest('td') : null;
       if (!td) return null;
-      var old = td.querySelectorAll('.wa-miss, .wa-check-spin, .wa-box-note');
+      var old = td.querySelectorAll('.wa-miss, .wa-check-spin, .wa-box-note, .wa-phone-ok');
       for (var i = 0; i < old.length; i++) {
         if (old[i].parentNode) old[i].parentNode.removeChild(old[i]);
       }
@@ -9536,7 +9536,11 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
             else if (window.showCornerToast) window.showCornerToast(noWaTxt, 'error');
             return;
           }
-          paintPhoneBox(el, 'is-ok');
+          if (el.classList) el.classList.remove('wa-box', 'is-checking', 'is-ok', 'is-bad');
+          var okMark = document.createElement('span');
+          okMark.className = 'wa-phone-ok';
+          okMark.textContent = '✓';
+          td.appendChild(okMark);
         })
         .catch(function () {
           if (el.classList) el.classList.remove('wa-box', 'is-checking');

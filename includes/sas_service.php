@@ -1014,9 +1014,13 @@ function sas_extend_one_day($pdo, $config, $username, $sendWa = true, $forceProf
         if ($ptsOk && $ptsVal !== null && (float) $ptsVal < 1) {
             return array(false, 'النقاط التشجيعية غير كافية (المتوفر: ' . $ptsVal . ')');
         }
-        $testRes = method_exists($api, 'extendUserService')
-            ? $api->extendUserService($userId, $extendProfile, 'reward_points')
-            : array();
+        if (method_exists($api, 'activateUserCredit')) {
+            $testRes = $api->activateUserCredit($username, $extendProfile, 1, $userId, 'reward_points');
+        } elseif (method_exists($api, 'extendUserService')) {
+            $testRes = $api->extendUserService($userId, $extendProfile, 'reward_points');
+        } else {
+            $testRes = array();
+        }
         $after = $api->getUserById($userId);
         if (isset($after['data']) && is_array($after['data']) && !isset($after['username'])) {
             $after = $after['data'];
@@ -1039,7 +1043,8 @@ function sas_extend_one_day($pdo, $config, $username, $sendWa = true, $forceProf
             }
             $st = (is_array($testRes) && isset($testRes['status'])) ? (int) $testRes['status'] : 0;
             $low = strtolower($hint);
-            if ($hint !== '' && $hint !== 'خطأ SAS غير معروف' && $hint !== 'استجابة SAS غير متوقعة') {
+            if ($hint !== '' && $hint !== 'خطأ SAS غير معروف' && $hint !== 'استجابة SAS غير متوقعة'
+                && strpos($hint, '404') === false && strpos($hint, 'المسار غير موجود') === false) {
                 return array(false, $hint);
             }
             if ($ptsOk && $ptsVal !== null && (float) $ptsVal < 1) {

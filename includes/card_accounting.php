@@ -100,6 +100,97 @@ function card_transfer_profit($wholesalePrice, $agentPrice, $qty)
     return ($a - $w) * $q;
 }
 
+/** تكلفة صاحب الصفحة لهذه الفئة: السعر اللي يدفعه هو، مو سعر البيع. */
+function card_sender_package_cost($pdo, $userId, $profileName, $profileId = 0)
+{
+    $userId = (int) $userId;
+    if ($userId <= 0 || !$pdo || !function_exists('account_package_rates')) {
+        return 0.0;
+    }
+    $rates = account_package_rates($pdo, $userId, $profileName, (int) $profileId);
+    if (!empty($rates['found']) && (float) $rates['cost'] > 0) {
+        return (float) $rates['cost'];
+    }
+    if (!function_exists('agent_card_prices_list')) {
+        return 0.0;
+    }
+    $want = function_exists('card_price_soft_key') ? card_price_soft_key($profileName) : strtolower(trim((string) $profileName));
+    $pid = (int) $profileId;
+    foreach (agent_card_prices_list($pdo, $userId) as $row) {
+        $rowName = isset($row['profile_name']) ? (string) $row['profile_name'] : '';
+        $soft = function_exists('card_price_soft_key') ? card_price_soft_key($rowName) : strtolower(trim($rowName));
+        $rowPid = isset($row['profile_id']) ? (int) $row['profile_id'] : 0;
+        if ($want === '' || ($soft !== $want && !($pid > 0 && $rowPid === $pid))) {
+            continue;
+        }
+        $w = isset($row['wholesale_price']) ? (float) $row['wholesale_price'] : 0;
+        if ($w > 0) {
+            return $w;
+        }
+    }
+    return 0.0;
+}
+
+/** ربح التحويل = سعر البيع ناقص تكلفة المرسل. إذا السعر القديم انحفظ مساوي للتكلفة الغلط، نرجّع الفرق الصح. */
+function card_transfer_show_profit($pdo, $row)
+{
+    if (!is_array($row)) {
+        return 0.0;
+    }
+    $qty = isset($row['qty']) ? (int) $row['qty'] : 0;
+    $sell = isset($row['agent_price']) ? (float) $row['agent_price'] : 0;
+    $storedW = isset($row['wholesale_price']) ? (float) $row['wholesale_price'] : 0;
+    $fromId = isset($row['from_agent_id']) ? (int) $row['from_agent_id'] : 0;
+    $name = isset($row['profile_name']) ? (string) $row['profile_name'] : '';
+    $pid = isset($row['profile_id']) ? (int) $row['profile_id'] : 0;
+    $cost = card_sender_package_cost($pdo, $fromId, $name, $pid);
+    if ($cost > 0 && $sell > $cost) {
+        return ($sell - $cost) * $qty;
+    }
+    return ($sell - $storedW) * $qty;
+}
+
+function card_outgoing_profit_total($pdo, $userId, $since = '')
+{
+    $userId = (int) $userId;
+    if ($userId <= 0 || !$pdo) {
+        return 0.0;
+    }
+    ensure_card_accounting_tables($pdo);
+    $since = trim((string) $since);
+    $sinceSql = '';
+    $bind = array(':a' => $userId, ':b' => $userId);
+    if ($since !== '') {
+        $sinceSql = ' AND created_at >= :since';
+        $bind[':since'] = $since;
+    }
+    try {
+        $st = $pdo->prepare(
+            'SELECT from_agent_id, to_agent_id, profile_id, profile_name, qty, wholesale_price, agent_price, return_of_id
+             FROM agent_card_transfers
+             WHERE (from_agent_id = :a OR to_agent_id = :b)
+               AND (xfer_state IS NULL OR xfer_state = "" OR xfer_state = "done")' . $sinceSql
+        );
+        $st->execute($bind);
+        $rows = $st->fetchAll();
+    } catch (Exception $e) {
+        return 0.0;
+    }
+    $sum = 0.0;
+    foreach ($rows as $row) {
+        $profit = card_transfer_show_profit($pdo, $row);
+        $ret = !empty($row['return_of_id']);
+        $fromId = isset($row['from_agent_id']) ? (int) $row['from_agent_id'] : 0;
+        $toId = isset($row['to_agent_id']) ? (int) $row['to_agent_id'] : 0;
+        if (!$ret && $fromId === $userId) {
+            $sum += $profit;
+        } elseif ($ret && $toId === $userId) {
+            $sum -= $profit;
+        }
+    }
+    return $sum;
+}
+
 function card_stock_row_key($profileId, $profileName)
 {
     $profileId = (int) $profileId;
@@ -2120,7 +2211,7 @@ function card_accounting_dashboard($pdo, $agentUserId)
         'stock' => $stock,
         'transfers' => $incoming,
         'payments_total' => $paid,
-        'profit_total' => (float) $incoming['profit_total'],
+        'profit_total' => card_outgoing_profit_total($pdo, $agentUserId),
         'remaining' => $remaining,
     );
 }

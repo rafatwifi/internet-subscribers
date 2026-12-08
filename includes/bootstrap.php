@@ -236,6 +236,27 @@ if (is_file($tenantsFile)) {
     require_once $tenantsFile;
 }
 if (!empty($_SESSION['admin_logged_in'])
+    && isset($_POST['info_remind_skip'])
+    && function_exists('portal_setup_ensure')
+    && function_exists('current_admin')
+    && function_exists('verify_csrf')
+    && verify_csrf(isset($_POST['csrf']) ? $_POST['csrf'] : '')) {
+    $remindMe = current_admin();
+    if ($remindMe && !empty($remindMe['id']) && !empty($_POST['info_remind_off'])) {
+        portal_setup_ensure($pdo);
+        try {
+            $pdo->prepare('UPDATE admin_users SET info_remind_off = 1 WHERE id = :id')
+                ->execute(array(':id' => (int) $remindMe['id']));
+        } catch (Exception $eRemind) {
+        }
+    }
+    $remindBack = isset($_POST['info_remind_back']) ? (string) $_POST['info_remind_back'] : 'index.php';
+    if (!preg_match('/^[A-Za-z0-9_]+\.php$/', $remindBack)) {
+        $remindBack = 'index.php';
+    }
+    redirect($remindBack);
+}
+if (!empty($_SESSION['admin_logged_in'])
     && isset($_POST['setup_wizard'])
     && function_exists('portal_setup_save')
     && function_exists('current_admin')
@@ -254,6 +275,7 @@ if (!empty($_SESSION['admin_logged_in'])
             $setupOk = portal_setup_save($pdo, $setupUid, array(
                 'display_name' => isset($_POST['setup_name']) ? $_POST['setup_name'] : '',
                 'brand_name' => isset($_POST['setup_brand']) ? $_POST['setup_brand'] : '',
+                'activity_name' => isset($_POST['setup_activity']) ? $_POST['setup_activity'] : '',
                 'master_on' => isset($_POST['setup_master']) && (string) $_POST['setup_master'] === '1',
                 'master_pan' => isset($_POST['setup_pan']) ? $_POST['setup_pan'] : '',
                 'master_holder' => isset($_POST['setup_holder']) ? $_POST['setup_holder'] : '',

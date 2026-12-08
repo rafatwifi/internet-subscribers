@@ -911,22 +911,20 @@ if ($mode === 'log') {
     }
     $logTid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 0;
     $cardScope = ($logTid > 0)
-        ? '(m.subscriber_id IS NULL AND REPLACE(m.message_type, \'_retry\', \'\') IN (' . $cardTypeSql . ') AND (m.tenant_id = ' . $logTid . ' OR m.tenant_id IS NULL))'
-        : '(m.subscriber_id IS NULL AND REPLACE(m.message_type, \'_retry\', \'\') IN (' . $cardTypeSql . '))';
+        ? '(IFNULL(m.subscriber_id, 0) = 0 AND REPLACE(m.message_type, \'_retry\', \'\') IN (' . $cardTypeSql . ') AND (m.tenant_id = ' . $logTid . ' OR m.tenant_id IS NULL))'
+        : '(IFNULL(m.subscriber_id, 0) = 0 AND REPLACE(m.message_type, \'_retry\', \'\') IN (' . $cardTypeSql . '))';
     if ($wantCardOnly) {
-        if ($logTid > 0) {
-            $where .= ' AND (m.tenant_id = ' . $logTid . ' OR m.tenant_id IS NULL)';
-        }
+        $where .= ' AND ' . $cardScope;
     } elseif ($waLogScope !== '') {
-        $where .= ' AND ((m.subscriber_id IS NOT NULL' . $waLogScope . ') OR ' . $cardScope . ')';
+        $where .= ' AND ((m.subscriber_id > 0' . $waLogScope . ') OR ' . $cardScope . ')';
     } elseif (function_exists('subscriber_agent_scope_sql')) {
         $scopeLog = subscriber_agent_scope_sql('s');
         if (is_agent_user()) {
-            $where .= ' AND ((m.subscriber_id IS NOT NULL' . $scopeLog . ') OR ' . $cardScope . ')';
+            $where .= ' AND ((m.subscriber_id > 0' . $scopeLog . ') OR ' . $cardScope . ')';
         } elseif ($scopeLog !== '' && $logTid > 0) {
-            $where .= ' AND ((m.subscriber_id IS NOT NULL' . $scopeLog . ') OR (m.subscriber_id IS NULL AND m.tenant_id = ' . $logTid . ') OR ' . $cardScope . ')';
+            $where .= ' AND ((m.subscriber_id > 0' . $scopeLog . ') OR ' . $cardScope . ')';
         } elseif ($logTid > 0) {
-            $where .= ' AND ((m.tenant_id = ' . $logTid . ') OR (m.tenant_id IS NULL AND s.tenant_id = ' . $logTid . ') OR ' . $cardScope . ')';
+            $where .= ' AND ((m.subscriber_id > 0 AND (m.tenant_id = ' . $logTid . ' OR s.tenant_id = ' . $logTid . ')) OR ' . $cardScope . ')';
         }
     }
     if ($logQ !== '') {
@@ -1424,19 +1422,29 @@ $sendFilters = array(
             'device_watch_up' => array(
                 "🟢 *اشتغال*\n*{name}*\n{site}\nhttp://{ip}\n{time}",
                 "🟢 *اشتغال*\n*{name}*\n{site}\n{link}\n{time}",
+                "🟢 *بطاقة اشتغال*\nالجهاز: *{name}*\nالسايت: *{site}*\nالنوع: *{kind}*\nالرابط: {link}\nالوقت: {time}",
             ),
             'device_watch_down' => array(
                 "🔴 *انطفاء*\n*{name}*\n{site}\nhttp://{ip}\n{time}",
                 "🔴 *انطفاء*\n*{name}*\n{site}\n{link}\n{time}",
+                "🔴 *بطاقة انطفاء*\nالجهاز: *{name}*\nالسايت: *{site}*\nالنوع: *{kind}*\nالرابط: {link}\nالوقت: {time}",
             ),
             'device_watch_new' => array(
                 "📡 *جهاز جديد*\n*{name}*\n{site}\nhttp://{ip}\n🟢 *اشتغال*",
                 "📡 *جهاز جديد*\n*{name}*\n{site}\n{link}\n🟢 *اشتغال*",
+                "📡 *بطاقة جهاز جديد*\nالجهاز: *{name}*\nالسايت: *{site}*\nالنوع: *{kind}*\nالرابط: {link}\nالحالة: 🟢 *اشتغال*",
+            ),
+            'device_watch_site_down' => array(
+                "🔴 *السايت خارج الخدمة*\nالسايت: *{site}*\nعدد الأجهزة: *{count}*\nالأجهزة: {devices}\nالوقت: {time}",
+            ),
+            'device_watch_site_up' => array(
+                "🟢 *السايت رجع للخدمة*\nالسايت: *{site}*\nعدد الأجهزة: *{count}*\nالأجهزة: {devices}\nالوقت: {time}",
             ),
         );
         foreach (wa_device_watch_seeds($lang) as $sk => $srow) {
             $curBody = (isset($catalog[$sk]['body'])) ? str_replace(array("\r\n", "\r"), "\n", trim((string) $catalog[$sk]['body'])) : '';
-            $isLegacy = isset($dwLegacy[$sk]) && in_array($curBody, $dwLegacy[$sk], true);
+            $isLegacy = (isset($dwLegacy[$sk]) && in_array($curBody, $dwLegacy[$sk], true))
+                || (strpos($curBody, 'بطاقة') !== false && strpos($sk, 'device_watch_') === 0);
             if (!isset($catalog[$sk]) || !is_array($catalog[$sk]) || $curBody === '' || $isLegacy) {
                 $keptOn = (isset($catalog[$sk]) && is_array($catalog[$sk]) && array_key_exists('on', $catalog[$sk])) ? $catalog[$sk]['on'] : null;
                 $catalog[$sk] = array(

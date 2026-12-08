@@ -61,6 +61,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         flash($ok ? 'success' : 'error', $msg);
     } elseif ($action === 'update') {
         $loginName = trim((string) post('username', ''));
+        $phoneCheck = trim((string) post('phone', ''));
+        if ($phoneCheck !== '' && function_exists('whatsapp_check_number')) {
+            $chkAg = whatsapp_check_number(isset($config['whatsapp']) ? $config['whatsapp'] : array(), $phoneCheck);
+            if (empty($chkAg['success'])) {
+                flash('error', $isEn ? 'Could not verify the WhatsApp number' : 'ما قدرنا نتحقق من رقم الواتساب');
+                redirect('saas_agents.php?edit=' . $tid);
+            }
+            if (empty($chkAg['exists'])) {
+                flash('error', $isEn ? 'This number has no WhatsApp' : 'لا يتوفر واتساب بهذا الرقم');
+                redirect('saas_agents.php?edit=' . $tid);
+            }
+        }
         list($ok, $msg) = saas_admin_update_user(
             $pdo,
             $tid,

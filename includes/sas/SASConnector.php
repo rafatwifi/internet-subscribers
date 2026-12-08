@@ -715,6 +715,8 @@ class SASConnector
 
         if ($payMethod === 'reward_points') {
             $routes = array(
+                'user/extension',
+                'user/activate',
                 'user/activate/reward_points',
                 'user/activate/rewardPoints',
                 'user/activate/points',
@@ -1163,6 +1165,8 @@ class SASConnector
             array('user/' . $userId, 'PUT'),
             array('user/' . $userId, 'POST'),
             array('user/update', 'POST'),
+            array('user/edit', 'POST'),
+            array('user/' . $userId . '/edit', 'POST'),
             array('user', 'POST'),
         );
         foreach ($tries as $t) {
@@ -4807,28 +4811,53 @@ class SASConnector
             return array('message' => 'ماكو بروفايل تمديد (Extension) في SAS', 'status' => -12);
         }
 
-        $payload = array(
-            'user_id' => $userId,
-            'profile_id' => $extendProfileId,
-            'method' => $method,
-            'transaction_id' => uniqid('ext', true),
+        $payloads = array(
+            array(
+                'user_id' => $userId,
+                'id' => $userId,
+                'profile_id' => $extendProfileId,
+                'method' => $method,
+                'activation_method' => $method,
+                'units' => 1,
+                'from_expiration' => 1,
+            ),
+            array(
+                'user_id' => $userId,
+                'profile_id' => $extendProfileId,
+                'method' => $method,
+                'units' => 1,
+            ),
+        );
+        $routes = array(
+            'user/extension',
+            'user/' . $userId . '/extension',
+            'user/activate',
+            'user/extend',
+            'user/activate/reward_points',
+            'user/activate/test',
         );
         $last = array();
-        foreach (array('user/extend', 'user/extendService', 'user/activate/test') as $route) {
-            $raw = $this->post($route, $payload, true);
-            $last = $this->parseApiResponse($raw);
-            if ($this->isActivateOk($last)) {
-                return $last;
+        foreach ($routes as $route) {
+            foreach ($payloads as $payload) {
+                $last = $this->postActivate($route, $payload);
+                if ($this->isRouteMissing($last) || $this->isMethodNotAllowed($last)) {
+                    break;
+                }
+                if ($this->isActivateOk($last)) {
+                    return $last;
+                }
             }
         }
         if (!is_array($last)) {
-            $last = array('message' => 'SAS extend failed');
+            $last = array();
         }
-        $base = isset($last['message']) ? trim((string) $last['message']) : '';
-        $last['message'] = ($base !== '' ? ($base . ' — ') : '')
-            . 'extend method=' . $method
-            . ' user_id=' . $userId
-            . ' profile_id=' . $extendProfileId;
+        $last['success'] = false;
+        $hint = isset($last['message']) ? trim((string) $last['message']) : '';
+        if ($hint !== '' && (strpos($hint, '404') !== false || strpos($hint, 'المسار غير موجود') !== false)) {
+            $hint = '';
+        }
+        $last['message'] = ($hint !== '' ? ($hint . ' — ') : '')
+            . 'التمديد ما غيّر تاريخ الانتهاء';
         return $last;
     }
 

@@ -526,9 +526,19 @@ function device_watch_message($pdo, $userId, $case, $vars)
         "🔴 *انطفاء*\n*{name}*\n{site}\n{link}\n{time}",
         "📡 *جهاز جديد*\n*{name}*\n{site}\nhttp://{ip}\n🟢 *اشتغال*",
         "📡 *جهاز جديد*\n*{name}*\n{site}\n{link}\n🟢 *اشتغال*",
+        "🟢 *بطاقة اشتغال*\nالجهاز: *{name}*\nالسايت: *{site}*\nالنوع: *{kind}*\nالرابط: {link}\nالوقت: {time}",
+        "🔴 *بطاقة انطفاء*\nالجهاز: *{name}*\nالسايت: *{site}*\nالنوع: *{kind}*\nالرابط: {link}\nالوقت: {time}",
+        "📡 *بطاقة جهاز جديد*\nالجهاز: *{name}*\nالسايت: *{site}*\nالنوع: *{kind}*\nالرابط: {link}\nالحالة: 🟢 *اشتغال*",
+        "🔴 *السايت خارج الخدمة*\nالسايت: *{site}*\nعدد الأجهزة: *{count}*\nالأجهزة: {devices}\nالوقت: {time}",
+        "🟢 *السايت رجع للخدمة*\nالسايت: *{site}*\nعدد الأجهزة: *{count}*\nالأجهزة: {devices}\nالوقت: {time}",
     );
     $norm = str_replace(array("\r\n", "\r"), "\n", trim($body));
     if (in_array($norm, $legacy, true) && isset($seeds[$case]['body'])) {
+        $body = (string) $seeds[$case]['body'];
+    } elseif (strpos($norm, 'بطاقة') !== false && isset($seeds[$case]['body'])
+        && ($case === 'device_watch_up' || $case === 'device_watch_down' || $case === 'device_watch_new'
+            || $case === 'device_watch_site_down' || $case === 'device_watch_site_up')) {
+        // قوالب الإشعار القديمة اللي مكتوب عليها بطاقة → النص البسيط
         $body = (string) $seeds[$case]['body'];
     }
     return device_watch_fill_lines($body, is_array($vars) ? $vars : array());
@@ -938,18 +948,13 @@ function device_watch_flush_holds($pdo, $config)
                 $oldest = $ts;
             }
         }
-        $pref = device_watch_pref($pdo, $tid, $uid);
-        $wait = 45;
-        foreach ($peers as $peer) {
-            $iv = device_watch_row_interval($peer, $pref);
-            if ($iv > $wait) {
-                $wait = $iv;
-            }
-        }
-        if ($wait > 300) {
-            $wait = 300;
-        }
+        // انتظار قصير حتى تتجمّع أجهزة السايت برسالة واحدة بدل رسايل كثيرة
+        $wait = 60;
+        $age = time() - $oldest;
         $when = date('Y-m-d H:i', $oldest);
+        if ($age < $wait) {
+            continue;
+        }
         if ($allDown) {
             if (!$flag) {
                 device_watch_emit_site($pdo, $config, $peers, 'device_watch_site_down', $when);
@@ -958,21 +963,39 @@ function device_watch_flush_holds($pdo, $config)
             device_watch_clear_holds($pdo, $peers);
             continue;
         }
-        if ($allUp && $flag) {
-            device_watch_emit_site($pdo, $config, $peers, 'device_watch_site_up', $when);
-            device_watch_site_set($pdo, $tid, $uid, $site, 0);
-            device_watch_clear_holds($pdo, $peers);
-            continue;
-        }
-        if ((time() - $oldest) < $wait) {
-            continue;
-        }
-        foreach ($list as $heldRow) {
-            $isUp = isset($heldRow['last_up']) && (string) $heldRow['last_up'] === '1';
-            if ($flag && !$isUp) {
-                device_watch_clear_holds($pdo, array($heldRow));
+        if ($allUp) {
+            if ($flag) {
+                device_watch_emit_site($pdo, $config, $peers, 'device_watch_site_up', $when);
+                device_watch_site_set($pdo, $tid, $uid, $site, 0);
+                device_watch_clear_holds($pdo, $peers);
                 continue;
             }
+            // ماكو إشعار سايت سابق: أرسل اشتغال لكل جهاز موقوف
+            foreach ($list as $heldRow) {
+                $isUp = isset($heldRow['last_up']) && (string) $heldRow['last_up'] === '1';
+                if (!$isUp) {
+                    device_watch_clear_holds($pdo, array($heldRow));
+                    continue;
+                }
+                device_watch_emit($pdo, $config, $heldRow, 'device_watch_up', device_watch_vars_from_row($heldRow, 'up', $when));
+                device_watch_clear_holds($pdo, array($heldRow));
+            }
+            continue;
+        }
+        // السايت كان داون: نكتم الرسايل الفردية وننتظر رجوع الكل لإشعار أب واحد
+        if ($flag) {
+            foreach ($list as $heldRow) {
+                $isUp = isset($heldRow['last_up']) && (string) $heldRow['last_up'] === '1';
+                if (!$isUp) {
+                    device_watch_clear_holds($pdo, array($heldRow));
+                }
+                // الاشتغالات الجزئية تبقى موقوفة حتى allUp
+            }
+            continue;
+        }
+        // أجهزة مختلطة (مو كل السايت): إشعار لكل جهاز بعد الانتظار
+        foreach ($list as $heldRow) {
+            $isUp = isset($heldRow['last_up']) && (string) $heldRow['last_up'] === '1';
             $case = $isUp ? 'device_watch_up' : 'device_watch_down';
             device_watch_emit($pdo, $config, $heldRow, $case, device_watch_vars_from_row($heldRow, $isUp ? 'up' : 'down', $when));
             device_watch_clear_holds($pdo, array($heldRow));

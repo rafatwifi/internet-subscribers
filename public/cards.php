@@ -403,6 +403,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $canTransfer) {
         } elseif ($fromAgentId !== $homeId) {
             $agentPrice = 0;
         }
+        $costUser = $fromAgentId > 0 ? $fromAgentId : $homeId;
+        if (function_exists('card_sender_package_cost')) {
+            $senderCost = card_sender_package_cost($pdo, $costUser, $profileName, $profileId);
+            if ($senderCost > 0) {
+                $wholesale = $senderCost;
+            }
+        }
         if ($fromAgentId === $homeId && $agentPrice <= 0 && !$sendingUp) {
             $xferAbort($isEn ? 'Set this agent package price first' : 'لازم الأدمن يسعّر هالفئة لهذا الوكيل أولاً');
         }
@@ -2959,7 +2966,9 @@ render_header($isEn ? 'Cards' : 'الكارتات', 'cards');
                     : array(array(), array());
                 foreach ($recentTransfers as $tr):
                     $fromLbl = $tr['from_name'] ? $tr['from_name'] : ($isEn ? 'Warehouse' : 'مخزن');
-                    $profit = card_transfer_profit($tr['wholesale_price'], $tr['agent_price'], $tr['qty']);
+                    $profit = function_exists('card_transfer_show_profit')
+                        ? card_transfer_show_profit($pdo, $tr)
+                        : card_transfer_profit($tr['wholesale_price'], $tr['agent_price'], $tr['qty']);
                     $isReturn = !empty($tr['return_of_id']);
                     $rowState = cards_xfer_state($tr);
                     ?>

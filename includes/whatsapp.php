@@ -165,6 +165,9 @@ function whatsapp_session_for_sas_parent($pdo, $parentId)
         return '';
     }
     $ownerId = (int) $owner['id'];
+    if (!whatsapp_audience_allows($pdo, $ownerId, 'subscribers')) {
+        return '';
+    }
     $parentOf = array();
     if (function_exists('portal_sas_tree_maps')) {
         $maps = portal_sas_tree_maps($pdo);
@@ -582,6 +585,15 @@ function whatsapp_type_audience($type)
         'bulk_overdue' => 1,
         'bulk_filter' => 1,
         'schedule_cut' => 1,
+        'account_created' => 1,
+        'phone_added' => 1,
+        'auto_activate_on' => 1,
+        'invoice' => 1,
+        'debt_remind' => 1,
+        'activation_cash' => 1,
+        'activation_credit' => 1,
+        'activation_debts' => 1,
+        'activation_credit_debts' => 1,
     );
     if (isset($subs[$type])) {
         return 'subscribers';
@@ -657,14 +669,18 @@ function whatsapp_notify_agent_card($pdo, $config, $senderId, $agentId, $profile
         $logNotice(false, '', '', 'ما انرسل إشعار التحويل: ماكو رقم واتساب للوكيل');
         return 'no_phone';
     }
-    $key = function_exists('wa_case_template_key') ? wa_case_template_key($config, $case) : '';
-    if ($key !== '' && function_exists('wa_template_is_on') && !wa_template_is_on($config, $key)) {
+    $sendConfig = is_array($config) ? $config : array();
+    if ($pdo && function_exists('user_apply_wa_pack_to_config')) {
+        user_apply_wa_pack_to_config($sendConfig, $pdo, $senderId);
+    }
+    $key = function_exists('wa_case_template_key') ? wa_case_template_key($sendConfig, $case) : '';
+    if ($key !== '' && function_exists('wa_template_is_on') && !wa_template_is_on($sendConfig, $key)) {
         $logNotice(false, $phone, '', 'ما انرسل إشعار التحويل: القالب متوقف');
         return 'no_template';
     }
     $tpl = '';
-    if ($key !== '' && isset($config['templates'][$key])) {
-        $tpl = trim((string) $config['templates'][$key]);
+    if ($key !== '' && isset($sendConfig['templates'][$key])) {
+        $tpl = trim((string) $sendConfig['templates'][$key]);
     }
     if ($tpl === '') {
         $logNotice(false, $phone, '', 'ما انرسل إشعار التحويل: القالب مو معيّن');
@@ -672,19 +688,32 @@ function whatsapp_notify_agent_card($pdo, $config, $senderId, $agentId, $profile
     }
     $sum = $unit * $qty;
     $debt = function_exists('card_agent_running_debt') ? (float) card_agent_running_debt($pdo, $agentId) : $sum;
-    $currency = (is_array($config) && isset($config['currency'])) ? $config['currency'] : 'د.ع';
+    $currency = isset($sendConfig['currency']) ? $sendConfig['currency'] : 'د.ع';
     $priceTxt = function_exists('money_format_iqd') ? money_format_iqd($unit, $currency) : number_format($unit, 0, '.', ',');
     $sumTxt = function_exists('money_format_iqd') ? money_format_iqd($sum, $currency) : number_format($sum, 0, '.', ',');
     $debtTxt = function_exists('money_format_iqd') ? money_format_iqd($debt, $currency) : number_format($debt, 0, '.', ',');
+    $kindName = trim((string) $profileName);
     $msg = function_exists('tpl_fill') ? tpl_fill($tpl, array(
         'name' => $agentName,
-        'package' => (string) $profileName,
+        'package' => $kindName,
+        'kind' => $kindName,
+        'type' => $kindName,
+        'category' => $kindName,
+        'profile' => $kindName,
+        'service' => $kindName,
         'qty' => (string) $qty,
+        'count' => (string) $qty,
         'price' => $priceTxt,
         'total' => $sumTxt,
         'amount' => $sumTxt,
+        'cost' => $sumTxt,
         'debt' => $debtTxt,
+        'date' => date('Y-m-d'),
+        'time' => date('H:i'),
     )) : $tpl;
+    if ($kindName !== '' && strpos($msg, $kindName) === false) {
+        $msg = rtrim($msg) . "\nالنوع: " . $kindName;
+    }
     if (trim($msg) === '') {
         $logNotice(false, $phone, '', 'ما انرسل إشعار التحويل: القالب فارغ');
         return 'no_template';
@@ -911,7 +940,19 @@ function whatsapp_send($config, $phone, $message, $type = 'text', $sessionId = n
             $audMe = current_admin();
             $audUser = $audMe ? (int) $audMe['id'] : 0;
         }
-        if ($audUser > 0 && $pdo && !whatsapp_audience_allows($pdo, $audUser, $audKind)) {
+        if ($audUser <= 0 && $pdo && function_exists('current_tenant_id')) {
+            $audTid = (int) current_tenant_id();
+            if ($audTid > 0) {
+                try {
+                    $audSt = $pdo->prepare('SELECT owner_user_id FROM tenants WHERE id = :id LIMIT 1');
+                    $audSt->execute(array(':id' => $audTid));
+                    $audUser = (int) $audSt->fetchColumn();
+                } catch (Exception $eAud) {
+                    $audUser = 0;
+                }
+            }
+        }
+        if (!$pdo || !whatsapp_audience_allows($pdo, $audUser, $audKind)) {
             return array(
                 'success' => false,
                 'skipped' => true,
@@ -3913,8 +3954,8 @@ function wa_case_labels($lang = 'ar')
         'device_watch_up' => $en ? 'Device is up' : 'اشتغال جهاز',
         'device_watch_down' => $en ? 'Device is down' : 'انطفاء جهاز',
         'device_watch_new' => $en ? 'New watched device' : 'جهاز جديد',
-        'device_watch_site_down' => $en ? 'Site is down' : 'السايت خارج الخدمة',
-        'device_watch_site_up' => $en ? 'Site is back' : 'السايت رجع للخدمة',
+        'device_watch_site_down' => $en ? 'Site is down' : 'السايت داون',
+        'device_watch_site_up' => $en ? 'Site is back' : 'السايت أب',
         'card_transfer' => $en ? 'Card transfer to an agent' : 'تحويل كروت لوكيل',
         'card_pull' => $en ? 'Pull cards from an agent' : 'سحب كروت من وكيل',
         'auto_activate_on' => $en ? 'Auto-activate enabled' : 'تفعيل التجديد التلقائي',
@@ -4079,19 +4120,19 @@ function wa_system_cases($lang = 'ar')
                 array(
                     'key' => 'card_transfer',
                     'label' => $labels['card_transfer'],
-                    'vars' => '{name} {package} {qty} {price} {total} {debt}',
+                    'vars' => '{name} {package} {kind} {qty} {count} {price} {total} {debt} {date}',
                     'hint' => $en
-                        ? 'Sent only if you tick the notice when giving cards. {price} is the agent price you set. {debt} is the running total.'
-                        : 'ينرسل فقط إذا علّمت الإشعار عند تحويل كروت. {price} هو سعر الوكيل الذي سعّرته أنت. {debt} إجمالي دينه بعد التحويلات.',
+                        ? 'Sent only if you tick the notice when giving cards. {kind} is the package. {count} is the quantity. {date} is today.'
+                        : 'ينرسل فقط إذا علّمت الإشعار عند تحويل كروت. {kind} نوع الفئة. {count} العدد. {date} تاريخ اليوم.',
                     'required' => false,
                 ),
                 array(
                     'key' => 'card_pull',
                     'label' => $labels['card_pull'],
-                    'vars' => '{name} {package} {qty} {price} {total} {debt}',
+                    'vars' => '{name} {package} {kind} {qty} {count} {price} {total} {debt} {date}',
                     'hint' => $en
-                        ? 'Sent only if you tick the notice when pulling cards back. Same agent price, and the total debt goes down.'
-                        : 'ينرسل فقط إذا علّمت الإشعار عند سحب كروت. نفس سعر الوكيل، وإجمالي الدين ينقص.',
+                        ? 'Sent only if you tick the notice when pulling cards back. {kind} is the package. The total debt goes down.'
+                        : 'ينرسل فقط إذا علّمت الإشعار عند سحب كروت. {kind} نوع الفئة، وإجمالي الدين ينقص.',
                     'required' => false,
                 ),
             ),
@@ -4128,20 +4169,20 @@ function wa_system_cases($lang = 'ar')
                 ),
                 array(
                     'key' => 'device_watch_site_down',
-                    'label' => isset($labels['device_watch_site_down']) ? $labels['device_watch_site_down'] : ($en ? 'Site is down' : 'السايت خارج الخدمة'),
+                    'label' => isset($labels['device_watch_site_down']) ? $labels['device_watch_site_down'] : ($en ? 'Site is down' : 'السايت داون'),
                     'vars' => '{site} {count} {devices} {time}',
                     'hint' => $en
-                        ? 'One red card when every device on a site is down. {count} is how many. {devices} lists their names.'
-                        : 'بطاقة حمراء واحدة إذا كل أجهزة السايت طفت. {count} عددها. {devices} أسماؤها.',
+                        ? 'One plain notice after a short wait when every watched device on the site is down. Use {site}.'
+                        : 'إشعار نصي واحد بعد انتظار قصير إذا كل أجهزة السايت طفت. استخدم {site}.',
                     'required' => false,
                 ),
                 array(
                     'key' => 'device_watch_site_up',
-                    'label' => isset($labels['device_watch_site_up']) ? $labels['device_watch_site_up'] : ($en ? 'Site is back' : 'السايت رجع للخدمة'),
+                    'label' => isset($labels['device_watch_site_up']) ? $labels['device_watch_site_up'] : ($en ? 'Site is back' : 'السايت أب'),
                     'vars' => '{site} {count} {devices} {time}',
                     'hint' => $en
-                        ? 'One green card when every device on that site is back.'
-                        : 'بطاقة خضراء واحدة إذا كل أجهزة السايت رجعت تشتغل.',
+                        ? 'One plain notice after a short wait when every device on that site is back.'
+                        : 'إشعار نصي واحد بعد انتظار قصير إذا كل أجهزة السايت رجعت.',
                     'required' => false,
                 ),
             ),
@@ -5553,7 +5594,11 @@ function run_expiry_soon_reminders($pdo, $config, $limit = 40)
         $endDate = date('Y-m-d', strtotime((string) $crow['expire_at']));
         $waSession = whatsapp_session_for_subscriber($pdo, $sid, isset($crow['parent_id']) ? (int) $crow['parent_id'] : 0);
         if ($waSession === '' && $remindTid > 0) {
-            $waSession = whatsapp_session_for_tenant($pdo, $remindTid);
+            $waFallback = whatsapp_session_for_tenant($pdo, $remindTid);
+            $waFallbackUser = whatsapp_session_user_id($waFallback);
+            if ($waFallbackUser > 0 && whatsapp_audience_allows($pdo, $waFallbackUser, 'subscribers')) {
+                $waSession = $waFallback;
+            }
         }
         if ($waSession === '') {
             $out['skipped']++;
@@ -5710,7 +5755,11 @@ function run_expiry_soon_reminders($pdo, $config, $limit = 40)
             ), $config);
             $waSession = whatsapp_session_for_subscriber($pdo, (int) $row['subscriber_id'], 0);
             if ($waSession === '' && $remindTid > 0) {
-                $waSession = whatsapp_session_for_tenant($pdo, $remindTid);
+                $waFallback = whatsapp_session_for_tenant($pdo, $remindTid);
+                $waFallbackUser = whatsapp_session_user_id($waFallback);
+                if ($waFallbackUser > 0 && whatsapp_audience_allows($pdo, $waFallbackUser, 'subscribers')) {
+                    $waSession = $waFallback;
+                }
             }
             if ($waSession === '') {
                 $out['skipped']++;

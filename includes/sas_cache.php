@@ -6436,12 +6436,14 @@ function sas_write_user($pdo, $config, $action, $username, $fields)
         if ($phoneIn !== '' || ($action === 'sas_inline' && $field === 'phone')) {
             if ($phoneIn === '') {
                 $payload['phone'] = '';
+                $payload['mobile'] = '';
             } else {
                 $phone = function_exists('normalize_phone') ? normalize_phone($phoneIn) : $phoneIn;
                 if ($phone === '') {
-                    $phone = $phoneIn;
+                    $phone = preg_replace('/\D+/', '', $phoneIn);
                 }
-                $payload['phone'] = function_exists('format_phone_display') ? format_phone_display($phone) : $phone;
+                $payload['phone'] = $phone;
+                $payload['mobile'] = $phone;
             }
         }
         if (isset($fields['enabled']) && ($fields['enabled'] === '0' || $fields['enabled'] === '1' || $fields['enabled'] === 0 || $fields['enabled'] === 1)) {
@@ -6514,6 +6516,29 @@ function sas_write_user($pdo, $config, $action, $username, $fields)
             $res = $api->updateUser($sasUserId, $payload);
             if (function_exists('sas_response_success') && !sas_response_success($res)) {
                 return array(false, 'SAS: ' . (function_exists('sas_response_message') ? sas_response_message($res) : 'فشل الحفظ'), array());
+            }
+            if (isset($payload['phone']) && $payload['phone'] !== '' && method_exists($api, 'getUserById')) {
+                $backUser = $api->getUserById($sasUserId);
+                if (is_array($backUser) && isset($backUser['data']) && is_array($backUser['data']) && !isset($backUser['username'])) {
+                    $backUser = $backUser['data'];
+                }
+                $gotRaw = function_exists('sas_cache_phone_raw') ? sas_cache_phone_raw(is_array($backUser) ? $backUser : array()) : '';
+                $gotDigits = preg_replace('/\D+/', '', (string) $gotRaw);
+                $wantDigits = preg_replace('/\D+/', '', (string) $payload['phone']);
+                $tail = function ($d) {
+                    $d = (string) $d;
+                    return strlen($d) > 10 ? substr($d, -10) : $d;
+                };
+                if ($gotDigits !== '' && $tail($gotDigits) !== $tail($wantDigits)) {
+                    return array(false, 'الساس ما ثبت الرقم الجديد', array());
+                }
+                if ($gotDigits !== '') {
+                    $payload['phone'] = function_exists('format_phone_display') ? format_phone_display($gotDigits) : $gotDigits;
+                } else {
+                    $payload['phone'] = function_exists('format_phone_display') ? format_phone_display($wantDigits) : $wantDigits;
+                }
+            } elseif (isset($payload['phone']) && $payload['phone'] !== '') {
+                $payload['phone'] = function_exists('format_phone_display') ? format_phone_display($payload['phone']) : $payload['phone'];
             }
         }
         $patch = array();

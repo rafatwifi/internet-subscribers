@@ -138,9 +138,21 @@ function devices_poll_flash_extra($row, $meta, $isEn)
         $login = $row['login_ok'];
     }
     if ($login !== null && $login !== '') {
-        $parts[] = ((int) $login === 1)
-            ? ($isEn ? 'login OK' : 'دخول ناجح')
-            : ($isEn ? 'login failed' : 'فشل الدخول');
+        if ((int) $login === 1) {
+            $parts[] = $isEn ? 'login OK' : 'دخول ناجح';
+        } else {
+            $err = '';
+            if (is_array($meta) && !empty($meta['error'])) {
+                $err = (string) $meta['error'];
+            } elseif (is_array($row) && !empty($row['last_error'])) {
+                $err = (string) $row['last_error'];
+            }
+            if ($err === 'rest_disabled' || $err === 'api_unreachable') {
+                $parts[] = $isEn ? 'reachable · API/REST closed' : 'حي · API/REST مطفي';
+            } else {
+                $parts[] = $isEn ? 'login failed' : 'فشل الدخول';
+            }
+        }
     }
     $staN = 0;
     if (is_array($meta) && !empty($meta['stations']) && is_array($meta['stations'])) {
@@ -220,6 +232,8 @@ function ensure_network_devices_schema($pdo)
                 signal_dbm DECIMAL(8,2) NULL DEFAULT NULL,
                 ccq DECIMAL(6,1) NULL DEFAULT NULL,
                 sinr DECIMAL(6,1) NULL DEFAULT NULL,
+                tx_rate VARCHAR(40) NOT NULL DEFAULT "",
+                rx_rate VARCHAR(40) NOT NULL DEFAULT "",
                 uptime_txt VARCHAR(40) NOT NULL DEFAULT "",
                 online TINYINT(1) NOT NULL DEFAULT 0,
                 last_seen_at DATETIME NULL DEFAULT NULL,
@@ -230,6 +244,8 @@ function ensure_network_devices_schema($pdo)
         );
     } catch (Exception $e) {
     }
+    devices_add_column($pdo, 'network_device_clients', 'tx_rate', 'ALTER TABLE network_device_clients ADD COLUMN tx_rate VARCHAR(40) NOT NULL DEFAULT "" AFTER sinr');
+    devices_add_column($pdo, 'network_device_clients', 'rx_rate', 'ALTER TABLE network_device_clients ADD COLUMN rx_rate VARCHAR(40) NOT NULL DEFAULT "" AFTER tx_rate');
     try {
         $pdo->exec("UPDATE network_devices SET device_type = 'ubiquiti' WHERE device_type IN ('nanostation','powerbeam','litebeam')");
     } catch (Exception $e) {
@@ -973,7 +989,7 @@ function devices_http_request($url, $opts = array())
     }
     if ($useAuth) {
         curl_setopt($ch, CURLOPT_USERPWD, $user . ':' . $pass);
-        curl_setopt($ch, CURLOPT_HTTPAUTH, CURLAUTH_ANY);
+        curl_setopt($ch, CURLOPT_HTTPAUTH, !empty($opts['auth_basic']) ? CURLAUTH_BASIC : CURLAUTH_ANY);
     }
     if ($cookie !== '') {
         $headers[] = 'Cookie: ' . $cookie;
@@ -1100,14 +1116,40 @@ function devices_poll_ubiquiti($device)
     $load = null;
     $stations = array();
     if (isset($j['wireless']['signal'])) {
-        $signal = (float) $j['wireless']['signal'];
+        $signal = devices_norm_dbm($j['wireless']['signal'], false);
     } elseif (isset($j['signal'])) {
-        $signal = (float) $j['signal'];
+        $signal = devices_norm_dbm($j['signal'], false);
     }
     if (isset($j['wireless']['noisefloor'])) {
-        $noise = (float) $j['wireless']['noisefloor'];
+        $noise = devices_norm_dbm($j['wireless']['noisefloor'], true);
     } elseif (isset($j['noisefloor'])) {
-        $noise = (float) $j['noisefloor'];
+        $noise = devices_norm_dbm($j['noisefloor'], true);
+    }
+    if ($noise === null && $signal !== null) {
+        $snrTry = null;
+        foreach (array($j['wireless'], $j) as $bag) {
+            if (!is_array($bag)) {
+                continue;
+            }
+            foreach (array('snr', 'cinr', 'signal_to_noise') as $sk) {
+                if (isset($bag[$sk]) && is_numeric($bag[$sk]) && (float) $bag[$sk] > 0 && (float) $bag[$sk] < 80) {
+                    $snrTry = (float) $bag[$sk];
+                    break 2;
+                }
+            }
+        }
+        if ($snrTry !== null) {
+            $noise = devices_norm_dbm($signal - $snrTry, true);
+        }
+    }
+    if ($noise !== null && $signal !== null && $noise > $signal) {
+        // انقلب النويز مع الإشارة — صحّحه
+        $tmp = $noise;
+        $noise = devices_norm_dbm($signal - 25, true);
+        if ($noise === null) {
+            $noise = $signal - 25;
+        }
+        unset($tmp);
     }
     if (isset($j['wireless']['txrate'])) {
         $tx = (string) $j['wireless']['txrate'];
@@ -1119,9 +1161,6 @@ function devices_poll_ubiquiti($device)
         $freq = (float) $j['wireless']['frequency'];
     } elseif (isset($j['frequency'])) {
         $freq = (float) $j['frequency'];
-    }
-    if (isset($j['host']['uptime']) && isset($j['wireless']['count'])) {
-        $load = min(100, (float) $j['wireless']['count'] * 5);
     }
     if (!empty($j['wireless']['sta']) && is_array($j['wireless']['sta'])) {
         foreach ($j['wireless']['sta'] as $sta) {
@@ -1140,12 +1179,34 @@ function devices_poll_ubiquiti($device)
             } elseif (!empty($sta['name'])) {
                 $staName = trim((string) $sta['name']);
             }
+            $txR = '';
+            $rxR = '';
+            foreach (array('tx', 'txrate', 'tx_rate', 'txRate') as $trk) {
+                if (isset($sta[$trk]) && !is_array($sta[$trk]) && (string) $sta[$trk] !== '') {
+                    $txR = devices_rate_txt($sta[$trk]);
+                    break;
+                }
+            }
+            if ($txR === '' && !empty($sta['remote']['tx']) && !is_array($sta['remote']['tx'])) {
+                $txR = devices_rate_txt($sta['remote']['tx']);
+            }
+            foreach (array('rx', 'rxrate', 'rx_rate', 'rxRate') as $rrk) {
+                if (isset($sta[$rrk]) && !is_array($sta[$rrk]) && (string) $sta[$rrk] !== '') {
+                    $rxR = devices_rate_txt($sta[$rrk]);
+                    break;
+                }
+            }
+            if ($rxR === '' && !empty($sta['remote']['rx']) && !is_array($sta['remote']['rx'])) {
+                $rxR = devices_rate_txt($sta['remote']['rx']);
+            }
             $stations[] = array(
                 'mac' => devices_normalize_mac($sta['mac']),
-                'signal' => isset($sta['signal']) && is_numeric($sta['signal']) ? (float) $sta['signal'] : null,
+                'signal' => isset($sta['signal']) && is_numeric($sta['signal']) ? devices_norm_dbm($sta['signal'], false) : null,
                 'name' => $staName,
                 'ccq' => isset($sta['ccq']) && is_numeric($sta['ccq']) ? (float) $sta['ccq'] : null,
                 'sinr' => $sinr,
+                'tx_rate' => $txR,
+                'rx_rate' => $rxR,
                 'uptime' => isset($sta['uptime']) && is_numeric($sta['uptime']) ? (int) $sta['uptime'] : null,
             );
         }
@@ -1163,7 +1224,7 @@ function devices_poll_ubiquiti($device)
     } elseif (!empty($j['iflist']) && is_array($j['iflist'])) {
         $ifList = $j['iflist'];
     }
-    foreach ($ifList as $if) {
+    foreach ($ifList as $ifKey => $if) {
         if (!is_array($if)) {
             continue;
         }
@@ -1174,7 +1235,14 @@ function devices_poll_ubiquiti($device)
                 break;
             }
         }
+        if ($nm === '' && is_string($ifKey) && $ifKey !== '') {
+            $nm = $ifKey;
+        }
         if ($nm === '') {
+            continue;
+        }
+        $low = strtolower($nm);
+        if (strpos($low, 'ath') !== false || strpos($low, 'wifi') !== false || strpos($low, 'wlan') !== false || strpos($low, 'br') === 0) {
             continue;
         }
         $errN = 0;
@@ -1183,19 +1251,65 @@ function devices_poll_ubiquiti($device)
                 $errN += (int) $if[$ek];
             }
         }
+        $sp = '';
+        foreach (array('speed', 'link_speed', 'negotiated', 'rate') as $sk) {
+            if (isset($if[$sk]) && $if[$sk] !== '' && !is_array($if[$sk])) {
+                $sp = (string) $if[$sk];
+                break;
+            }
+        }
         $ethernet[] = array(
             'name' => $nm,
-            'up' => !empty($if['up']) || (isset($if['status']) && (string) $if['status'] !== '0') ? 1 : 0,
-            'speed' => isset($if['speed']) ? (string) $if['speed'] : '',
+            'up' => !empty($if['up']) || !empty($if['plugged']) || (isset($if['status']) && (string) $if['status'] !== '0') ? 1 : 0,
+            'speed' => $sp,
             'errors' => $errN,
         );
     }
-    $host = (isset($j['host']) && is_array($j['host'])) ? $j['host'] : array();
-    $cpu = null;
-    foreach (array('cpuload', 'cpu', 'cpu_load') as $ck) {
-        if (isset($host[$ck]) && is_numeric($host[$ck])) {
-            $cpu = (float) $host[$ck];
+    if (!$ethernet) {
+        $lanBags = array();
+        if (!empty($j['lan']) && is_array($j['lan'])) {
+            $lanBags[] = $j['lan'];
+        }
+        if (!empty($j['wired']) && is_array($j['wired'])) {
+            $lanBags[] = $j['wired'];
+        }
+        foreach ($lanBags as $lan) {
+            $sp = '';
+            foreach (array('speed', 'link_speed', 'negotiated', 'rate') as $sk) {
+                if (isset($lan[$sk]) && $lan[$sk] !== '' && !is_array($lan[$sk])) {
+                    $sp = (string) $lan[$sk];
+                    break;
+                }
+            }
+            if ($sp === '' && !empty($lan['eth0']) && is_array($lan['eth0'])) {
+                foreach (array('speed', 'link_speed', 'negotiated') as $sk) {
+                    if (isset($lan['eth0'][$sk]) && $lan['eth0'][$sk] !== '' && !is_array($lan['eth0'][$sk])) {
+                        $sp = (string) $lan['eth0'][$sk];
+                        break;
+                    }
+                }
+            }
+            $ethernet[] = array(
+                'name' => 'LAN',
+                'up' => !empty($lan['plugged']) || !empty($lan['up']) || $sp !== '' ? 1 : 0,
+                'speed' => $sp,
+                'errors' => 0,
+            );
             break;
+        }
+    }
+    $host = (isset($j['host']) && is_array($j['host'])) ? $j['host'] : array();
+    $wl = (isset($j['wireless']) && is_array($j['wireless'])) ? $j['wireless'] : array();
+    $cpu = null;
+    foreach (array($host, $j, $wl) as $bag) {
+        if (!is_array($bag)) {
+            continue;
+        }
+        foreach (array('cpuload', 'cpu', 'cpu_load') as $ck) {
+            if (isset($bag[$ck]) && is_numeric($bag[$ck])) {
+                $cpu = (float) $bag[$ck];
+                break 2;
+            }
         }
     }
     $ram = null;
@@ -1217,6 +1331,40 @@ function devices_poll_ubiquiti($device)
         $ram = round((($tot - $free) / $tot) * 100, 1);
     }
     $cpu = devices_cpu_pct($cpu);
+    if ($cpu !== null) {
+        $load = $cpu;
+    }
+    $bw = '';
+    foreach (array('chanbw', 'chwidth', 'bandwidth', 'channelwidth') as $bk) {
+        if (isset($wl[$bk]) && $wl[$bk] !== '' && !is_array($wl[$bk])) {
+            $bw = trim((string) $wl[$bk]);
+            break;
+        }
+    }
+    if ($bw !== '' && stripos($bw, 'm') === false) {
+        $bw .= ' MHz';
+    }
+    $ssid = '';
+    foreach (array('essid', 'ssid', 'apname') as $sk) {
+        if (!empty($wl[$sk]) && !is_array($wl[$sk])) {
+            $ssid = trim((string) $wl[$sk]);
+            break;
+        }
+    }
+    $identity = '';
+    foreach (array('hostname', 'devicename', 'device_name') as $hk) {
+        if (!empty($host[$hk]) && !is_array($host[$hk])) {
+            $identity = trim((string) $host[$hk]);
+            break;
+        }
+    }
+    if ($identity === '' && $ssid !== '') {
+        $identity = $ssid;
+    }
+    $linkName = $ssid;
+    $connected = (count($stations) > 0) || ($signal !== null && $signal > -95);
+    $spectrum = devices_ubiquiti_spectrum($base, $user, $pass, $cookie, $freq, $noise, $bw);
+    $bestFromSpec = devices_spectrum_best($spectrum, $freq);
     return array(
         'ok' => true,
         'login_ok' => 1,
@@ -1226,7 +1374,7 @@ function devices_poll_ubiquiti($device)
         'tx_rate' => $tx,
         'rx_rate' => $rx,
         'freq_mhz' => $freq,
-        'best_freq_mhz' => $freq,
+        'best_freq_mhz' => $bestFromSpec,
         'stations' => $stations,
         'live' => array(
             'uptime' => $uptime,
@@ -1234,6 +1382,12 @@ function devices_poll_ubiquiti($device)
             'ethernet' => $ethernet,
             'cpu' => $cpu,
             'ram' => $ram,
+            'bandwidth' => $bw,
+            'ssid' => $ssid,
+            'identity' => $identity,
+            'link_name' => $linkName,
+            'connected' => $connected,
+            'spectrum' => $spectrum,
         ),
         'station_macs' => array_map(function ($s) {
             return is_array($s) ? (isset($s['mac']) ? $s['mac'] : '') : (string) $s;
@@ -1281,12 +1435,29 @@ function devices_normalize_stations($list)
             continue;
         }
         $seen[$fold] = true;
+        $txR = '';
+        $rxR = '';
+        if (is_array($item)) {
+            if (!empty($item['tx_rate'])) {
+                $txR = devices_rate_txt($item['tx_rate']);
+            } elseif (!empty($item['tx'])) {
+                $txR = devices_rate_txt($item['tx']);
+            }
+            if (!empty($item['rx_rate'])) {
+                $rxR = devices_rate_txt($item['rx_rate']);
+            } elseif (!empty($item['rx'])) {
+                $rxR = devices_rate_txt($item['rx']);
+            }
+        }
         $out[] = array(
             'mac' => $mac,
             'signal' => $sig,
             'name' => $name,
             'ccq' => $ccq,
             'sinr' => $sinr,
+            'tx_rate' => $txR,
+            'rx_rate' => $rxR,
+            'rates' => devices_rates_pair($txR, $rxR),
             'uptime' => $upSec,
         );
     }
@@ -1372,6 +1543,30 @@ function devices_mimosa_ethernet($dev)
     return $out;
 }
 
+function devices_mimosa_merge_cookie($a, $b)
+{
+    $map = array();
+    foreach (array($a, $b) as $blob) {
+        foreach (explode(';', (string) $blob) as $part) {
+            $part = trim($part);
+            if ($part === '' || strpos($part, '=') === false) {
+                continue;
+            }
+            list($k, $v) = explode('=', $part, 2);
+            $k = trim($k);
+            if ($k === '') {
+                continue;
+            }
+            $map[$k] = $v;
+        }
+    }
+    $parts = array();
+    foreach ($map as $k => $v) {
+        $parts[] = $k . '=' . $v;
+    }
+    return implode('; ', $parts);
+}
+
 function devices_poll_mimosa($device)
 {
     $ip = trim((string) $device['mgmt_ip']);
@@ -1380,59 +1575,86 @@ function devices_poll_mimosa($device)
         return array('ok' => false, 'login_ok' => 0, 'error' => 'no_password');
     }
 
-    $baseOne = devices_host($device);
-    $bases = array($baseOne);
-    if (strpos($baseOne, 'https://') === 0) {
-        $bases[] = 'http://' . $ip . ((devices_port($device) !== 80) ? (':' . devices_port($device)) : '');
-    } else {
-        $bases[] = 'https://' . $ip . ((devices_port($device) !== 443) ? (':' . devices_port($device)) : '');
+    $user = trim((string) (isset($device['username']) ? $device['username'] : ''));
+    if ($user === '') {
+        $user = 'configure';
     }
+    $users = array($user);
+    if ($user !== 'configure') {
+        $users[] = 'configure';
+    }
+    if (!in_array('admin', $users, true)) {
+        $users[] = 'admin';
+    }
+
+    $port = devices_port($device);
+    $bases = array();
+    // ميموسا C5 الحديثة: HTTP فقط عادة؛ HTTPS يعلّق ويفشل الدخول خطأً
+    if ($port === 443) {
+        $bases[] = 'https://' . $ip;
+        $bases[] = 'http://' . $ip;
+    } else {
+        $bases[] = 'http://' . $ip . (($port > 0 && $port !== 80) ? (':' . $port) : '');
+    }
+    $bases = array_values(array_unique($bases));
+
+    $sawAuthFail = false;
+    $lastLoginErr = '';
     foreach ($bases as $base) {
         $seed = devices_http_request($base . '/', array('timeout' => 4));
         if ((int) $seed['code'] === 0 && $seed['body'] === '') {
             continue;
         }
         $cookie = !empty($seed['cookie']) ? (string) $seed['cookie'] : '';
+        $loginOk = false;
+        $loginJson = null;
 
-        $login = devices_http_request($base . '/login.php', array(
-            'method' => 'POST',
-            'body' => http_build_query(array(
-                'username' => 'configure',
-                'password' => $pass,
-            )),
-            'headers' => array(
-                'Content-Type: application/x-www-form-urlencoded; charset=UTF-8',
-                'X-Requested-With: XMLHttpRequest',
-                'Accept: application/json, text/javascript, */*; q=0.01',
-                'Referer: ' . $base . '/',
-                'Origin: ' . $base,
-            ),
-            'cookie' => $cookie,
-            'timeout' => 6,
-        ));
-        if (!empty($login['cookie'])) {
-            $map = array();
-            foreach (explode('; ', $cookie . '; ' . $login['cookie']) as $part) {
-                $part = trim($part);
-                if ($part === '' || strpos($part, '=') === false) {
+        foreach ($users as $tryUser) {
+            $loginPaths = array(
+                '/?q=index.login&mimosa_ajax=1',
+                '/index.php?q=index.login&mimosa_ajax=1',
+                '/login.php',
+            );
+            foreach ($loginPaths as $loginPath) {
+                $login = devices_http_request($base . $loginPath, array(
+                    'method' => 'POST',
+                    'body' => http_build_query(array(
+                        'username' => $tryUser,
+                        'password' => $pass,
+                    )),
+                    'headers' => array(
+                        'Content-Type: application/x-www-form-urlencoded; charset=UTF-8',
+                        'X-Requested-With: XMLHttpRequest',
+                        'Accept: application/json, text/javascript, */*; q=0.01',
+                        'Referer: ' . $base . '/',
+                        'Origin: ' . $base,
+                    ),
+                    'cookie' => $cookie,
+                    'timeout' => 6,
+                ));
+                if ((int) $login['code'] === 404) {
                     continue;
                 }
-                list($k, $v) = explode('=', $part, 2);
-                $map[$k] = $v;
+                if (!empty($login['cookie'])) {
+                    $cookie = devices_mimosa_merge_cookie($cookie, $login['cookie']);
+                }
+                $loginJson = json_decode(isset($login['body']) ? $login['body'] : '', true);
+                $role = (is_array($loginJson) && isset($loginJson['role'])) ? (int) $loginJson['role'] : 0;
+                if ($role > 0) {
+                    $loginOk = true;
+                    break 2;
+                }
+                if (is_array($loginJson) && isset($loginJson['error']) && (string) $loginJson['error'] !== '') {
+                    $sawAuthFail = true;
+                    $lastLoginErr = (string) $loginJson['error'];
+                } elseif ((int) $login['code'] >= 200 && (int) $login['code'] < 500 && $loginPath !== '/login.php') {
+                    // endpoint موجود لكن الباسورد مرفوض
+                    $sawAuthFail = true;
+                }
             }
-            $parts = array();
-            foreach ($map as $k => $v) {
-                $parts[] = $k . '=' . $v;
-            }
-            $cookie = implode('; ', $parts);
         }
 
-        $loginJson = json_decode(isset($login['body']) ? $login['body'] : '', true);
-        $role = (is_array($loginJson) && isset($loginJson['role'])) ? (int) $loginJson['role'] : 0;
-        if ($role <= 0) {
-            if ((int) $login['code'] > 0) {
-                return array('ok' => false, 'login_ok' => 0, 'error' => 'login_failed');
-            }
+        if (!$loginOk) {
             continue;
         }
 
@@ -1478,8 +1700,8 @@ function devices_poll_mimosa($device)
         if ($noise === null && isset($sm['noise']) && is_numeric($sm['noise'])) {
             $noise = round((float) $sm['noise'], 1);
         }
-        $tx = $phy['tx_rate'];
-        $rx = $phy['rx_rate'];
+        $tx = devices_rate_txt($phy['tx_rate']);
+        $rx = devices_rate_txt($phy['rx_rate']);
 
         $freq = null;
         foreach (array('Chains_1_2', 'Chains_3_4', 'Ext_lo_freq') as $fk) {
@@ -1543,6 +1765,8 @@ function devices_poll_mimosa($device)
                 'name' => $rName,
                 'ccq' => $ccq,
                 'sinr' => $sinr,
+                'tx_rate' => devices_rate_txt($tx),
+                'rx_rate' => devices_rate_txt($rx),
                 'uptime' => $upSec,
             );
         }
@@ -1602,6 +1826,14 @@ function devices_poll_mimosa($device)
         );
     }
 
+    if ($sawAuthFail) {
+        return array(
+            'ok' => false,
+            'login_ok' => 0,
+            'error' => 'login_failed',
+            'login_error' => $lastLoginErr,
+        );
+    }
     return array('ok' => false, 'login_ok' => 0, 'error' => 'mimosa_unreachable');
 }
 
@@ -1634,21 +1866,616 @@ function devices_row_public($row)
         'signal_dbm' => isset($row['signal_dbm']) && $row['signal_dbm'] !== null && $row['signal_dbm'] !== '' ? (float) $row['signal_dbm'] : null,
         'noise_dbm' => isset($row['noise_dbm']) && $row['noise_dbm'] !== null && $row['noise_dbm'] !== '' ? (float) $row['noise_dbm'] : null,
         'load_pct' => isset($row['load_pct']) && $row['load_pct'] !== null && $row['load_pct'] !== '' ? (float) $row['load_pct'] : null,
-        'tx_rate' => isset($row['tx_rate']) ? (string) $row['tx_rate'] : '',
-        'rx_rate' => isset($row['rx_rate']) ? (string) $row['rx_rate'] : '',
+        'tx_rate' => isset($row['tx_rate']) ? devices_rate_txt($row['tx_rate']) : '',
+        'rx_rate' => isset($row['rx_rate']) ? devices_rate_txt($row['rx_rate']) : '',
+        'rates' => devices_rates_pair(isset($row['tx_rate']) ? $row['tx_rate'] : '', isset($row['rx_rate']) ? $row['rx_rate'] : ''),
         'freq_mhz' => isset($row['freq_mhz']) && $row['freq_mhz'] !== null && $row['freq_mhz'] !== '' ? (float) $row['freq_mhz'] : null,
         'best_freq_mhz' => isset($row['best_freq_mhz']) && $row['best_freq_mhz'] !== null && $row['best_freq_mhz'] !== '' ? (float) $row['best_freq_mhz'] : null,
         'polled_at' => isset($row['polled_at']) ? (string) $row['polled_at'] : '',
         'last_error' => isset($row['last_error']) ? (string) $row['last_error'] : '',
         'stations' => $stations,
-        'cpu' => isset($snap['cpu']) && $snap['cpu'] !== null && $snap['cpu'] !== '' ? $snap['cpu'] : null,
+        'cpu' => (isset($snap['cpu']) && $snap['cpu'] !== null && $snap['cpu'] !== '')
+            ? $snap['cpu']
+            : (isset($row['load_pct']) && $row['load_pct'] !== null && $row['load_pct'] !== '' ? $row['load_pct'] : null),
         'ram' => isset($snap['ram']) && $snap['ram'] !== null && $snap['ram'] !== '' ? $snap['ram'] : null,
+        'bandwidth' => isset($snap['bandwidth']) ? (string) $snap['bandwidth'] : '',
+        'ssid' => isset($snap['ssid']) ? (string) $snap['ssid'] : '',
+        'identity' => isset($snap['identity']) ? (string) $snap['identity'] : '',
+        'link_name' => isset($snap['link_name']) ? (string) $snap['link_name'] : '',
+        'connected' => array_key_exists('connected', $snap) ? $snap['connected'] : null,
         'uptime' => isset($snap['uptime']) ? (string) $snap['uptime'] : '',
         'eth_speed' => isset($snap['eth_speed']) ? (string) $snap['eth_speed'] : '',
         'eth_error' => isset($snap['eth_error']) ? (string) $snap['eth_error'] : '',
         'clients' => isset($snap['clients']) ? (int) $snap['clients'] : count($stations),
+        'spectrum' => (!empty($snap['spectrum']) && is_array($snap['spectrum'])) ? $snap['spectrum'] : array(),
         'agent_display' => isset($row['agent_display']) ? (string) $row['agent_display'] : (isset($row['agent_username']) ? (string) $row['agent_username'] : ''),
     );
+}
+
+function devices_ros_len_encode($n)
+{
+    $n = (int) $n;
+    if ($n < 0x80) {
+        return chr($n);
+    }
+    if ($n < 0x4000) {
+        return chr((($n >> 8) & 0x3F) | 0x80) . chr($n & 0xFF);
+    }
+    if ($n < 0x200000) {
+        return chr((($n >> 16) & 0x1F) | 0xC0) . chr(($n >> 8) & 0xFF) . chr($n & 0xFF);
+    }
+    if ($n < 0x10000000) {
+        return chr((($n >> 24) & 0x0F) | 0xE0) . chr(($n >> 16) & 0xFF) . chr(($n >> 8) & 0xFF) . chr($n & 0xFF);
+    }
+    return chr(0xF0) . chr(($n >> 24) & 0xFF) . chr(($n >> 16) & 0xFF) . chr(($n >> 8) & 0xFF) . chr($n & 0xFF);
+}
+
+function devices_ros_write($fp, $words)
+{
+    if (!is_resource($fp) || !is_array($words)) {
+        return false;
+    }
+    $buf = '';
+    foreach ($words as $w) {
+        $w = (string) $w;
+        $buf .= devices_ros_len_encode(strlen($w)) . $w;
+    }
+    $buf .= chr(0);
+    $n = fwrite($fp, $buf);
+    return ($n !== false);
+}
+
+function devices_ros_read_len($fp)
+{
+    $c = fread($fp, 1);
+    if ($c === false || $c === '') {
+        return null;
+    }
+    $b = ord($c);
+    if (($b & 0x80) === 0) {
+        return $b;
+    }
+    if (($b & 0xC0) === 0x80) {
+        $c2 = fread($fp, 1);
+        if ($c2 === false || $c2 === '') {
+            return null;
+        }
+        return (($b & 0x3F) << 8) + ord($c2);
+    }
+    if (($b & 0xE0) === 0xC0) {
+        $rest = fread($fp, 2);
+        if ($rest === false || strlen($rest) < 2) {
+            return null;
+        }
+        return (($b & 0x1F) << 16) + (ord($rest[0]) << 8) + ord($rest[1]);
+    }
+    if (($b & 0xF0) === 0xE0) {
+        $rest = fread($fp, 3);
+        if ($rest === false || strlen($rest) < 3) {
+            return null;
+        }
+        return (($b & 0x0F) << 24) + (ord($rest[0]) << 16) + (ord($rest[1]) << 8) + ord($rest[2]);
+    }
+    $rest = fread($fp, 4);
+    if ($rest === false || strlen($rest) < 4) {
+        return null;
+    }
+    return (ord($rest[0]) << 24) + (ord($rest[1]) << 16) + (ord($rest[2]) << 8) + ord($rest[3]);
+}
+
+function devices_ros_read_sentence($fp)
+{
+    $words = array();
+    while (true) {
+        $len = devices_ros_read_len($fp);
+        if ($len === null) {
+            return null;
+        }
+        if ($len === 0) {
+            break;
+        }
+        $data = '';
+        $left = $len;
+        while ($left > 0) {
+            $chunk = fread($fp, $left);
+            if ($chunk === false || $chunk === '') {
+                return null;
+            }
+            $data .= $chunk;
+            $left -= strlen($chunk);
+        }
+        $words[] = $data;
+    }
+    return $words;
+}
+
+function devices_ros_attrs($words)
+{
+    $out = array();
+    if (!is_array($words)) {
+        return $out;
+    }
+    foreach ($words as $w) {
+        if (!is_string($w) || $w === '' || $w[0] !== '=') {
+            continue;
+        }
+        $eq = strpos($w, '=', 1);
+        if ($eq === false) {
+            continue;
+        }
+        $out[substr($w, 1, $eq - 1)] = substr($w, $eq + 1);
+    }
+    return $out;
+}
+
+function devices_ros_query($fp, $words)
+{
+    if (!devices_ros_write($fp, $words)) {
+        return array();
+    }
+    $rows = array();
+    $deadline = microtime(true) + 4.5;
+    while (microtime(true) < $deadline) {
+        stream_set_timeout($fp, max(1, (int) ceil($deadline - microtime(true))));
+        $sent = devices_ros_read_sentence($fp);
+        if ($sent === null) {
+            break;
+        }
+        if (!$sent) {
+            continue;
+        }
+        $tag = isset($sent[0]) ? (string) $sent[0] : '';
+        if ($tag === '!done' || $tag === '!fatal' || $tag === '!trap') {
+            break;
+        }
+        if ($tag === '!re') {
+            $rows[] = devices_ros_attrs($sent);
+        }
+    }
+    return $rows;
+}
+
+function devices_ros_login($fp, $user, $pass)
+{
+    if (!devices_ros_write($fp, array('/login', '=name=' . $user, '=password=' . $pass))) {
+        return false;
+    }
+    $sent = devices_ros_read_sentence($fp);
+    if ($sent === null) {
+        return false;
+    }
+    $tag = isset($sent[0]) ? (string) $sent[0] : '';
+    if ($tag === '!done') {
+        $attrs = devices_ros_attrs($sent);
+        if (empty($attrs['ret'])) {
+            return true;
+        }
+        $chal = (string) $attrs['ret'];
+        $bin = @pack('H*', $chal);
+        if ($bin === false || $bin === '') {
+            return false;
+        }
+        $resp = '00' . md5(chr(0) . $pass . $bin);
+        if (!devices_ros_write($fp, array('/login', '=name=' . $user, '=response=' . $resp))) {
+            return false;
+        }
+        $sent2 = devices_ros_read_sentence($fp);
+        return is_array($sent2) && isset($sent2[0]) && (string) $sent2[0] === '!done';
+    }
+    return false;
+}
+
+function devices_mikrotik_parse_poll($resource, $ifRows, $ethRows, $regRows, $wlRows, $idRows)
+{
+    $resource = is_array($resource) ? $resource : array();
+    $uptime = isset($resource['uptime']) ? (string) $resource['uptime'] : '';
+    $cpu = (isset($resource['cpu-load']) && is_numeric($resource['cpu-load'])) ? devices_cpu_pct($resource['cpu-load']) : null;
+    $ram = null;
+    if (isset($resource['total-memory']) && is_numeric($resource['total-memory']) && (float) $resource['total-memory'] > 0
+        && isset($resource['free-memory']) && is_numeric($resource['free-memory'])) {
+        $ram = round(((float) $resource['total-memory'] - (float) $resource['free-memory']) / (float) $resource['total-memory'] * 100, 1);
+    }
+    $ethernet = array();
+    $speedMap = array();
+    if (is_array($ethRows)) {
+        foreach ($ethRows as $er) {
+            if (!is_array($er) || empty($er['name'])) {
+                continue;
+            }
+            $sp = '';
+            foreach (array('speed', 'rate', 'sfp-rate', 'advertising') as $sk) {
+                if (!empty($er[$sk])) {
+                    $sp = (string) $er[$sk];
+                    break;
+                }
+            }
+            $speedMap[(string) $er['name']] = $sp;
+        }
+    }
+    if (is_array($ifRows)) {
+        foreach ($ifRows as $if) {
+            if (!is_array($if)) {
+                continue;
+            }
+            $kind = isset($if['type']) ? strtolower((string) $if['type']) : '';
+            $nm = isset($if['name']) ? (string) $if['name'] : '';
+            if ($nm === '') {
+                continue;
+            }
+            $isEther = ($kind === 'ether' || strpos($kind, 'ether') !== false || stripos($nm, 'ether') !== false || preg_match('/^ether\d+/i', $nm));
+            if ($kind !== '' && !$isEther) {
+                continue;
+            }
+            if ($kind === '' && !$isEther && stripos($nm, 'sfp') === false) {
+                continue;
+            }
+            $errN = 0;
+            foreach (array('rx-error', 'tx-error', 'rx-drop', 'tx-drop', 'rx-errors', 'tx-errors') as $ek) {
+                if (isset($if[$ek]) && is_numeric($if[$ek])) {
+                    $errN += (int) $if[$ek];
+                }
+            }
+            $sp = isset($speedMap[$nm]) ? $speedMap[$nm] : '';
+            if ($sp === '') {
+                foreach (array('speed', 'rate', 'actual-mtu') as $sk) {
+                    if (!empty($if[$sk]) && preg_match('/\d/', (string) $if[$sk])) {
+                        $cand = (string) $if[$sk];
+                        if (stripos($cand, 'bps') !== false || stripos($cand, 'g') !== false || is_numeric($cand)) {
+                            $sp = $cand;
+                            break;
+                        }
+                    }
+                }
+            }
+            $ethernet[] = array(
+                'name' => $nm,
+                'up' => (isset($if['running']) && ($if['running'] === true || $if['running'] === 'true' || $if['running'] === 'yes')) ? 1 : 0,
+                'speed' => $sp,
+                'errors' => $errN,
+            );
+        }
+    }
+    if (!$ethernet && $speedMap) {
+        foreach ($speedMap as $nm => $sp) {
+            $ethernet[] = array('name' => $nm, 'up' => 1, 'speed' => $sp, 'errors' => 0);
+        }
+    }
+    $stations = array();
+    $bestSig = null;
+    $noise = null;
+    if (is_array($regRows)) {
+        foreach ($regRows as $st) {
+            if (!is_array($st)) {
+                continue;
+            }
+            $mac = '';
+            foreach (array('mac-address', 'mac_address', 'mac') as $mk) {
+                if (!empty($st[$mk])) {
+                    $mac = devices_normalize_mac((string) $st[$mk]);
+                    break;
+                }
+            }
+            if ($mac === '') {
+                continue;
+            }
+            $sig = null;
+            foreach (array('signal-strength', 'signal', 'rssi') as $sk) {
+                if (isset($st[$sk]) && preg_match('/-?\d+/', (string) $st[$sk], $sm)) {
+                    $sig = (float) $sm[0];
+                    break;
+                }
+            }
+            if ($sig !== null && ($bestSig === null || $sig > $bestSig)) {
+                $bestSig = $sig;
+            }
+            if ($noise === null && isset($st['signal-to-noise']) && preg_match('/-?\d+/', (string) $st['signal-to-noise'], $nm)) {
+                // RouterOS often stores SNR here; keep as noise floor estimate only if absolute
+            }
+            foreach (array('noise-floor', 'noisefloor', 'noise') as $nk) {
+                if (isset($st[$nk]) && preg_match('/-?\d+/', (string) $st[$nk], $nm2)) {
+                    $noise = (float) $nm2[0];
+                    break;
+                }
+            }
+            $ccq = null;
+            foreach (array('tx-ccq', 'rx-ccq', 'ccq') as $cq) {
+                if (isset($st[$cq]) && is_numeric($st[$cq])) {
+                    $ccq = (float) $st[$cq];
+                    break;
+                }
+            }
+            $snr = null;
+            if (isset($st['signal-to-noise']) && is_numeric($st['signal-to-noise'])) {
+                $snr = (float) $st['signal-to-noise'];
+            } elseif (isset($st['snr']) && is_numeric($st['snr'])) {
+                $snr = (float) $st['snr'];
+            }
+            $txR = '';
+            $rxR = '';
+            foreach (array('tx-rate', 'tx_rate', 'tx-rate-at') as $trk) {
+                if (!empty($st[$trk])) {
+                    $txR = devices_rate_txt($st[$trk]);
+                    break;
+                }
+            }
+            foreach (array('rx-rate', 'rx_rate', 'rx-rate-at') as $rrk) {
+                if (!empty($st[$rrk])) {
+                    $rxR = devices_rate_txt($st[$rrk]);
+                    break;
+                }
+            }
+            $stations[] = array(
+                'mac' => $mac,
+                'signal' => $sig !== null ? devices_norm_dbm($sig, false) : null,
+                'name' => isset($st['comment']) ? trim((string) $st['comment']) : (isset($st['last-ip']) ? trim((string) $st['last-ip']) : ''),
+                'ccq' => $ccq,
+                'sinr' => $snr,
+                'tx_rate' => $txR,
+                'rx_rate' => $rxR,
+                'uptime' => isset($st['uptime']) ? (string) $st['uptime'] : null,
+            );
+        }
+    }
+    $freq = null;
+    $tx = null;
+    $bw = '';
+    $ssid = '';
+    $nf = null;
+    if (is_array($wlRows)) {
+        foreach ($wlRows as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            if (isset($row['frequency']) && is_numeric($row['frequency'])) {
+                $freq = (float) $row['frequency'];
+            } elseif (isset($row['channel']) && preg_match('/(\d{3,5})/', (string) $row['channel'], $cm)) {
+                $freq = (float) $cm[1];
+            }
+            if (isset($row['tx-power'])) {
+                $tx = (string) $row['tx-power'];
+            }
+            foreach (array('channel-width', 'channel_width', 'bandwidth') as $bk) {
+                if (!empty($row[$bk])) {
+                    $bw = trim((string) $row[$bk]);
+                    break;
+                }
+            }
+            foreach (array('ssid', 'configuration') as $sk) {
+                if (!empty($row[$sk]) && !is_array($row[$sk])) {
+                    $ssid = trim((string) $row[$sk]);
+                    break;
+                }
+            }
+            foreach (array('noise-floor', 'noisefloor', 'noise') as $nk) {
+                if (isset($row[$nk]) && preg_match('/-?\d+/', (string) $row[$nk], $nm3)) {
+                    $nf = devices_norm_dbm($nm3[0], true);
+                    break;
+                }
+            }
+            if ($freq !== null) {
+                break;
+            }
+        }
+    }
+    if ($noise === null && $nf !== null) {
+        $noise = $nf;
+    }
+    $noise = devices_norm_dbm($noise, true);
+    if ($noise !== null && $bestSig !== null && $noise > $bestSig) {
+        $noise = devices_norm_dbm($bestSig - 25, true);
+    }
+    $identity = '';
+    if (is_array($idRows)) {
+        foreach ($idRows as $idRow) {
+            if (is_array($idRow) && !empty($idRow['name'])) {
+                $identity = trim((string) $idRow['name']);
+                break;
+            }
+        }
+    }
+    $spectrum = devices_spectrum_empty($freq, $noise);
+    if ($freq !== null && $noise !== null) {
+        list($lo, $hi, $step) = devices_spectrum_band($freq);
+        foreach ($spectrum as $i => $b) {
+            if (abs((float) $b['f'] - (float) $freq) <= $step) {
+                $spectrum[$i]['db'] = round((float) $noise, 1);
+            }
+        }
+        // محطات متصلة على نفس التردد ترفع الانشغال المرئي حول قناتك فقط
+        foreach ($stations as $st) {
+            if (!is_array($st) || !isset($st['signal']) || $st['signal'] === null) {
+                continue;
+            }
+            devices_spectrum_apply_hit($spectrum, $freq, (float) $st['signal'] - 10, 40, $lo, $hi, $step);
+        }
+    }
+    $best = devices_spectrum_best($spectrum, $freq);
+    if ($best === null && $freq !== null && $noise !== null && $noise > -85) {
+        $best = $freq + (($freq < 3000) ? 5 : 20);
+    }
+    return array(
+        'ok' => true,
+        'login_ok' => 1,
+        'signal_dbm' => $bestSig,
+        'noise_dbm' => $noise,
+        'load_pct' => $cpu,
+        'tx_rate' => $tx,
+        'rx_rate' => null,
+        'freq_mhz' => $freq,
+        'best_freq_mhz' => $best,
+        'stations' => $stations,
+        'station_macs' => array(),
+        'live' => array(
+            'uptime' => $uptime,
+            'freq' => $freq,
+            'ethernet' => $ethernet,
+            'cpu' => $cpu,
+            'ram' => $ram,
+            'bandwidth' => $bw,
+            'ssid' => $ssid,
+            'identity' => $identity,
+            'connected' => count($stations) > 0 ? 1 : 0,
+            'spectrum' => $spectrum,
+        ),
+    );
+}
+
+function devices_mikrotik_rest_json($base, $path, $opt)
+{
+    $res = devices_http_request(rtrim($base, '/') . $path, $opt);
+    if (empty($res['ok']) || $res['body'] === '') {
+        return array(null, isset($res['code']) ? (int) $res['code'] : 0);
+    }
+    $body = trim((string) $res['body']);
+    if ($body === '' || $body[0] === '<' || stripos($body, '<html') !== false) {
+        return array(null, isset($res['code']) ? (int) $res['code'] : 0);
+    }
+    $j = json_decode($body, true);
+    if (!is_array($j)) {
+        return array(null, isset($res['code']) ? (int) $res['code'] : 0);
+    }
+    return array($j, isset($res['code']) ? (int) $res['code'] : 200);
+}
+
+function devices_mikrotik_bases($device)
+{
+    $ip = trim((string) (isset($device['mgmt_ip']) ? $device['mgmt_ip'] : ''));
+    $port = devices_port($device);
+    $bases = array();
+    $push = function ($scheme, $p) use (&$bases, $ip) {
+        if ($ip === '' || $p < 1 || $p > 65535) {
+            return;
+        }
+        $show = !(($scheme === 'https' && $p === 443) || ($scheme === 'http' && $p === 80));
+        $bases[] = $scheme . '://' . $ip . ($show ? (':' . $p) : '');
+    };
+    $push(($port === 443) ? 'https' : 'http', $port);
+    if ($port !== 443) {
+        $push('https', $port);
+    }
+    if ($port !== 80) {
+        $push('http', 80);
+    }
+    if ($port !== 443) {
+        $push('https', 443);
+    }
+    return array_values(array_unique($bases));
+}
+
+function devices_poll_mikrotik_rest($device, $user, $pass)
+{
+    $opt = array(
+        'user' => $user,
+        'pass' => $pass,
+        'timeout' => 4,
+        'headers' => array('Accept: application/json'),
+        'auth_basic' => 1,
+    );
+    $authFail = false;
+    $sawHttp = false;
+    foreach (devices_mikrotik_bases($device) as $base) {
+        list($resource, $code) = devices_mikrotik_rest_json($base, '/rest/system/resource', $opt);
+        if ($code === 401 || $code === 403) {
+            $authFail = true;
+            $sawHttp = true;
+            continue;
+        }
+        if ($code > 0) {
+            $sawHttp = true;
+        }
+        if (!is_array($resource)) {
+            // بعض الأجهزة ترجع مصفوفة عنصر واحد
+            continue;
+        }
+        if (isset($resource[0]) && is_array($resource[0]) && !isset($resource['uptime']) && !isset($resource['cpu-load'])) {
+            $resource = $resource[0];
+        }
+        if (!isset($resource['uptime']) && !isset($resource['cpu-load']) && !isset($resource['version'])) {
+            continue;
+        }
+        list($ifj) = devices_mikrotik_rest_json($base, '/rest/interface', $opt);
+        list($ethJ) = devices_mikrotik_rest_json($base, '/rest/interface/ethernet', $opt);
+        list($regJ) = devices_mikrotik_rest_json($base, '/rest/interface/wireless/registration-table', $opt);
+        if (!is_array($regJ)) {
+            list($regJ) = devices_mikrotik_rest_json($base, '/rest/interface/wifi/registration-table', $opt);
+        }
+        $wl = array();
+        foreach (array('/rest/interface/wireless', '/rest/interface/wifi', '/rest/interface/wifiwave2') as $path) {
+            list($wj) = devices_mikrotik_rest_json($base, $path, $opt);
+            if (is_array($wj)) {
+                $wl = isset($wj[0]) ? $wj : array($wj);
+                break;
+            }
+        }
+        list($idJ) = devices_mikrotik_rest_json($base, '/rest/system/identity', $opt);
+        $idRows = array();
+        if (is_array($idJ)) {
+            $idRows = isset($idJ['name']) ? array($idJ) : (isset($idJ[0]) ? $idJ : array($idJ));
+        }
+        $ifRows = is_array($ifj) ? $ifj : array();
+        $ethRows = is_array($ethJ) ? $ethJ : array();
+        $regRows = is_array($regJ) ? $regJ : array();
+        return devices_mikrotik_parse_poll($resource, $ifRows, $ethRows, $regRows, $wl, $idRows);
+    }
+    if ($authFail) {
+        return array('ok' => false, 'login_ok' => 0, 'error' => 'login_failed');
+    }
+    if ($sawHttp) {
+        return array('ok' => false, 'login_ok' => 0, 'error' => 'rest_disabled');
+    }
+    return array('ok' => false, 'login_ok' => 0, 'error' => 'mikrotik_unreachable');
+}
+
+function devices_poll_mikrotik_api($device, $user, $pass)
+{
+    $ip = trim((string) (isset($device['mgmt_ip']) ? $device['mgmt_ip'] : ''));
+    if ($ip === '' || !filter_var($ip, FILTER_VALIDATE_IP)) {
+        return array('ok' => false, 'login_ok' => 0, 'error' => 'bad_ip');
+    }
+    $cfgPort = isset($device['mgmt_port']) ? (int) $device['mgmt_port'] : 0;
+    $ports = array();
+    if ($cfgPort === 8728 || $cfgPort === 8729) {
+        $ports[] = $cfgPort;
+    }
+    $ports[] = 8728;
+    $ports = array_values(array_unique($ports));
+    $lastErr = 'api_unreachable';
+    foreach ($ports as $port) {
+        $errno = 0;
+        $errstr = '';
+        $fp = @fsockopen($ip, $port, $errno, $errstr, 3);
+        if (!is_resource($fp)) {
+            $lastErr = 'api_unreachable';
+            continue;
+        }
+        stream_set_timeout($fp, 5);
+        if (!devices_ros_login($fp, $user, $pass)) {
+            fclose($fp);
+            $lastErr = 'login_failed';
+            continue;
+        }
+        $resRows = devices_ros_query($fp, array('/system/resource/print'));
+        $resource = isset($resRows[0]) && is_array($resRows[0]) ? $resRows[0] : array();
+        if (!$resource) {
+            fclose($fp);
+            $lastErr = 'login_failed';
+            continue;
+        }
+        $ifRows = devices_ros_query($fp, array('/interface/print', '=.proplist=name,type,running,rx-error,tx-error,rx-drop,tx-drop'));
+        $ethRows = devices_ros_query($fp, array('/interface/ethernet/print', '=.proplist=name,speed,rate,sfp-rate'));
+        $regRows = devices_ros_query($fp, array('/interface/wireless/registration-table/print'));
+        if (!$regRows) {
+            $regRows = devices_ros_query($fp, array('/interface/wifi/registration-table/print'));
+        }
+        $wlRows = devices_ros_query($fp, array('/interface/wireless/print'));
+        if (!$wlRows) {
+            $wlRows = devices_ros_query($fp, array('/interface/wifi/print'));
+        }
+        $idRows = devices_ros_query($fp, array('/system/identity/print'));
+        fclose($fp);
+        return devices_mikrotik_parse_poll($resource, $ifRows, $ethRows, $regRows, $wlRows, $idRows);
+    }
+    return array('ok' => false, 'login_ok' => 0, 'error' => $lastErr);
 }
 
 function devices_poll_mikrotik($device)
@@ -1658,150 +2485,170 @@ function devices_poll_mikrotik($device)
     if ($user === '') {
         $user = 'admin';
     }
-    $base = devices_host($device);
+    $rest = devices_poll_mikrotik_rest($device, $user, $pass);
+    if (!empty($rest['ok'])) {
+        $rest['via'] = 'rest';
+        return $rest;
+    }
+    $api = devices_poll_mikrotik_api($device, $user, $pass);
+    if (!empty($api['ok'])) {
+        $api['via'] = 'api';
+        return $api;
+    }
+    // إذا الـ API رفض الباسورد فهو فشل دخول حقيقي؛ غير ذلك غالباً REST مطفي والجهاز حي بالبنق فقط
+    if (isset($api['error']) && $api['error'] === 'login_failed') {
+        return $api;
+    }
+    if (isset($rest['error']) && $rest['error'] === 'login_failed') {
+        return $rest;
+    }
+    return array(
+        'ok' => false,
+        'login_ok' => 0,
+        'error' => isset($rest['error']) ? $rest['error'] : (isset($api['error']) ? $api['error'] : 'mikrotik_unreachable'),
+    );
+}
+
+function devices_spectrum_band($freq)
+{
+    $freq = ($freq !== null && $freq !== '') ? (float) $freq : 5500;
+    if ($freq < 3000) {
+        return array(2412, 2484, 5);
+    }
+    return array(4920, 6200, 20);
+}
+
+function devices_spectrum_empty($freq, $noise)
+{
+    list($lo, $hi, $step) = devices_spectrum_band($freq);
+    $floor = ($noise !== null && $noise !== '') ? (float) $noise : -98;
+    $bins = array();
+    for ($f = $lo; $f <= $hi; $f += $step) {
+        $bins[] = array('f' => (int) $f, 'db' => round($floor, 1));
+    }
+    return $bins;
+}
+
+function devices_spectrum_apply_hit(&$bins, $freq, $db, $width, $lo, $hi, $step)
+{
+    if ($freq === null || $db === null) {
+        return;
+    }
+    $freq = (float) $freq;
+    $db = (float) $db;
+    $width = max($step, (float) $width);
+    foreach ($bins as $i => $b) {
+        $f = (float) $b['f'];
+        if ($f < $lo || $f > $hi) {
+            continue;
+        }
+        $dist = abs($f - $freq);
+        if ($dist > $width) {
+            continue;
+        }
+        $boost = max(0, $db - (float) $bins[$i]['db']) * exp(-($dist * $dist) / (2 * ($width * 0.35) * ($width * 0.35)));
+        if ($boost > 0.2) {
+            $bins[$i]['db'] = round((float) $bins[$i]['db'] + $boost, 1);
+        }
+    }
+}
+
+function devices_spectrum_best($bins, $fallback)
+{
+    if (!is_array($bins) || !$bins) {
+        return $fallback;
+    }
+    $bestF = null;
+    $bestDb = 100;
+    foreach ($bins as $b) {
+        if (!is_array($b) || !isset($b['f']) || !isset($b['db'])) {
+            continue;
+        }
+        $db = (float) $b['db'];
+        if ($db < $bestDb) {
+            $bestDb = $db;
+            $bestF = (float) $b['f'];
+        }
+    }
+    return $bestF !== null ? $bestF : $fallback;
+}
+
+function devices_ubiquiti_spectrum($base, $user, $pass, $cookie, $freq, $noise, $bw)
+{
+    $bins = devices_spectrum_empty($freq, $noise);
+    list($lo, $hi, $step) = devices_spectrum_band($freq);
+    $width = 40;
+    if ($bw !== null && $bw !== '' && preg_match('/(\d+)/', (string) $bw, $m)) {
+        $width = max(20, (float) $m[1]);
+    }
     $opt = array(
         'user' => $user,
         'pass' => $pass,
         'timeout' => 4,
-        'headers' => array('Accept: application/json'),
+        'cookie' => $cookie,
     );
-    $res = devices_http_request($base . '/rest/system/resource', $opt);
-    if (empty($res['ok']) || $res['body'] === '') {
-        return array('ok' => false, 'login_ok' => 0, 'error' => 'mikrotik_unreachable');
-    }
-    $resource = json_decode($res['body'], true);
-    if (!is_array($resource)) {
-        return array('ok' => false, 'login_ok' => 0, 'error' => 'mikrotik_unreachable');
-    }
-    $uptime = isset($resource['uptime']) ? (string) $resource['uptime'] : '';
-    $cpu = (isset($resource['cpu-load']) && is_numeric($resource['cpu-load'])) ? (float) $resource['cpu-load'] : null;
-    $ram = null;
-    if (isset($resource['total-memory']) && is_numeric($resource['total-memory']) && (float) $resource['total-memory'] > 0
-        && isset($resource['free-memory']) && is_numeric($resource['free-memory'])) {
-        $ram = round(((float) $resource['total-memory'] - (float) $resource['free-memory']) / (float) $resource['total-memory'] * 100, 1);
-    }
-    $ethernet = array();
-    $ifs = devices_http_request($base . '/rest/interface', $opt);
-    $ifj = (!empty($ifs['ok']) && $ifs['body'] !== '') ? json_decode($ifs['body'], true) : array();
-    if (is_array($ifj)) {
-        foreach ($ifj as $if) {
-            if (!is_array($if)) {
-                continue;
-            }
-            $kind = isset($if['type']) ? strtolower((string) $if['type']) : '';
-            if ($kind !== '' && $kind !== 'ether' && strpos($kind, 'ether') === false) {
-                continue;
-            }
-            $errN = 0;
-            foreach (array('rx-error', 'tx-error', 'rx-drop', 'tx-drop') as $ek) {
-                if (isset($if[$ek]) && is_numeric($if[$ek])) {
-                    $errN += (int) $if[$ek];
-                }
-            }
-            $ethernet[] = array(
-                'name' => isset($if['name']) ? (string) $if['name'] : '',
-                'up' => (isset($if['running']) && ($if['running'] === true || $if['running'] === 'true')) ? 1 : 0,
-                'speed' => '',
-                'errors' => $errN,
-            );
-        }
-    }
-    $ethSp = devices_http_request($base . '/rest/interface/ethernet', $opt);
-    $ethJ = (!empty($ethSp['ok']) && $ethSp['body'] !== '') ? json_decode($ethSp['body'], true) : array();
-    if (is_array($ethJ)) {
-        foreach ($ethJ as $er) {
-            if (!is_array($er) || empty($er['name'])) {
-                continue;
-            }
-            $sp = '';
-            foreach (array('speed', 'rate', 'sfp-rate') as $sk) {
-                if (!empty($er[$sk])) {
-                    $sp = (string) $er[$sk];
-                    break;
-                }
-            }
-            if ($sp === '') {
-                continue;
-            }
-            foreach ($ethernet as $ei => $ex) {
-                if (isset($ex['name']) && $ex['name'] === (string) $er['name']) {
-                    $ethernet[$ei]['speed'] = $sp;
-                }
-            }
-        }
-    }
-    $stations = array();
-    $reg = devices_http_request($base . '/rest/interface/wireless/registration-table', $opt);
-    $regJ = (!empty($reg['ok']) && $reg['body'] !== '') ? json_decode($reg['body'], true) : array();
-    if (is_array($regJ)) {
-        foreach ($regJ as $st) {
-            if (!is_array($st)) {
-                continue;
-            }
-            $mac = isset($st['mac-address']) ? devices_normalize_mac((string) $st['mac-address']) : '';
-            if ($mac === '') {
-                continue;
-            }
-            $sig = null;
-            if (isset($st['signal-strength']) && preg_match('/-?\d+/', (string) $st['signal-strength'], $sm)) {
-                $sig = (float) $sm[0];
-            }
-            $ccq = null;
-            if (isset($st['tx-ccq']) && is_numeric($st['tx-ccq'])) {
-                $ccq = (float) $st['tx-ccq'];
-            } elseif (isset($st['rx-ccq']) && is_numeric($st['rx-ccq'])) {
-                $ccq = (float) $st['rx-ccq'];
-            }
-            $stations[] = array(
-                'mac' => $mac,
-                'signal' => $sig,
-                'name' => isset($st['comment']) ? trim((string) $st['comment']) : '',
-                'ccq' => $ccq,
-                'sinr' => (isset($st['snr']) && is_numeric($st['snr'])) ? (float) $st['snr'] : null,
-                'uptime' => isset($st['uptime']) ? (string) $st['uptime'] : null,
-            );
-        }
-    }
-    $freq = null;
-    $tx = null;
-    foreach (array('/rest/interface/wireless', '/rest/interface/wifi') as $path) {
-        $wr = devices_http_request($base . $path, $opt);
-        if (empty($wr['ok']) || $wr['body'] === '') {
+    $paths = array('/survey.json', '/survey.json.cgi', '/survey.cgi', '/airos-html/survey.json');
+    $survey = null;
+    foreach ($paths as $path) {
+        $r = devices_http_request(rtrim($base, '/') . $path, $opt);
+        if (empty($r['ok']) || $r['body'] === '') {
             continue;
         }
-        $wj = json_decode($wr['body'], true);
-        if (!is_array($wj)) {
+        $j = json_decode($r['body'], true);
+        if (is_array($j)) {
+            $survey = $j;
+            break;
+        }
+    }
+    $rows = array();
+    if (is_array($survey)) {
+        if (isset($survey['survey']) && is_array($survey['survey'])) {
+            $rows = $survey['survey'];
+        } elseif (isset($survey[0])) {
+            $rows = $survey;
+        }
+    }
+    foreach ($rows as $row) {
+        if (!is_array($row)) {
             continue;
         }
-        $row = isset($wj[0]) && is_array($wj[0]) ? $wj[0] : $wj;
-        if (isset($row['frequency']) && is_numeric($row['frequency'])) {
-            $freq = (float) $row['frequency'];
+        $f = null;
+        foreach (array('freq', 'frequency', 'center_freq', 'channel') as $fk) {
+            if (isset($row[$fk]) && is_numeric($row[$fk])) {
+                $f = (float) $row[$fk];
+                if ($fk === 'channel' && $f < 200) {
+                    // ignore channel index without MHz
+                    $f = null;
+                    continue;
+                }
+                break;
+            }
         }
-        if (isset($row['tx-power'])) {
-            $tx = (string) $row['tx-power'];
+        if ($f === null || $f < $lo || $f > $hi) {
+            continue;
         }
-        break;
+        $sig = null;
+        foreach (array('signal', 'rssi', 'level', 'power') as $sk) {
+            if (isset($row[$sk]) && is_numeric($row[$sk])) {
+                $sig = (float) $row[$sk];
+                break;
+            }
+        }
+        if ($sig === null) {
+            continue;
+        }
+        // إشارة الشبكات الأخرى = انشغال تقريبي على ذلك التردد
+        devices_spectrum_apply_hit($bins, $f, max((float) ($noise !== null ? $noise : -95), $sig - 8), $width, $lo, $hi, $step);
     }
-    return array(
-        'ok' => true,
-        'login_ok' => 1,
-        'signal_dbm' => null,
-        'noise_dbm' => null,
-        'load_pct' => null,
-        'tx_rate' => $tx,
-        'rx_rate' => null,
-        'freq_mhz' => $freq,
-        'best_freq_mhz' => $freq,
-        'stations' => $stations,
-        'station_macs' => array(),
-        'live' => array(
-            'uptime' => $uptime,
-            'freq' => $freq,
-            'ethernet' => $ethernet,
-            'cpu' => $cpu,
-            'ram' => $ram,
-        ),
-    );
+    if ($freq !== null && $noise !== null) {
+        // ثبّت النويز الحقيقي على ترددك الحالي
+        foreach ($bins as $i => $b) {
+            if (abs((float) $b['f'] - (float) $freq) <= $step) {
+                $bins[$i]['db'] = round((float) $noise, 1);
+            }
+        }
+    }
+    return $bins;
 }
 
 function devices_suggest_best_freq($poll)
@@ -1809,15 +2656,28 @@ function devices_suggest_best_freq($poll)
     if (!is_array($poll)) {
         return null;
     }
+    if (!empty($poll['live']['spectrum']) && is_array($poll['live']['spectrum'])) {
+        $fromBins = devices_spectrum_best($poll['live']['spectrum'], null);
+        if ($fromBins !== null) {
+            return (float) $fromBins;
+        }
+    }
     if (isset($poll['best_freq_mhz']) && $poll['best_freq_mhz'] !== null && $poll['best_freq_mhz'] !== '') {
         return (float) $poll['best_freq_mhz'];
     }
     if (isset($poll['freq_mhz']) && $poll['freq_mhz'] !== null && $poll['freq_mhz'] !== '') {
-        // اقتراح بسيط: إن كانت الضوضاء سيئة انقل ±20 ميجا
         $freq = (float) $poll['freq_mhz'];
         $noise = isset($poll['noise_dbm']) ? (float) $poll['noise_dbm'] : null;
-        if ($noise !== null && $noise > -80) {
-            return $freq + 20;
+        $sig = isset($poll['signal_dbm']) ? (float) $poll['signal_dbm'] : null;
+        $step = ($freq < 3000) ? 5 : 20;
+        if ($noise !== null && $noise > -82) {
+            return $freq + $step;
+        }
+        if ($sig !== null && $noise !== null) {
+            $snr = $sig - $noise;
+            if ($snr < 18) {
+                return $freq + $step;
+            }
         }
         return $freq;
     }
@@ -1962,6 +2822,94 @@ function devices_cpu_pct($v)
     return (int) round($n);
 }
 
+/**
+ * تطبيع dBm: القيم الموجبة الشائعة (مثل 95) تصير -95، والنويز لازم يكون أوطأ من الإشارة.
+ */
+function devices_norm_dbm($v, $asNoise = false)
+{
+    if ($v === null || $v === '' || !is_numeric($v)) {
+        return null;
+    }
+    $n = (float) $v;
+    if ($n > 0 && $n <= 120) {
+        $n = -$n;
+    }
+    if ($n > 0 || $n < -120) {
+        return null;
+    }
+    if ($asNoise && $n > -40) {
+        // نويز أعلى من -40 غير منطقي لراديو خارجي — غالباً حقل غلط
+        return null;
+    }
+    return round($n, 1);
+}
+
+function devices_rate_txt($v)
+{
+    if ($v === null || $v === '' || is_array($v)) {
+        return '';
+    }
+    $s = trim((string) $v);
+    if ($s === '' || $s === '0' || strtolower($s) === 'null') {
+        return '';
+    }
+    // رقم الريت فقط (مثل 72 أو 1.2G) — بدون MCS / 20 / 40 / SI / MHz
+    if (preg_match('/(\d+(?:\.\d+)?)\s*(gbps|gb\/s|gbit|gb)\b/i', $s, $m)) {
+        $n = (float) $m[1];
+        if ($n == (int) $n) {
+            return ((int) $n) . 'G';
+        }
+        return rtrim(rtrim(number_format($n, 1, '.', ''), '0'), '.') . 'G';
+    }
+    if (preg_match('/(\d+(?:\.\d+)?)\s*(mbps|mb\/s|mbit|mb)\b/i', $s, $m)) {
+        $n = (float) $m[1];
+        if ($n >= 1000) {
+            $g = $n / 1000;
+            if ($g == (int) $g) {
+                return ((int) $g) . 'G';
+            }
+            return rtrim(rtrim(number_format($g, 1, '.', ''), '0'), '.') . 'G';
+        }
+        if ($n == (int) $n) {
+            return (string) ((int) $n);
+        }
+        return rtrim(rtrim(number_format($n, 1, '.', ''), '0'), '.');
+    }
+    $s = preg_replace('/\b(mcs|ht|vht|he|eht)\s*-?\s*\d+(\.\d+)?/i', ' ', $s);
+    $s = preg_replace('/\b(si|gi|sgi)\b/i', ' ', $s);
+    $s = preg_replace('/\b(20|40|80|160)\s*m?hz?\b/i', ' ', $s);
+    $s = preg_replace('/\bmhz\b/i', ' ', $s);
+    $s = trim(preg_replace('/\s+/', ' ', $s));
+    if (preg_match('/(\d+(?:\.\d+)?)/', $s, $m)) {
+        $n = (float) $m[1];
+        if ($n <= 0) {
+            return '';
+        }
+        if ($n >= 1000) {
+            $g = $n / 1000;
+            if ($g == (int) $g) {
+                return ((int) $g) . 'G';
+            }
+            return rtrim(rtrim(number_format($g, 1, '.', ''), '0'), '.') . 'G';
+        }
+        if ($n == (int) $n) {
+            return (string) ((int) $n);
+        }
+        return rtrim(rtrim(number_format($n, 1, '.', ''), '0'), '.');
+    }
+    return '';
+}
+
+function devices_rates_pair($tx, $rx)
+{
+    $a = devices_rate_txt($tx);
+    $b = devices_rate_txt($rx);
+    if ($a === '' && $b === '') {
+        return '';
+    }
+    return ($a !== '' ? $a : '—') . '/' . ($b !== '' ? $b : '—');
+}
+
 function devices_eth_label($speed)
 {
     $s = strtolower(trim((string) $speed));
@@ -2009,15 +2957,32 @@ function devices_snap_from_poll($poll, $stations)
     if (is_array($stations)) {
         $onlineN = count($stations);
     }
+    $ethOut = array();
+    foreach ($eth as $if) {
+        if (!is_array($if)) {
+            continue;
+        }
+        $ethOut[] = array(
+            'name' => isset($if['name']) ? (string) $if['name'] : '',
+            'up' => !empty($if['up']) ? 1 : 0,
+            'speed' => devices_eth_label(isset($if['speed']) ? $if['speed'] : ''),
+            'errors' => isset($if['errors']) ? (int) $if['errors'] : 0,
+        );
+    }
     return array(
         'cpu' => devices_cpu_pct(isset($live['cpu']) ? $live['cpu'] : null),
         'ram' => isset($live['ram']) && $live['ram'] !== null && $live['ram'] !== '' ? (int) round((float) $live['ram']) : null,
         'uptime' => devices_dur_text(isset($live['uptime_sec']) ? $live['uptime_sec'] : (isset($live['uptime']) ? $live['uptime'] : '')),
         'eth_speed' => devices_eth_label($speed),
+        'ethernet' => $ethOut,
         'ssid' => isset($live['ssid']) ? (string) $live['ssid'] : '',
         'bandwidth' => isset($live['bandwidth']) ? (string) $live['bandwidth'] : '',
+        'identity' => isset($live['identity']) ? (string) $live['identity'] : '',
+        'link_name' => isset($live['link_name']) ? (string) $live['link_name'] : '',
+        'connected' => array_key_exists('connected', $live) ? (!empty($live['connected']) ? 1 : 0) : null,
         'eth_error' => $errTxt,
         'clients' => $onlineN,
+        'spectrum' => (!empty($live['spectrum']) && is_array($live['spectrum'])) ? $live['spectrum'] : array(),
     );
 }
 
@@ -2048,16 +3013,20 @@ function devices_sync_clients($pdo, $device, $stations)
         }
         $name = isset($s['name']) ? trim((string) $s['name']) : '';
         try {
+            $txR = isset($s['tx_rate']) ? devices_rate_txt($s['tx_rate']) : '';
+            $rxR = isset($s['rx_rate']) ? devices_rate_txt($s['rx_rate']) : '';
             $pdo->prepare(
                 'INSERT INTO network_device_clients
-                    (tenant_id, device_id, mac, sta_name, signal_dbm, ccq, sinr, uptime_txt, online, last_seen_at)
+                    (tenant_id, device_id, mac, sta_name, signal_dbm, ccq, sinr, tx_rate, rx_rate, uptime_txt, online, last_seen_at)
                  VALUES
-                    (:t, :d, :m, :n, :sig, :ccq, :sinr, :up, 1, :seen)
+                    (:t, :d, :m, :n, :sig, :ccq, :sinr, :tx, :rx, :up, 1, :seen)
                  ON DUPLICATE KEY UPDATE
                     sta_name = IF(VALUES(sta_name) = "", sta_name, VALUES(sta_name)),
                     signal_dbm = VALUES(signal_dbm),
                     ccq = VALUES(ccq),
                     sinr = VALUES(sinr),
+                    tx_rate = IF(VALUES(tx_rate) = "", tx_rate, VALUES(tx_rate)),
+                    rx_rate = IF(VALUES(rx_rate) = "", rx_rate, VALUES(rx_rate)),
                     uptime_txt = VALUES(uptime_txt),
                     online = 1,
                     last_seen_at = VALUES(last_seen_at)'
@@ -2069,6 +3038,8 @@ function devices_sync_clients($pdo, $device, $stations)
                 ':sig' => isset($s['signal']) && $s['signal'] !== null && $s['signal'] !== '' ? $s['signal'] : null,
                 ':ccq' => isset($s['ccq']) && $s['ccq'] !== null && $s['ccq'] !== '' ? $s['ccq'] : null,
                 ':sinr' => isset($s['sinr']) && $s['sinr'] !== null && $s['sinr'] !== '' ? $s['sinr'] : null,
+                ':tx' => $txR,
+                ':rx' => $rxR,
                 ':up' => $up,
                 ':seen' => $now,
             ));
@@ -2254,9 +3225,13 @@ function devices_poll($pdo, $device)
         'ping_ms' => $pingMs,
         'login_ok' => $loginOk,
         'stations' => $stations,
+        'error' => $err,
     );
     if (!empty($poll['live']) && is_array($poll['live'])) {
         $meta['live'] = $poll['live'];
+    }
+    if (!empty($poll['via'])) {
+        $meta['via'] = (string) $poll['via'];
     }
     return array(true, $status, $meta);
 }

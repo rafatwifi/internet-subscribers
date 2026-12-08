@@ -111,9 +111,11 @@ render_header($lang === 'en' ? 'My profile' : 'بروفايلي', 'profile');
 <?php
 $setupInfo = function_exists('portal_setup_row') ? portal_setup_row($pdo, (int) $me['id']) : array();
 $setupBrand = isset($setupInfo['brand_name']) ? trim((string) $setupInfo['brand_name']) : '';
+$setupActivity = isset($setupInfo['activity_name']) ? trim((string) $setupInfo['activity_name']) : '';
 $setupHolder = isset($setupInfo['master_holder']) ? trim((string) $setupInfo['master_holder']) : '';
 $setupPan = isset($setupInfo['master_pan']) ? trim((string) $setupInfo['master_pan']) : '';
-$setupMasterOn = !empty($setupInfo['master_on']);
+$setupMasterOn = !empty($setupInfo['master_on']) && $setupPan !== '' && $setupHolder !== '';
+$infoBlank = '******';
 ?>
 <div class="panel panel-compact">
     <h2><?php echo e($lang === 'en' ? 'Edit details' : 'تعديل المعلومات'); ?></h2>
@@ -125,15 +127,19 @@ $setupMasterOn = !empty($setupInfo['master_on']);
     <div class="form-grid cols-2">
         <div>
             <label><?php echo e($lang === 'en' ? 'Office or company' : 'اسم المكتب أو الشركة'); ?></label>
-            <input value="<?php echo e($setupBrand !== '' ? $setupBrand : '—'); ?>" disabled>
+            <input value="<?php echo e($setupBrand !== '' ? $setupBrand : $infoBlank); ?>" disabled>
+        </div>
+        <div>
+            <label><?php echo e($lang === 'en' ? 'Activity' : 'نشاط المكتب'); ?></label>
+            <input value="<?php echo e($setupActivity !== '' ? $setupActivity : $infoBlank); ?>" disabled>
         </div>
         <div>
             <label><?php echo e($lang === 'en' ? 'Master card' : 'حساب الماستر'); ?></label>
             <?php
             $masterColor = $setupMasterOn ? '#16a34a' : '#dc2626';
             $masterText = $setupMasterOn
-                ? (($lang === 'en' ? 'On' : 'مفعّل') . ($setupPan !== '' ? ' — ' . $setupPan : '') . ($setupHolder !== '' ? ' — ' . $setupHolder : ''))
-                : ($lang === 'en' ? 'Off' : 'غير مفعّل');
+                ? (($lang === 'en' ? 'On' : 'مفعّل') . ' — ' . $setupPan . ' — ' . $setupHolder)
+                : $infoBlank;
             ?>
             <input value="<?php echo e($masterText); ?>" disabled style="color:<?php echo $masterColor; ?>;-webkit-text-fill-color:<?php echo $masterColor; ?>;font-weight:800;opacity:1">
         </div>
