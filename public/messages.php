@@ -115,9 +115,9 @@ $filter = isset($_GET['filter']) ? (string) $_GET['filter'] : 'overdue';
 // توافق مع الروابط القديمة: ?mode=debt|days|overdue
 if (in_array($mode, array('debt', 'days', 'overdue'), true)) {
     $filter = $mode;
-    $mode = 'send';
+    $mode = 'filter';
 }
-if (!in_array($mode, array('send', 'log', 'templates', 'schedule'), true)) {
+if (!in_array($mode, array('send', 'filter', 'log', 'templates', 'schedule'), true)) {
     $mode = 'send';
 }
 if ($mode === 'schedule' && (!function_exists('user_can') || !user_can('settings'))) {
@@ -238,9 +238,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $caseKeys = array(
             'activation_cash', 'activation_credit', 'activation_debts', 'activation_credit_debts',
             'debt_created', 'payment_ok', 'debt_remind', 'reminder_auto', 'days_left',
-            'expiry_soon', 'schedule_cut', 'card_transfer', 'card_pull',
-            'account_created', 'auto_activate_on',
-            'device_watch_up', 'device_watch_down', 'device_watch_new'
+            'expiry_soon', 'unpaid_overdue', 'schedule_cut', 'card_transfer', 'card_pull',
+            'account_created', 'phone_added', 'auto_activate_on',
+            'device_watch_up', 'device_watch_down', 'device_watch_new',
+            'device_watch_site_down', 'device_watch_site_up',
         );
 
         $keysIn = isset($_POST['tpl_key']) && is_array($_POST['tpl_key']) ? $_POST['tpl_key'] : array();
@@ -287,47 +288,90 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             );
         }
 
-        // Optional single "add new" fields.
-        $newLabel = trim((string) post('tpl_new_label', ''));
-        $newBody = (string) post('tpl_new_body', '');
-        $newKeyRaw = trim((string) post('tpl_new_key', ''));
-        if ($newLabel !== '' || trim($newBody) !== '') {
-            $nk = function_exists('wa_sanitize_tpl_key') ? wa_sanitize_tpl_key($newKeyRaw !== '' ? $newKeyRaw : $newLabel) : '';
-            if ($nk === '') {
-                $nk = 'tpl_' . substr(md5($newLabel . microtime(true)), 0, 8);
-            }
-            $base = $nk;
-            $suffix = 2;
-            while (isset($catalog[$nk])) {
-                $nk = $base . '_' . $suffix;
-                $suffix++;
-            }
-            $catalog[$nk] = array(
-                'label' => $newLabel !== '' ? $newLabel : $nk,
-                'body' => $newBody,
-                'on' => 1,
-            );
-        }
-
         if (!$catalog) {
             flash('error', $lang === 'en' ? 'Keep at least one template.' : 'لازم يبقى قالب واحد على الأقل.');
             redirect('messages.php?mode=templates');
         }
 
+        // املأ أي قالب نظام فاضي من الافتراضي حتى ما يبقى المثال فارغ
+        if (function_exists('settings_defaults') && function_exists('wa_legacy_tpl_field_map')) {
+            $defs = settings_defaults();
+            $map = wa_legacy_tpl_field_map();
+            $labs = function_exists('wa_default_template_labels') ? wa_default_template_labels($lang) : array();
+            foreach ($map as $sysKey => $field) {
+                $need = !isset($catalog[$sysKey]) || !is_array($catalog[$sysKey])
+                    || trim((string) (isset($catalog[$sysKey]['body']) ? $catalog[$sysKey]['body'] : '')) === '';
+                if (!$need) {
+                    continue;
+                }
+                $seed = isset($defs[$field]) ? trim((string) $defs[$field]) : '';
+                if ($seed === '') {
+                    continue;
+                }
+                if (!isset($catalog[$sysKey]) || !is_array($catalog[$sysKey])) {
+                    $catalog[$sysKey] = array(
+                        'label' => isset($labs[$sysKey]) ? $labs[$sysKey] : $sysKey,
+                        'body' => $seed,
+                        'on' => 1,
+                    );
+                } else {
+                    $catalog[$sysKey]['body'] = $seed;
+                    if (empty($catalog[$sysKey]['label'])) {
+                        $catalog[$sysKey]['label'] = isset($labs[$sysKey]) ? $labs[$sysKey] : $sysKey;
+                    }
+                }
+            }
+            // التفعيل النقدي يظهر بمفتاح activation_cash بينما الافتراضي activation
+            $cashNeed = !isset($catalog['activation_cash']) || !is_array($catalog['activation_cash'])
+                || trim((string) (isset($catalog['activation_cash']['body']) ? $catalog['activation_cash']['body'] : '')) === '';
+            if ($cashNeed) {
+                $cashBody = '';
+                if (!empty($catalog['activation']['body'])) {
+                    $cashBody = trim((string) $catalog['activation']['body']);
+                }
+                if ($cashBody === '' && !empty($defs['tpl_activation'])) {
+                    $cashBody = trim((string) $defs['tpl_activation']);
+                }
+                if ($cashBody !== '') {
+                    $catalog['activation_cash'] = array(
+                        'label' => isset($labs['activation_cash']) ? $labs['activation_cash'] : (isset($labs['activation']) ? $labs['activation'] : 'تفعيل نقدي'),
+                        'body' => $cashBody,
+                        'on' => (!isset($catalog['activation_cash']['on']) || !empty($catalog['activation_cash']['on'])) ? 1 : 0,
+                    );
+                }
+            }
+            if (function_exists('wa_device_watch_seeds')) {
+                foreach (wa_device_watch_seeds($lang) as $sk => $srow) {
+                    $need = !isset($catalog[$sk]) || !is_array($catalog[$sk])
+                        || trim((string) (isset($catalog[$sk]['body']) ? $catalog[$sk]['body'] : '')) === '';
+                    if (!$need) {
+                        continue;
+                    }
+                    $onKeep = (!isset($catalog[$sk]) || !is_array($catalog[$sk]) || !array_key_exists('on', $catalog[$sk]) || !empty($catalog[$sk]['on'])) ? 1 : 0;
+                    $catalog[$sk] = array(
+                        'label' => !empty($catalog[$sk]['label']) ? $catalog[$sk]['label'] : $srow['label'],
+                        'body' => $srow['body'],
+                        'on' => $onKeep,
+                    );
+                }
+            }
+        }
+
         $allowedKeys = array_keys($catalog);
         $cases = array();
+        // ربط تلقائي: حركة النظام → قالب بنفس المفتاح
         foreach ($caseKeys as $ck) {
+            if (in_array($ck, $allowedKeys, true)) {
+                $cases[$ck] = $ck;
+                continue;
+            }
             $v = trim((string) post('wa_case_' . $ck, ''));
             if ($v === '' || $v === '__none__') {
                 $cases[$ck] = '__none__';
                 continue;
             }
             $v = function_exists('wa_sanitize_tpl_key') ? wa_sanitize_tpl_key($v) : $v;
-            if (!in_array($v, $allowedKeys, true)) {
-                $cases[$ck] = '__none__';
-                continue;
-            }
-            $cases[$ck] = $v;
+            $cases[$ck] = in_array($v, $allowedKeys, true) ? $v : '__none__';
         }
 
         $okSave = function_exists('user_wa_pack_save') && user_wa_pack_save($pdo, array(
@@ -350,12 +394,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $filterPost = post('filter', post('mode', 'overdue'));
     if (in_array($modePost, array('debt', 'days', 'overdue'), true)) {
         $filterPost = $modePost;
+        $modePost = 'filter';
+    }
+    if ($modePost !== 'filter') {
         $modePost = 'send';
     }
     if (!in_array($filterPost, array('debt', 'days', 'overdue'), true)) {
         $filterPost = 'overdue';
     }
-    $mode = 'send';
+    $mode = $modePost;
     $filter = $filterPost;
     $msgTpl = (string) post('msg', '');
     $ids = isset($_POST['ids']) && is_array($_POST['ids']) ? $_POST['ids'] : array();
@@ -396,7 +443,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ? ($lang === 'en' ? 'Message text saved for this account' : 'تم حفظ نص الرسالة لهذا الحساب')
                 : ($lang === 'en' ? 'Save failed' : 'فشل الحفظ')
         );
-        $back = 'messages.php?mode=send&filter=' . rawurlencode($filterPost);
+        $back = 'messages.php?mode=' . rawurlencode($mode) . '&filter=' . rawurlencode($filterPost);
         if ($filterPost === 'days') {
             $back .= '&days=' . (int) post('days', '7');
         }
@@ -517,7 +564,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $msg .= ($lang === 'en' ? ' / Skipped: ' : ' / تخطي: ') . $skipped;
         }
         flash($failN > 0 && $okN === 0 ? 'error' : 'success', $msg);
-        $redir = 'messages.php?mode=send&filter=' . rawurlencode($filter);
+        $redir = 'messages.php?mode=' . rawurlencode($mode) . '&filter=' . rawurlencode($filter);
         if ($filter === 'days') {
             $redir .= '&days=' . (int) post('days', '7');
         }
@@ -870,7 +917,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
         flash($fail > 0 && $ok === 0 ? 'error' : 'success', $msg);
-        $redir = 'messages.php?mode=send&filter=' . rawurlencode($filter);
+        $redir = 'messages.php?mode=' . rawurlencode($mode) . '&filter=' . rawurlencode($filter);
         if ($filter === 'days') {
             $redir .= '&days=' . (int) post('days', '7');
         }
@@ -1043,7 +1090,7 @@ if ($mode === 'log') {
     $logResolvedMap = message_logs_resolved_map($pdo, $logRows);
 } elseif ($mode === 'templates') {
     $sTpl = settings_load();
-} elseif ($mode === 'send' && $filter === 'debt') {
+} elseif (($mode === 'send' || $mode === 'filter') && $filter === 'debt') {
     $filtered = $pdo->query(
         "SELECT s.id, s.name, s.phone,
             d.debt_total, d.debt_count
@@ -1067,7 +1114,7 @@ if ($mode === 'log') {
         $debtKept[] = $row;
     }
     $filtered = $debtKept;
-} elseif ($mode === 'send' && $filter === 'overdue') {
+} elseif (($mode === 'send' || $mode === 'filter') && $filter === 'overdue') {
     $candidates = $pdo->query(
         "SELECT s.id, s.name, s.phone,
             d.debt_total, d.debt_count,
@@ -1105,7 +1152,7 @@ if ($mode === 'log') {
     usort($filtered, function ($a, $b) {
         return (int) $b['_days_passed'] - (int) $a['_days_passed'];
     });
-} elseif ($mode === 'send' && $filter === 'days') {
+} elseif (($mode === 'send' || $mode === 'filter') && $filter === 'days') {
     $seenSubIds = array();
     // تحديث صامت لبيانات الانتهاء قبل العرض
     if (function_exists('sas_maybe_background_sync')) {
@@ -1250,9 +1297,10 @@ if ($mode === 'log') {
 $isEnMsg = ($lang === 'en');
 render_header(t('messages'), 'messages');
 $msgModes = array(
-    'send' => array('label' => $isEnMsg ? 'Send' : 'الإرسال', 'hint' => $isEnMsg ? 'Filter & WhatsApp' : 'فلترة وواتساب'),
-    'templates' => array('label' => t('templates'), 'hint' => $isEnMsg ? 'Edit & assign' : 'تعديل وتخصيص'),
-    'log' => array('label' => $isEnMsg ? 'Sent log' : 'سجل الرسائل', 'hint' => $isEnMsg ? 'History' : 'الأرشيف'),
+    'send' => array('label' => $isEnMsg ? 'Messages' : 'الرسائل', 'hint' => $isEnMsg ? 'WhatsApp' : 'واتساب'),
+    'log' => array('label' => $isEnMsg ? 'Log' : 'السجل', 'hint' => $isEnMsg ? 'Sent messages' : 'الرسائل المرسلة'),
+    'templates' => array('label' => t('templates'), 'hint' => $isEnMsg ? 'Edit messages' : 'تعديل الرسائل'),
+    'filter' => array('label' => $isEnMsg ? 'Filter' : 'فلترة', 'hint' => $isEnMsg ? 'Late, debt, expiring' : 'متأخرين ودين وقرب الانتهاء'),
 );
 if (function_exists('user_can') && user_can('settings')) {
     $msgModes['schedule'] = array(
@@ -1328,14 +1376,14 @@ $sendFilters = array(
         <div class="msg-hero-text">
             <h2><?php echo e(t('messages')); ?></h2>
             <p><?php echo e($isEnMsg
-                ? 'Bulk WhatsApp and templates — delivery log at the end.'
-                : 'إرسال جماعي والقوالب — سجل الرسائل بالآخر.'); ?></p>
+                ? 'Messages, log, templates, filter, and schedule.'
+                : 'الرسائل، السجل، القوالب، الفلترة، والجدول الدوري.'); ?></p>
         </div>
         <nav class="msg-tabs" aria-label="<?php echo e($isEnMsg ? 'Message sections' : 'أقسام الرسائل'); ?>">
             <?php foreach ($msgModes as $mk => $meta): ?>
                 <?php
                 $href = 'messages.php?mode=' . rawurlencode($mk);
-                if ($mk === 'send') {
+                if ($mk === 'send' || $mk === 'filter') {
                     $href .= '&filter=' . rawurlencode($filter);
                     if ($filter === 'days') {
                         $href .= '&days=' . (int) $daysMax;
@@ -1436,15 +1484,24 @@ $sendFilters = array(
             ),
             'device_watch_site_down' => array(
                 "🔴 *السايت خارج الخدمة*\nالسايت: *{site}*\nعدد الأجهزة: *{count}*\nالأجهزة: {devices}\nالوقت: {time}",
+                "🔴 السايت *{site}* داون",
+                "🔴 السايت *{site}* داون\n{time}",
+                "🔴 Site *{site}* is down",
+                "🔴 Site *{site}* is down\n{time}",
             ),
             'device_watch_site_up' => array(
                 "🟢 *السايت رجع للخدمة*\nالسايت: *{site}*\nعدد الأجهزة: *{count}*\nالأجهزة: {devices}\nالوقت: {time}",
+                "🟢 السايت *{site}* أب",
+                "🟢 السايت *{site}* أب\n{time}",
+                "🟢 Site *{site}* is up",
+                "🟢 Site *{site}* is up\n{time}",
             ),
         );
         foreach (wa_device_watch_seeds($lang) as $sk => $srow) {
             $curBody = (isset($catalog[$sk]['body'])) ? str_replace(array("\r\n", "\r"), "\n", trim((string) $catalog[$sk]['body'])) : '';
+            $seedBody = isset($srow['body']) ? str_replace(array("\r\n", "\r"), "\n", trim((string) $srow['body'])) : '';
             $isLegacy = (isset($dwLegacy[$sk]) && in_array($curBody, $dwLegacy[$sk], true))
-                || (strpos($curBody, 'بطاقة') !== false && strpos($sk, 'device_watch_') === 0);
+                || (strpos($sk, 'device_watch_') === 0 && $curBody !== $seedBody);
             if (!isset($catalog[$sk]) || !is_array($catalog[$sk]) || $curBody === '' || $isLegacy) {
                 $keptOn = (isset($catalog[$sk]) && is_array($catalog[$sk]) && array_key_exists('on', $catalog[$sk])) ? $catalog[$sk]['on'] : null;
                 $catalog[$sk] = array(
@@ -1459,321 +1516,269 @@ $sendFilters = array(
         }
     }
     ?>
-    <p class="meta tpl-lead">
+    <?php
+    // تأكد كل حركة نظام عندها قالب بنفس المفتاح
+    $sysKeysSeen = array();
+    foreach ($sysGroups as $g) {
+        foreach ($g['cases'] as $c) {
+            $ck = isset($c['key']) ? (string) $c['key'] : '';
+            if ($ck === '') {
+                continue;
+            }
+            if ($ck === 'device_watch_up' || $ck === 'device_watch_down' || $ck === 'device_watch_new'
+                || $ck === 'device_watch_site_down' || $ck === 'device_watch_site_up') {
+                if (!$dwTplOn) {
+                    continue;
+                }
+            }
+            $sysKeysSeen[$ck] = 1;
+            $lab = isset($c['label']) ? (string) $c['label'] : $ck;
+            $bodyNow = (isset($catalog[$ck]) && is_array($catalog[$ck]) && isset($catalog[$ck]['body']))
+                ? trim((string) $catalog[$ck]['body']) : '';
+            if (!isset($catalog[$ck]) || !is_array($catalog[$ck]) || $bodyNow === '') {
+                $body = '';
+                if (function_exists('wa_device_watch_seeds') && strpos($ck, 'device_watch_') === 0) {
+                    $seeds = wa_device_watch_seeds($lang);
+                    if (!empty($seeds[$ck]['body'])) {
+                        $body = (string) $seeds[$ck]['body'];
+                        $lab = isset($seeds[$ck]['label']) ? (string) $seeds[$ck]['label'] : $lab;
+                    }
+                }
+                if ($body === '' && function_exists('settings_defaults') && function_exists('wa_legacy_tpl_field_map')) {
+                    $defs = settings_defaults();
+                    $map = wa_legacy_tpl_field_map();
+                    $mapKey = $ck;
+                    // التفعيل النقدي تاريخياً بمفتاح activation
+                    if ($ck === 'activation_cash') {
+                        $mapKey = 'activation';
+                    }
+                    if (isset($map[$mapKey]) && !empty($defs[$map[$mapKey]])) {
+                        $body = (string) $defs[$map[$mapKey]];
+                    }
+                }
+                if ($body === '' && $ck === 'activation_cash' && !empty($catalog['activation']['body'])) {
+                    $body = (string) $catalog['activation']['body'];
+                }
+                if ($body === '' && $ck === 'activation_cash' && !empty($config['templates']['activation'])) {
+                    $body = (string) $config['templates']['activation'];
+                }
+                if ($body === '' && !empty($config['templates'][$ck])) {
+                    $body = (string) $config['templates'][$ck];
+                }
+                if ($body === '' && isset($sTpl['tpl_' . $ck]) && trim((string) $sTpl['tpl_' . $ck]) !== '') {
+                    $body = (string) $sTpl['tpl_' . $ck];
+                }
+                if ($body === '' && $ck === 'activation_cash' && isset($sTpl['tpl_activation']) && trim((string) $sTpl['tpl_activation']) !== '') {
+                    $body = (string) $sTpl['tpl_activation'];
+                }
+                $keptOn = (isset($catalog[$ck]) && is_array($catalog[$ck]) && array_key_exists('on', $catalog[$ck]))
+                    ? $catalog[$ck]['on'] : 1;
+                $keptLab = (isset($catalog[$ck]['label']) && trim((string) $catalog[$ck]['label']) !== '')
+                    ? (string) $catalog[$ck]['label'] : $lab;
+                if ($body !== '' || !isset($catalog[$ck])) {
+                    $catalog[$ck] = array(
+                        'label' => $keptLab,
+                        'body' => $body !== '' ? $body : $bodyNow,
+                        'builtin' => true,
+                        'on' => $keptOn,
+                    );
+                }
+            }
+        }
+    }
+    $extraTpl = array();
+    foreach ($catalog as $tk => $trow) {
+        if (!isset($sysKeysSeen[$tk])) {
+            $extraTpl[$tk] = $trow;
+        }
+    }
+    ?>
+    <style>
+      .tpl-easy{ max-width:860px; margin:0 auto; }
+      .tpl-easy-lead{ margin:0 0 14px; color:#64748b; font-size:13px; font-weight:650; line-height:1.55; }
+      .tpl-acc{ display:flex; flex-direction:column; gap:12px; }
+      .tpl-acc-g{ border:1px solid #e2e8f0; border-radius:16px; background:#fff; overflow:hidden; box-shadow:0 1px 0 rgba(15,23,42,.03); }
+      .tpl-acc-g > summary{
+        list-style:none; cursor:pointer; display:flex; align-items:center; gap:10px;
+        padding:14px 16px; font-size:15px; font-weight:800; color:#0f172a; background:#f8fafc;
+        user-select:none;
+      }
+      .tpl-acc-g > summary::-webkit-details-marker{ display:none; }
+      .tpl-acc-g > summary:after{ content:"▾"; margin-inline-start:auto; color:inherit; opacity:.55; font-size:12px; }
+      .tpl-acc-g[open] > summary{ border-bottom:1px solid transparent; }
+      .tpl-acc-g[open] > summary:after{ content:"▴"; }
+      .tpl-acc-count{ display:inline-flex; min-width:22px; height:22px; padding:0 7px; border-radius:999px; align-items:center; justify-content:center; background:rgba(15,23,42,.08); color:inherit; font-size:12px; font-weight:800; }
+      .tpl-acc-g.is-sub{ border-color:#93c5fd; }
+      .tpl-acc-g.is-sub > summary{ background:#dbeafe; color:#1e3a8a; }
+      .tpl-acc-g.is-sub[open] > summary{ background:#bfdbfe; border-bottom-color:#93c5fd; }
+      .tpl-acc-g.is-sub .tpl-acc-count{ background:#1d4ed8; color:#fff; }
+      .tpl-acc-g.is-agent{ border-color:#fdba74; }
+      .tpl-acc-g.is-agent > summary{ background:#ffedd5; color:#9a3412; }
+      .tpl-acc-g.is-agent[open] > summary{ background:#fed7aa; border-bottom-color:#fdba74; }
+      .tpl-acc-g.is-agent .tpl-acc-count{ background:#c2410c; color:#fff; }
+      .tpl-acc-g.is-watch{ border-color:#6ee7b7; }
+      .tpl-acc-g.is-watch > summary{ background:#d1fae5; color:#065f46; }
+      .tpl-acc-g.is-watch[open] > summary{ background:#a7f3d0; border-bottom-color:#6ee7b7; }
+      .tpl-acc-g.is-watch .tpl-acc-count{ background:#047857; color:#fff; }
+      .tpl-row{ border-top:1px solid #f1f5f9; }
+      .tpl-row:first-child{ border-top:0; }
+      .tpl-row > summary{
+        list-style:none; cursor:pointer; display:flex; align-items:center; gap:10px; flex-wrap:wrap;
+        padding:12px 14px; min-height:52px;
+      }
+      .tpl-row > summary::-webkit-details-marker{ display:none; }
+      .tpl-row-title{ flex:1 1 140px; min-width:0; font-size:14px; font-weight:800; color:#0f172a; }
+      .tpl-row-hint{ display:none; width:100%; margin:0; color:#64748b; font-size:12px; font-weight:600; line-height:1.4; }
+      .tpl-row[open] .tpl-row-hint{ display:block; padding:0 14px 8px; }
+      .tpl-row-body{ padding:0 14px 14px; display:flex; flex-direction:column; gap:8px; }
+      .tpl-row .tpl-model{
+        margin:0; padding:12px 14px; border-radius:14px; background:#0b1220; color:#e2e8f0;
+        border:0; font-size:13px; font-weight:600; line-height:1.55; white-space:pre-wrap; word-break:break-word;
+      }
+      .tpl-row textarea{
+        width:100%; min-height:110px; border:1px solid #cbd5e1; border-radius:12px; padding:12px;
+        font:inherit; font-size:14px; font-weight:650; line-height:1.5; box-sizing:border-box; resize:vertical; background:#fff;
+      }
+      .tpl-row-foot{ display:flex; align-items:center; gap:10px; flex-wrap:wrap; color:#64748b; font-size:12px; font-weight:700; }
+      .tpl-row-vars{ direction:ltr; unicode-bidi:isolate; opacity:.85; font-size:11px; }
+      .tpl-on{ display:inline-flex; align-items:center; gap:6px; margin:0; font-size:12px; font-weight:800; color:#0f766e; cursor:pointer; direction:ltr; }
+      .tpl-row.is-off .tpl-row-title{ color:#94a3b8; text-decoration:line-through; }
+      .tpl-row.is-off .tpl-model, .tpl-row.is-off textarea{ opacity:.45; }
+      .tpl-easy-tools{ display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:12px 0 8px; }
+      .tpl-easy-tools .tpl-search{ flex:1 1 180px; min-height:40px; border:1px solid #e2e8f0; border-radius:12px; padding:0 12px; font:inherit; font-weight:700; }
+      .tpl-save.is-sticky{
+        position:sticky; bottom:10px; z-index:20; margin-top:16px; padding:12px 14px; border-radius:14px;
+        background:rgba(255,255,255,.92); border:1px solid #e2e8f0; backdrop-filter:blur(8px);
+        display:flex; gap:10px; align-items:center; flex-wrap:wrap; box-shadow:0 8px 24px rgba(15,23,42,.08);
+      }
+      .tpl-save .btn{ min-height:44px; min-width:120px; font-weight:800; }
+      .tpl-new{ margin-top:10px; padding:12px; border:1px dashed #cbd5e1; border-radius:14px; background:#f8fafc; }
+      @media (max-width:720px){
+        .tpl-acc-g > summary, .tpl-row > summary{ padding:12px; }
+        .tpl-row-title{ font-size:13px; }
+        .tpl-row textarea{ min-height:130px; font-size:16px; }
+      }
+    </style>
+
+    <div class="tpl-easy">
+      <p class="tpl-easy-lead">
         <?php echo e($isEnMsg
-            ? 'Edit templates below, add or delete freely, then assign each system action to a template.'
-            : 'عدّل القوالب بالأسفل، أضف أو احذف كما تريد، ثم خصّص كل حركة بالنظام لقالب. الحفظ لهذا الحساب فقط.'); ?>
-    </p>
+            ? 'Open a group, edit the message text, and turn it on or off.'
+            : 'افتح المجموعة وعدّل نص الرسالة، ثم شغّل أو أوقف القالب.'); ?>
+      </p>
 
-    <?php if ($warnMsgs): ?>
+      <?php if ($warnMsgs): ?>
         <div class="tpl-warn" role="alert">
-            <strong><?php echo e($isEnMsg ? 'Missing assignment for important actions:' : 'ماكو تخصيص لأشياء مهمة:'); ?></strong>
-            <ul>
-                <?php foreach ($warnMsgs as $w): ?>
-                    <li><a href="#case-<?php echo e($w['case']); ?>"><?php echo e($w['text']); ?></a></li>
-                <?php endforeach; ?>
-            </ul>
+          <strong><?php echo e($isEnMsg ? 'Needs attention:' : 'يحتاج انتباه:'); ?></strong>
+          <ul>
+            <?php foreach ($warnMsgs as $w): ?>
+              <li><?php echo e($w['text']); ?></li>
+            <?php endforeach; ?>
+          </ul>
         </div>
-    <?php endif; ?>
+      <?php endif; ?>
 
-    <form method="post" class="tpl-form" id="tplDynForm">
+      <form method="post" class="tpl-form" id="tplDynForm">
         <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
         <input type="hidden" name="action" value="save_templates">
 
-        <section class="panel" id="dwMsgs"<?php echo $dwTplOn ? '' : ' hidden'; ?>>
-            <div class="tpl-section-head">
-                <div>
-                    <h3><?php echo e($isEnMsg ? 'Device watch messages' : 'رسائل مراقبة الأجهزة'); ?></h3>
-                    <p class="meta"><?php echo e($isEnMsg
-                        ? 'Shown only while network devices are on. Edit the words in the template box, including the status word, then save.'
-                        : 'عنوان الجهاز جزء من النص: اكتب http://{ip} بالمكان اللي تريده، وغيّر http أو أضف بورتاً، ثم احفظ.'); ?></p>
-                </div>
-            </div>
-            <div class="tpl-grid">
-                <?php foreach ($dwTplOrder as $tk): ?>
-                    <?php if (!isset($catalog[$tk]) || !is_array($catalog[$tk])) { continue; } ?>
-                    <?php
-                    $trow = $catalog[$tk];
-                    $bodyVal = isset($trow['body']) ? (string) $trow['body'] : '';
-                    if (function_exists('portal_setup_apply_text')) {
-                        $bodyVal = portal_setup_apply_text($bodyVal);
-                    }
-                    $bodyVal = str_replace('{link}', 'http://{ip}', $bodyVal);
-                    if ($tk === 'device_watch_new') {
-                        $bodyVal = preg_replace('/^[ \t]*\{state\}[ \t]*$/m', "🟢 *اشتغال*", $bodyVal);
-                    }
-                    $labVal = isset($trow['label']) ? (string) $trow['label'] : $tk;
-                    $tplOnCard = !array_key_exists('on', $trow) || !empty($trow['on']);
-                    ?>
-                    <article class="tpl-card<?php echo $tplOnCard ? '' : ' is-off'; ?>" data-tpl-card data-search="<?php echo e(strtolower($tk . ' ' . $labVal . ' ' . $bodyVal)); ?>">
-                        <header class="tpl-card-head">
-                            <input type="hidden" name="tpl_key[]" value="<?php echo e($tk); ?>">
-                            <input type="text" name="tpl_label[]" class="tpl-label-input" value="<?php echo e($labVal); ?>" placeholder="<?php echo e($isEnMsg ? 'Template name' : 'اسم القالب'); ?>">
-                            <span class="tpl-vars" title="<?php echo e($tk); ?>"><?php echo e($tk); ?></span>
-                            <label class="tpl-on">
-                                <input type="checkbox" class="tpl-on-input" name="tpl_on[<?php echo e($tk); ?>]" value="1" <?php echo $tplOnCard ? 'checked' : ''; ?>>
-                                <i class="tpl-on-ui" aria-hidden="true"></i>
-                                <span class="tpl-on-word"><?php echo e($tplOnCard ? ($isEnMsg ? 'On' : 'مفعّل') : ($isEnMsg ? 'Off' : 'متوقف')); ?></span>
-                            </label>
-                        </header>
-                        <label class="tpl-face-lab"><?php echo e($isEnMsg ? 'Sample' : 'النموذج'); ?></label>
-                        <div class="tpl-model" dir="auto"></div>
-                        <label class="tpl-face-lab"><?php echo e($isEnMsg ? 'Template' : 'القالب'); ?></label>
-                        <textarea name="tpl_body[]" rows="5" class="js-tpl-body" placeholder="<?php echo e($commonVars); ?>"><?php echo e($bodyVal); ?></textarea>
-                        <div class="tpl-card-foot">
-                            <span class="tpl-len"><?php echo function_exists('mb_strlen') ? mb_strlen($bodyVal, 'UTF-8') : strlen($bodyVal); ?> <?php echo e($isEnMsg ? 'chars' : 'حرف'); ?></span>
-                        </div>
-                    </article>
-                <?php endforeach; ?>
-            </div>
-        </section>
-
-        <section class="tpl-assign panel">
-            <div class="tpl-section-head">
-                <div>
-                    <h3><?php echo e($isEnMsg ? 'Assign templates to actions' : 'تخصيص القوالب للحركات'); ?></h3>
-                    <p class="meta"><?php echo e($isEnMsg
-                        ? 'Assign a template for each activation case (cash, credit, credit + old debts, debts appendix).'
-                        : 'خصّص قالباً لكل حالة تفعيل (نقدي، آجل، آجل + ديون قديمة، ملحق الديون).'); ?></p>
-                </div>
-            </div>
-            <div id="tplCaseMap">
-                <?php foreach ($sysGroups as $g): ?>
-                    <?php
-                    $groupIsWatch = false;
-                    foreach ($g['cases'] as $c0) {
-                        if (isset($c0['key']) && strpos((string) $c0['key'], 'device_watch_') === 0) {
-                            $groupIsWatch = true;
-                            break;
-                        }
-                    }
-                    ?>
-                    <div class="tpl-case-group"<?php echo ($groupIsWatch && !$dwTplOn) ? ' hidden' : ''; ?>>
-                        <h4><?php echo e($g['group']); ?></h4>
-                        <div class="tpl-case-grid">
-                            <?php foreach ($g['cases'] as $c): ?>
-                                <?php
-                                $caseKey = $c['key'];
-                                $caseLab = $c['label'];
-                                if (is_array($packCases) && array_key_exists($caseKey, $packCases)) {
-                                    $stored = trim((string) $packCases[$caseKey]);
-                                } else {
-                                    $stored = isset($sTpl['wa_case_' . $caseKey]) ? trim((string) $sTpl['wa_case_' . $caseKey]) : null;
-                                }
-                                if ($stored === '__none__') {
-                                    $sel = '__none__';
-                                } elseif ($stored !== null && $stored !== '' && isset($catalog[$stored])) {
-                                    $sel = $stored;
-                                } else {
-                                    $sel = isset($caseMap[$caseKey]) ? $caseMap[$caseKey] : '';
-                                    if ($sel === '' || !isset($catalog[$sel])) {
-                                        $sel = '__none__';
-                                    }
-                                }
-                                $hasIssue = false;
-                                foreach ($warnMsgs as $w) {
-                                    if ($w['case'] === $caseKey) {
-                                        $hasIssue = true;
-                                        break;
-                                    }
-                                }
-                                ?>
-                                <label class="tpl-case-lab<?php echo $hasIssue ? ' is-warn' : ''; ?>" id="case-<?php echo e($caseKey); ?>">
-                                    <span class="tpl-case-title"><?php echo e($caseLab); ?></span>
-                                    <?php if (!empty($c['hint'])): ?>
-                                        <span class="tpl-case-hint"><?php echo e($c['hint']); ?></span>
-                                    <?php endif; ?>
-                                    <?php if (!empty($c['vars'])): ?>
-                                        <span class="tpl-case-vars"><?php echo e($c['vars']); ?></span>
-                                    <?php endif; ?>
-                                    <select name="wa_case_<?php echo e($caseKey); ?>" class="js-case-select">
-                                        <option value="__none__"<?php echo $sel === '__none__' ? ' selected' : ''; ?>><?php echo e($isEnMsg ? '— Choose template —' : '— اختر قالباً —'); ?></option>
-                                        <?php foreach ($catalog as $tk => $trow): ?>
-                                            <option value="<?php echo e($tk); ?>"<?php echo $sel === $tk ? ' selected' : ''; ?>><?php echo e(isset($trow['label']) ? $trow['label'] : $tk); ?></option>
-                                        <?php endforeach; ?>
-                                    </select>
-                                </label>
-                            <?php endforeach; ?>
-                        </div>
-                    </div>
-                <?php endforeach; ?>
-            </div>
-        </section>
-
-        <div class="tpl-lib-toolbar">
-            <div>
-                <strong><?php echo e($isEnMsg ? 'Templates' : 'القوالب'); ?></strong>
-                <span class="meta" id="tplCountHint"><?php echo count($catalog); ?></span>
-            </div>
-            <input type="search" id="tplSearch" class="tpl-search" placeholder="<?php echo e($isEnMsg ? 'Filter templates…' : 'تصفية القوالب…'); ?>" autocomplete="off">
-            <button type="button" class="btn secondary sm" id="tplAddBtn"><?php echo e($isEnMsg ? '+ Add template' : '+ إضافة قالب'); ?></button>
+        <div class="tpl-easy-tools">
+          <input type="search" id="tplSearch" class="tpl-search" placeholder="<?php echo e($isEnMsg ? 'Search templates…' : 'ابحث بالقالب…'); ?>" autocomplete="off">
         </div>
 
-        <div class="tpl-new panel" id="tplNewBox" hidden>
-            <div class="form-grid tpl-new-grid">
-                <div>
-                    <label><?php echo e($isEnMsg ? 'Name' : 'الاسم'); ?></label>
-                    <input type="text" name="tpl_new_label" id="tplNewLabel" placeholder="<?php echo e($isEnMsg ? 'e.g. Ramadan offer' : 'مثال: عرض رمضان'); ?>">
-                </div>
-                <div>
-                    <label><?php echo e($isEnMsg ? 'Key (optional)' : 'مفتاح (اختياري)'); ?></label>
-                    <input type="text" name="tpl_new_key" id="tplNewKey" dir="ltr" placeholder="my_template">
-                </div>
-            </div>
-            <label class="tpl-new-body-lab"><?php echo e($isEnMsg ? 'Message text' : 'نص الرسالة'); ?></label>
-            <textarea name="tpl_new_body" id="tplNewBody" rows="3" placeholder="<?php echo e($commonVars); ?>"></textarea>
-            <div class="actions actions-tight" style="margin-top:8px">
-                <button type="button" class="btn sm" id="tplNewConfirm"><?php echo e($isEnMsg ? 'Add to list' : 'أضف للقائمة'); ?></button>
-                <button type="button" class="btn ghost sm" id="tplNewCancel"><?php echo e($isEnMsg ? 'Cancel' : 'إلغاء'); ?></button>
-            </div>
-        </div>
-
-        <div class="tpl-grid" id="tplLib">
-            <?php foreach ($catalog as $tk => $trow): ?>
-                <?php
-                if ($tk === 'device_watch_new' || $tk === 'device_watch_up' || $tk === 'device_watch_down') {
-                    continue;
-                }
-                $inUseLabels = array();
-                if (!empty($usedBy[$tk])) {
-                    foreach ($usedBy[$tk] as $uck) {
-                        $inUseLabels[] = isset($caseLabels[$uck]) ? $caseLabels[$uck] : $uck;
-                    }
-                }
-                $bodyVal = isset($trow['body']) ? (string) $trow['body'] : '';
-                if (function_exists('portal_setup_apply_text')) {
-                    $bodyVal = portal_setup_apply_text($bodyVal);
-                }
-                $labVal = isset($trow['label']) ? (string) $trow['label'] : $tk;
-                $tplOnCard = !array_key_exists('on', $trow) || !empty($trow['on']);
-                $searchCard = strtolower($tk . ' ' . $labVal . ' ' . $bodyVal);
-                ?>
-                <article class="tpl-card<?php echo $tplOnCard ? '' : ' is-off'; ?>" data-tpl-card data-search="<?php echo e($searchCard); ?>">
-                    <header class="tpl-card-head">
-                        <input type="hidden" name="tpl_key[]" value="<?php echo e($tk); ?>">
-                        <input type="text" name="tpl_label[]" class="tpl-label-input" value="<?php echo e($labVal); ?>" placeholder="<?php echo e($isEnMsg ? 'Template name' : 'اسم القالب'); ?>">
-                        <span class="tpl-vars" title="<?php echo e($tk); ?>"><?php echo e($tk); ?></span>
-                        <label class="tpl-on">
-                            <input type="checkbox" class="tpl-on-input" name="tpl_on[<?php echo e($tk); ?>]" value="1" <?php echo $tplOnCard ? 'checked' : ''; ?>>
-                            <i class="tpl-on-ui" aria-hidden="true"></i>
-                            <span class="tpl-on-word"><?php echo e($tplOnCard ? ($isEnMsg ? 'On' : 'مفعّل') : ($isEnMsg ? 'Off' : 'متوقف')); ?></span>
-                        </label>
-                        <button type="button" class="btn ghost sm js-tpl-del"><?php echo e($isEnMsg ? 'Delete' : 'حذف'); ?></button>
-                    </header>
-                    <?php if ($inUseLabels): ?>
-                        <p class="tpl-used"><?php echo e($isEnMsg ? 'Used by: ' : 'مستخدم في: '); ?><?php echo e(implode(' · ', $inUseLabels)); ?></p>
-                    <?php endif; ?>
-                    <label class="tpl-face-lab"><?php echo e($isEnMsg ? 'Sample' : 'النموذج'); ?></label>
-                    <div class="tpl-model" dir="auto"></div>
-                    <label class="tpl-face-lab"><?php echo e($isEnMsg ? 'Template' : 'القالب'); ?></label>
-                    <textarea name="tpl_body[]" rows="4" class="js-tpl-body" placeholder="<?php echo e($commonVars); ?>"><?php echo e($bodyVal); ?></textarea>
-                    <div class="tpl-card-foot">
+        <div class="tpl-acc" id="tplAcc">
+          <?php foreach ($sysGroups as $g): ?>
+            <?php
+            $visibleCases = array();
+            foreach ($g['cases'] as $c) {
+              $ck = isset($c['key']) ? (string) $c['key'] : '';
+              if ($ck === '') continue;
+              if (!$dwTplOn && strpos($ck, 'device_watch_') === 0) continue;
+              if (!isset($catalog[$ck])) continue;
+              $visibleCases[] = $c;
+            }
+            if (!$visibleCases) continue;
+            $gid = isset($g['id']) ? (string) $g['id'] : '';
+            $gClass = 'tpl-acc-g';
+            if ($gid === 'subscriber') {
+                $gClass .= ' is-sub';
+            } elseif ($gid === 'agent') {
+                $gClass .= ' is-agent';
+            } elseif ($gid === 'watch') {
+                $gClass .= ' is-watch';
+            }
+            ?>
+            <details class="<?php echo e($gClass); ?>" open>
+              <summary>
+                <span><?php echo e($g['group']); ?></span>
+                <span class="tpl-acc-count"><?php echo count($visibleCases); ?></span>
+              </summary>
+              <div>
+                <?php foreach ($visibleCases as $c): ?>
+                  <?php
+                  $tk = (string) $c['key'];
+                  $trow = $catalog[$tk];
+                  $bodyVal = isset($trow['body']) ? (string) $trow['body'] : '';
+                  if (function_exists('portal_setup_apply_text')) {
+                      $bodyVal = portal_setup_apply_text($bodyVal);
+                  }
+                  $labVal = isset($c['label']) ? (string) $c['label'] : (isset($trow['label']) ? (string) $trow['label'] : $tk);
+                  $tplOnCard = !array_key_exists('on', $trow) || !empty($trow['on']);
+                  $hint = isset($c['hint']) ? (string) $c['hint'] : '';
+                  $vars = isset($c['vars']) ? (string) $c['vars'] : '';
+                  ?>
+                  <details class="tpl-row<?php echo $tplOnCard ? '' : ' is-off'; ?>" data-tpl-card data-search="<?php echo e(strtolower($tk . ' ' . $labVal . ' ' . $bodyVal . ' ' . $hint)); ?>">
+                    <summary>
+                      <span class="tpl-row-title"><?php echo e($labVal); ?></span>
+                      <label class="tpl-on" onclick="event.stopPropagation()">
+                        <input type="checkbox" class="tpl-on-input" name="tpl_on[<?php echo e($tk); ?>]" value="1" <?php echo $tplOnCard ? 'checked' : ''; ?>>
+                        <i class="tpl-on-ui" aria-hidden="true"></i>
+                        <span class="tpl-on-word"><?php echo e($tplOnCard ? ($isEnMsg ? 'On' : 'مفعّل') : ($isEnMsg ? 'Off' : 'متوقف')); ?></span>
+                      </label>
+                    </summary>
+                    <?php if ($hint !== ''): ?><p class="tpl-row-hint"><?php echo e($hint); ?></p><?php endif; ?>
+                    <div class="tpl-row-body">
+                      <input type="hidden" name="tpl_key[]" value="<?php echo e($tk); ?>">
+                      <input type="hidden" name="tpl_label[]" value="<?php echo e($labVal); ?>">
+                      <input type="hidden" name="wa_case_<?php echo e($tk); ?>" value="<?php echo e($tk); ?>">
+                      <div class="tpl-model" dir="auto"></div>
+                      <textarea name="tpl_body[]" rows="4" class="js-tpl-body" placeholder="<?php echo e($vars !== '' ? $vars : $commonVars); ?>"><?php echo e($bodyVal); ?></textarea>
+                      <div class="tpl-row-foot">
                         <span class="tpl-len"><?php echo function_exists('mb_strlen') ? mb_strlen($bodyVal, 'UTF-8') : strlen($bodyVal); ?> <?php echo e($isEnMsg ? 'chars' : 'حرف'); ?></span>
+                        <?php if ($vars !== ''): ?><span class="tpl-row-vars"><?php echo e($vars); ?></span><?php endif; ?>
+                      </div>
                     </div>
-                </article>
-            <?php endforeach; ?>
+                  </details>
+                <?php endforeach; ?>
+              </div>
+            </details>
+          <?php endforeach; ?>
         </div>
 
         <div class="tpl-save is-sticky">
-            <button class="btn" type="submit"><?php echo e(t('save')); ?></button>
-            <span class="meta"><?php echo e($isEnMsg ? 'Saves text and choices for this account only.' : 'يحفظ النص والاختيارات لهذا الحساب فقط.'); ?></span>
+          <button class="btn" type="submit"><?php echo e(t('save')); ?></button>
         </div>
-    </form>
+      </form>
+    </div>
 
-    <template id="tplCardTpl">
-        <article class="tpl-card" data-tpl-card data-search="">
-            <header class="tpl-card-head">
-                <input type="hidden" name="tpl_key[]" value="">
-                <input type="text" name="tpl_label[]" class="tpl-label-input" value="" placeholder="<?php echo e($isEnMsg ? 'Template name' : 'اسم القالب'); ?>">
-                <span class="tpl-vars"></span>
-                <label class="tpl-on">
-                    <input type="checkbox" class="tpl-on-input" name="tpl_on_new" value="1" checked>
-                    <i class="tpl-on-ui" aria-hidden="true"></i>
-                    <span class="tpl-on-word"><?php echo e($isEnMsg ? 'On' : 'مفعّل'); ?></span>
-                </label>
-                <button type="button" class="btn ghost sm js-tpl-del"><?php echo e($isEnMsg ? 'Delete' : 'حذف'); ?></button>
-            </header>
-            <label class="tpl-face-lab"><?php echo e($isEnMsg ? 'Sample' : 'النموذج'); ?></label>
-            <div class="tpl-model" dir="auto"></div>
-            <label class="tpl-face-lab"><?php echo e($isEnMsg ? 'Template' : 'القالب'); ?></label>
-            <textarea name="tpl_body[]" rows="4" class="js-tpl-body" placeholder="<?php echo e($commonVars); ?>"></textarea>
-            <div class="tpl-card-foot"><span class="tpl-len">0 <?php echo e($isEnMsg ? 'chars' : 'حرف'); ?></span></div>
-        </article>
-    </template>
     <script>
     (function () {
       var form = document.getElementById('tplDynForm');
-      var lib = document.getElementById('tplLib');
-      var tplNode = document.getElementById('tplCardTpl');
-      var addBtn = document.getElementById('tplAddBtn');
-      var newBox = document.getElementById('tplNewBox');
-      var newConfirm = document.getElementById('tplNewConfirm');
-      var newCancel = document.getElementById('tplNewCancel');
       var search = document.getElementById('tplSearch');
-      var countHint = document.getElementById('tplCountHint');
       var charsWord = <?php echo json_encode($isEnMsg ? 'chars' : 'حرف'); ?>;
-      var confirmDel = <?php echo json_encode($isEnMsg
-          ? 'Delete this template? Reassign actions that used it.'
-          : 'تحذف هذا القالب؟ عيّن قالباً آخر للحركات اللي كانت تستخدمه.'); ?>;
-      var needOne = <?php echo json_encode($isEnMsg ? 'Keep at least one template.' : 'لازم يبقى قالب واحد على الأقل.'); ?>;
       var onWord = <?php echo json_encode($isEnMsg ? 'On' : 'مفعّل'); ?>;
       var offWord = <?php echo json_encode($isEnMsg ? 'Off' : 'متوقف'); ?>;
-      var pickLabel = <?php echo json_encode($isEnMsg ? '— Choose template —' : '— اختر قالباً —'); ?>;
-
-      function slugify(s) {
-        s = String(s || '').toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '');
-        if (!s) s = 'tpl_' + Math.random().toString(36).slice(2, 8);
-        if (s.length > 40) s = s.slice(0, 40).replace(/_+$/, '');
-        return s;
-      }
-      function tplCards() {
-        return document.querySelectorAll('#dwMsgs [data-tpl-card], #tplLib [data-tpl-card]');
-      }
-      function existingKeys() {
-        var keys = {}, inputs = form ? form.querySelectorAll('input[name="tpl_key[]"]') : [];
-        for (var i = 0; i < inputs.length; i++) keys[inputs[i].value] = true;
-        return keys;
-      }
-      function uniqueKey(base) {
-        var keys = existingKeys(), k = slugify(base), n = 2;
-        if (!keys[k]) return k;
-        while (keys[k + '_' + n]) n++;
-        return k + '_' + n;
-      }
       var sampleVars = {
         name: 'أحمد', package: 'الباقة', qty: '4', price: '85,000 د.ع',
         total: '340,000 د.ع', debt: '85,000 د.ع', from: '2026-10-01', to: '2026-11-01',
         amount: '85,000 د.ع', month: 'تشرين', notes: 'ملاحظة', days: '3',
-        days_passed: '10', remaining: '0', grace: '3',
+        days_passed: '10', remaining: '0', grace: '3', username: 'user1', password: '1234',
         site: 'OB4', ip: '10.15.9.2', link: 'http://10.15.9.2',
-        time: '2026-12-04 13:30', state: '🟢 اشتغال', kind: 'لنك'
+        time: '2026-12-08 13:30', state: '🟢 لايف', kind: 'لنك', count: '3', devices: 'AP1، AP2', date: '2026-12-08'
       };
-      function moneyJoin(n) {
-        var x = Math.round(n);
-        var s = String(Math.abs(x));
-        var out = '';
-        while (s.length > 3) {
-          out = ',' + s.slice(-3) + out;
-          s = s.slice(0, -3);
-        }
-        return (x < 0 ? '-' : '') + s + out + ' د.ع';
-      }
+      function tplCards() { return form ? form.querySelectorAll('[data-tpl-card]') : []; }
       function fillSample(text) {
-        var out = String(text || '');
-        out = out.replace(/\{[A-Za-z0-9_]+\}(?:\s*\+\s*\{[A-Za-z0-9_]+\})+/g, function (expr) {
-          var keys = expr.match(/\{([A-Za-z0-9_]+)\}/g) || [];
-          var sum = 0;
-          var i;
-          for (i = 0; i < keys.length; i++) {
-            var k = keys[i].slice(1, -1);
-            var raw = sampleVars[k] || '';
-            var num = String(raw).replace(/,/g, '').match(/-?\d+(?:\.\d+)?/);
-            if (!num) return expr;
-            sum += parseFloat(num[0]);
-          }
-          return moneyJoin(sum);
-        });
-        var key;
+        var out = String(text || ''), key;
         for (key in sampleVars) {
           if (!Object.prototype.hasOwnProperty.call(sampleVars, key)) continue;
           out = out.split('{' + key + '}').join(sampleVars[key]);
@@ -1789,37 +1794,8 @@ $sendFilters = array(
       function updateLen(card) {
         var ta = card.querySelector('.js-tpl-body');
         var el = card.querySelector('.tpl-len');
-        if (!ta || !el) return;
-        el.textContent = String(ta.value.length) + ' ' + charsWord;
+        if (ta && el) el.textContent = String(ta.value.length) + ' ' + charsWord;
         paintModel(card);
-      }
-      function refreshCount() {
-        if (!lib || !countHint) return;
-        countHint.textContent = String(lib.querySelectorAll('[data-tpl-card]:not(.is-hidden)').length);
-      }
-      function rebuildCaseOptions() {
-        var cards = tplCards();
-        var opts = [{ v: '__none__', t: pickLabel }];
-        for (var i = 0; i < cards.length; i++) {
-          var keyEl = cards[i].querySelector('input[name="tpl_key[]"]');
-          var labEl = cards[i].querySelector('input[name="tpl_label[]"]');
-          if (!keyEl) continue;
-          opts.push({ v: keyEl.value, t: (labEl && labEl.value) ? labEl.value : keyEl.value });
-        }
-        var sels = document.querySelectorAll('.js-case-select');
-        for (var s = 0; s < sels.length; s++) {
-          var cur = sels[s].value;
-          sels[s].innerHTML = '';
-          for (var o = 0; o < opts.length; o++) {
-            var op = document.createElement('option');
-            op.value = opts[o].v;
-            op.textContent = opts[o].t;
-            sels[s].appendChild(op);
-          }
-          var ok = false;
-          for (var o2 = 0; o2 < opts.length; o2++) if (opts[o2].v === cur) ok = true;
-          sels[s].value = ok ? cur : '__none__';
-        }
       }
       function paintOn(card) {
         var on = card.querySelector('.tpl-on-input');
@@ -1832,91 +1808,38 @@ $sendFilters = array(
         var on = card.querySelector('.tpl-on-input');
         if (on) on.addEventListener('change', function () { paintOn(card); });
         paintOn(card);
-        var del = card.querySelector('.js-tpl-del');
-        if (del) {
-          del.addEventListener('click', function () {
-            var cards = tplCards();
-            if (cards.length <= 1) { alert(needOne); return; }
-            if (!window.confirm(confirmDel)) return;
-            card.parentNode.removeChild(card);
-            rebuildCaseOptions();
-            refreshCount();
-          });
-        }
-        var lab = card.querySelector('input[name="tpl_label[]"]');
-        if (lab) lab.addEventListener('input', rebuildCaseOptions);
         var ta = card.querySelector('.js-tpl-body');
         if (ta) {
           ta.addEventListener('input', function () { updateLen(card); });
           updateLen(card);
         }
       }
-      function addTemplateFromNew() {
-        var labelEl = document.getElementById('tplNewLabel');
-        var keyEl = document.getElementById('tplNewKey');
-        var bodyEl = document.getElementById('tplNewBody');
-        var label = labelEl ? String(labelEl.value || '').trim() : '';
-        var keyRaw = keyEl ? String(keyEl.value || '').trim() : '';
-        var body = bodyEl ? String(bodyEl.value || '') : '';
-        if (!label && !body) {
-          alert(<?php echo json_encode($isEnMsg ? 'Enter a name or message text.' : 'اكتب اسم القالب أو نص الرسالة.'); ?>);
-          return;
-        }
-        if (!label) label = keyRaw || 'template';
-        var key = uniqueKey(keyRaw || label);
-        var node = document.importNode(tplNode.content, true);
-        var card = node.querySelector('[data-tpl-card]');
-        card.querySelector('input[name="tpl_key[]"]').value = key;
-        var on = card.querySelector('.tpl-on-input');
-        if (on) {
-          on.name = 'tpl_on[' + key + ']';
-          on.checked = true;
-        }
-        card.querySelector('input[name="tpl_label[]"]').value = label;
-        var badge = card.querySelector('.tpl-vars');
-        if (badge) badge.textContent = key;
-        card.querySelector('textarea[name="tpl_body[]"]').value = body;
-        card.setAttribute('data-search', (key + ' ' + label + ' ' + body).toLowerCase());
-        lib.insertBefore(card, lib.firstChild);
-        bindCard(card);
-        rebuildCaseOptions();
-        refreshCount();
-        if (labelEl) labelEl.value = '';
-        if (keyEl) keyEl.value = '';
-        if (bodyEl) bodyEl.value = '';
-        if (newBox) newBox.setAttribute('hidden', 'hidden');
-      }
       var cards0 = tplCards();
       for (var i = 0; i < cards0.length; i++) bindCard(cards0[i]);
-      if (addBtn && newBox) {
-        addBtn.addEventListener('click', function () {
-          newBox.removeAttribute('hidden');
-          var labelEl = document.getElementById('tplNewLabel');
-          if (labelEl) try { labelEl.focus(); } catch (e) {}
-        });
-      }
-      if (newConfirm) newConfirm.addEventListener('click', addTemplateFromNew);
-      if (newCancel) {
-        newCancel.addEventListener('click', function () {
-          if (newBox) newBox.setAttribute('hidden', 'hidden');
-        });
-      }
-      if (search && lib) {
+      if (search) {
         search.addEventListener('input', function () {
           var q = String(search.value || '').toLowerCase().trim();
-          var cards = lib.querySelectorAll('[data-tpl-card]');
+          var cards = tplCards();
           for (var i = 0; i < cards.length; i++) {
             var hay = cards[i].getAttribute('data-search') || '';
-            cards[i].classList.toggle('is-hidden', !!(q && hay.indexOf(q) === -1));
+            var hide = !!(q && hay.indexOf(q) === -1);
+            cards[i].classList.toggle('is-hidden', hide);
+            cards[i].style.display = hide ? 'none' : '';
+            if (!hide && q) cards[i].open = true;
           }
-          refreshCount();
+          var groups = document.querySelectorAll('.tpl-acc-g');
+          for (var g = 0; g < groups.length; g++) {
+            var any = groups[g].querySelector('[data-tpl-card]:not(.is-hidden)');
+            groups[g].style.display = (!q || any) ? '' : 'none';
+            if (q && any) groups[g].open = true;
+          }
         });
       }
-      refreshCount();
     })();
     </script>
 
 <?php elseif ($mode === 'log'): ?>
+
     <?php
     $logQs = '';
     if ($logSize !== 'all') {
@@ -2495,31 +2418,27 @@ $sendFilters = array(
 <?php else: ?>
 
     <div class="msg-bulk-intro">
-        <nav class="msg-filter-chips" aria-label="<?php echo e($isEnMsg ? 'Send filters' : 'فلاتر الإرسال'); ?>">
-            <?php foreach ($sendFilters as $fk => $fmeta): ?>
-                <?php
-                $fhref = 'messages.php?mode=send&filter=' . rawurlencode($fk);
-                if ($fk === 'days') {
-                    $fhref .= '&days=' . (int) $daysMax;
-                }
-                ?>
-                <a class="msg-chip<?php echo $filter === $fk ? ' is-on' : ''; ?>" href="<?php echo e($fhref); ?>">
-                    <strong><?php echo e($fmeta['label']); ?></strong>
-                    <span><?php echo e($fmeta['hint']); ?></span>
-                </a>
-            <?php endforeach; ?>
-        </nav>
-    <?php if ($filter === 'days'): ?>
         <form method="get" class="msg-toolbar">
-            <input type="hidden" name="mode" value="send">
-            <input type="hidden" name="filter" value="days">
+            <input type="hidden" name="mode" value="<?php echo e($mode === 'filter' ? 'filter' : 'send'); ?>">
+            <label class="msg-inline-lab">
+                <span><?php echo e($isEnMsg ? 'Filter' : 'فلترة'); ?></span>
+                <select name="filter" onchange="this.form.submit()">
+                    <?php foreach ($sendFilters as $fk => $fmeta): ?>
+                        <option value="<?php echo e($fk); ?>"<?php echo $filter === $fk ? ' selected' : ''; ?>><?php echo e($fmeta['label']); ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </label>
+            <?php if ($filter === 'days'): ?>
             <label class="msg-inline-lab">
                 <span><?php echo e(t('filter_days')); ?></span>
                 <input type="number" min="0" name="days" value="<?php echo (int) $daysMax; ?>">
             </label>
             <button class="btn sm" type="submit"><?php echo e(t('show')); ?></button>
+            <?php endif; ?>
             <span class="meta msg-count"><?php echo count($filtered); ?> <?php echo e($isEnMsg ? 'people' : 'مشترك'); ?></span>
         </form>
+    <?php if ($filter === 'days'): ?>
+        <p class="meta" style="margin-top:0"><?php echo e($isEnMsg ? 'Subscribers nearing expiry.' : 'المشتركون قرب انتهاء الاشتراك.'); ?></p>
     <?php elseif ($filter === 'overdue'): ?>
         <p class="meta">
             <?php echo e($isEnMsg
@@ -2540,7 +2459,7 @@ $sendFilters = array(
     <form method="post" id="bulkMsgForm" class="msg-bulk-form">
         <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
         <input type="hidden" name="action" value="send" id="bulkMsgAction">
-        <input type="hidden" name="mode" value="send">
+        <input type="hidden" name="mode" value="<?php echo e($mode === 'filter' ? 'filter' : 'send'); ?>">
         <input type="hidden" name="filter" value="<?php echo e($filter); ?>">
         <?php if ($filter === 'days'): ?>
             <input type="hidden" name="days" value="<?php echo (int) $daysMax; ?>">

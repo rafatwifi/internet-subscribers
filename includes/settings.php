@@ -42,12 +42,15 @@ function settings_defaults()
         'tpl_expiry_soon' => "السلام عليكم {name}\nتبقى لديك {days} يوم على اشتراك ({package})\nينتهي بتاريخ {to}\nيرجى التجديد لتجنب انقطاع الخدمة",
         'tpl_schedule_cut' => "السلام عليكم {name}\nتم قطع الإنترنت بسبب عدم تسديد الديون غير المسددة والبالغة {debt}\nبعد تجاوز أيام السماح ({grace} يوم).\nيرجى التسديد لإعادة الخدمة.",
         'tpl_account_created' => "تم إنشاء الحساب\nالاسم: {name}\nاليوزرنيم: {username}\nالباقة: {package}",
+        'tpl_phone_added' => "تمت إضافة رقم الهاتف بنجاح\nالاسم: {name}\nشركة واي فاي لخدمات الانترنت",
         'tpl_auto_activate_on' => "مرحباً {name}\nتم تفعيل خدمة التفعيل التلقائي لخطك\nنتمنى لك تجربة مميزة",
-        'tpl_device_watch_up' => "🟢 اشتغال\n*{name}*\nالسايت: {site}\n{link}\n{time}",
-        'tpl_device_watch_down' => "🔴 انطفاء\n*{name}*\nالسايت: {site}\n{link}\n{time}",
-        'tpl_device_watch_new' => "📡 جهاز جديد\n*{name}*\nالسايت: {site}\n{link}",
-        'tpl_device_watch_site_down' => "🔴 السايت *{site}* داون",
-        'tpl_device_watch_site_up' => "🟢 السايت *{site}* أب",
+        'tpl_card_transfer' => "تم تحويل كروت\nالوكيل: {name}\nالنوع: {kind}\nالعدد: {count}\nالمبلغ: {total}\nالدين: {debt}\nالتاريخ: {date}",
+        'tpl_card_pull' => "تم سحب كروت\nالوكيل: {name}\nالنوع: {kind}\nالعدد: {count}\nالمبلغ: {total}\nالدين: {debt}\nالتاريخ: {date}",
+        'tpl_device_watch_up' => "🟢 *لايف*\nالجهاز: *{name}*\nالسايت: {site}\nالآيبي: `{ip}`\nالوقت: `{time}`",
+        'tpl_device_watch_down' => "🔴 *داون*\nالجهاز: *{name}*\nالسايت: {site}\nالآيبي: `{ip}`\nالوقت: `{time}`",
+        'tpl_device_watch_new' => "📡 *جهاز جديد*\nالجهاز: *{name}*\nالسايت: {site}\nالآيبي: `{ip}`\nالوقت: `{time}`",
+        'tpl_device_watch_site_down' => "🔴 *السايت داون*\nالسايت: *{site}*\nالوقت: `{time}`",
+        'tpl_device_watch_site_up' => "🟢 *السايت لايف*\nالسايت: *{site}*\nالوقت: `{time}`",
         'wa_case_device_watch_up' => 'device_watch_up',
         'wa_case_device_watch_down' => 'device_watch_down',
         'wa_case_device_watch_new' => 'device_watch_new',
@@ -473,6 +476,8 @@ function wa_legacy_tpl_field_map()
         'account_created' => 'tpl_account_created',
         'phone_added' => 'tpl_phone_added',
         'auto_activate_on' => 'tpl_auto_activate_on',
+        'card_transfer' => 'tpl_card_transfer',
+        'card_pull' => 'tpl_card_pull',
         'device_watch_up' => 'tpl_device_watch_up',
         'device_watch_down' => 'tpl_device_watch_down',
         'device_watch_new' => 'tpl_device_watch_new',
@@ -488,32 +493,32 @@ function wa_device_watch_seeds($lang = 'ar')
         'device_watch_up' => array(
             'label' => $en ? 'Device is up' : 'اشتغال جهاز',
             'body' => $en
-                ? "🟢 Up\n*{name}*\nSite: {site}\n{link}\n{time}"
-                : "🟢 اشتغال\n*{name}*\nالسايت: {site}\n{link}\n{time}",
+                ? "🟢 *LIVE*\nDevice: *{name}*\nSite: {site}\nIP: `{ip}`\nTime: `{time}`"
+                : "🟢 *لايف*\nالجهاز: *{name}*\nالسايت: {site}\nالآيبي: `{ip}`\nالوقت: `{time}`",
         ),
         'device_watch_down' => array(
             'label' => $en ? 'Device is down' : 'انطفاء جهاز',
             'body' => $en
-                ? "🔴 Down\n*{name}*\nSite: {site}\n{link}\n{time}"
-                : "🔴 انطفاء\n*{name}*\nالسايت: {site}\n{link}\n{time}",
+                ? "🔴 *DOWN*\nDevice: *{name}*\nSite: {site}\nIP: `{ip}`\nTime: `{time}`"
+                : "🔴 *داون*\nالجهاز: *{name}*\nالسايت: {site}\nالآيبي: `{ip}`\nالوقت: `{time}`",
         ),
         'device_watch_new' => array(
             'label' => $en ? 'New watched device' : 'جهاز جديد',
             'body' => $en
-                ? "📡 New device\n*{name}*\nSite: {site}\n{link}"
-                : "📡 جهاز جديد\n*{name}*\nالسايت: {site}\n{link}",
+                ? "📡 *NEW*\nDevice: *{name}*\nSite: {site}\nIP: `{ip}`\nTime: `{time}`"
+                : "📡 *جهاز جديد*\nالجهاز: *{name}*\nالسايت: {site}\nالآيبي: `{ip}`\nالوقت: `{time}`",
         ),
         'device_watch_site_down' => array(
             'label' => $en ? 'Site is down' : 'السايت داون',
             'body' => $en
-                ? "🔴 Site *{site}* is down"
-                : "🔴 السايت *{site}* داون",
+                ? "🔴 *SITE DOWN*\nSite: *{site}*\nTime: `{time}`"
+                : "🔴 *السايت داون*\nالسايت: *{site}*\nالوقت: `{time}`",
         ),
         'device_watch_site_up' => array(
-            'label' => $en ? 'Site is back' : 'السايت أب',
+            'label' => $en ? 'Site is back' : 'السايت لايف',
             'body' => $en
-                ? "🟢 Site *{site}* is up"
-                : "🟢 السايت *{site}* أب",
+                ? "🟢 *SITE LIVE*\nSite: *{site}*\nTime: `{time}`"
+                : "🟢 *السايت لايف*\nالسايت: *{site}*\nالوقت: `{time}`",
         ),
     );
 }
@@ -582,35 +587,76 @@ function wa_build_templates_catalog($settings, $lang = 'ar')
                 'builtin' => isset($legacy[$key]),
             );
         }
-        // بذرة ناعمة لقالب التفعيل التلقائي إذا ناقص من كatalog قديم
-        if (!isset($out['auto_activate_on'])) {
-            $defaults = settings_defaults();
-            $out['auto_activate_on'] = array(
-                'label' => isset($labels['auto_activate_on']) ? $labels['auto_activate_on'] : 'تفعيل التجديد التلقائي',
-                'body' => isset($defaults['tpl_auto_activate_on']) ? (string) $defaults['tpl_auto_activate_on'] : '',
-                'builtin' => true,
-            );
+        // املأ أي قالب نظام فاضي من الافتراضي حتى يظهر النموذج بالمعاينة
+        $defaults = settings_defaults();
+        foreach ($legacy as $key => $field) {
+            $need = !isset($out[$key]) || !is_array($out[$key])
+                || trim((string) (isset($out[$key]['body']) ? $out[$key]['body'] : '')) === '';
+            if (!$need) {
+                continue;
+            }
+            $body = '';
+            if (isset($defaults[$field]) && trim((string) $defaults[$field]) !== '') {
+                $body = (string) $defaults[$field];
+            } elseif (isset($settings[$field]) && trim((string) $settings[$field]) !== '') {
+                $body = (string) $settings[$field];
+            }
+            if ($body === '') {
+                continue;
+            }
+            if (!isset($out[$key]) || !is_array($out[$key])) {
+                $out[$key] = array(
+                    'label' => isset($labels[$key]) ? $labels[$key] : $key,
+                    'body' => $body,
+                    'builtin' => true,
+                );
+            } else {
+                $out[$key]['body'] = $body;
+                if (empty($out[$key]['label'])) {
+                    $out[$key]['label'] = isset($labels[$key]) ? $labels[$key] : $key;
+                }
+            }
         }
         foreach (wa_device_watch_seeds($lang) as $sk => $srow) {
-            if (!isset($out[$sk])) {
+            if (!isset($out[$sk]) || !is_array($out[$sk])
+                || trim((string) (isset($out[$sk]['body']) ? $out[$sk]['body'] : '')) === '') {
+                $keptOn = (isset($out[$sk]) && is_array($out[$sk]) && array_key_exists('on', $out[$sk])) ? $out[$sk]['on'] : null;
                 $out[$sk] = array(
-                    'label' => $srow['label'],
+                    'label' => (isset($out[$sk]['label']) && trim((string) $out[$sk]['label']) !== '')
+                        ? $out[$sk]['label']
+                        : $srow['label'],
                     'body' => $srow['body'],
                     'builtin' => true,
                 );
+                if ($keptOn !== null) {
+                    $out[$sk]['on'] = $keptOn;
+                }
             }
         }
         return $out;
     }
 
-    // First-time / legacy installs: seed from tpl_* fields.
+    // First-time / legacy installs: seed from tpl_* fields, ثم الافتراضي إذا فاضي
+    $defaults = settings_defaults();
     foreach ($legacy as $key => $field) {
-        $body = isset($settings[$field]) ? (string) $settings[$field] : '';
+        $body = isset($settings[$field]) ? trim((string) $settings[$field]) : '';
+        if ($body === '' && isset($defaults[$field])) {
+            $body = (string) $defaults[$field];
+        }
         $out[$key] = array(
             'label' => isset($labels[$key]) ? $labels[$key] : $key,
             'body' => $body,
             'builtin' => true,
         );
+    }
+    foreach (wa_device_watch_seeds($lang) as $sk => $srow) {
+        if (!isset($out[$sk]) || trim((string) (isset($out[$sk]['body']) ? $out[$sk]['body'] : '')) === '') {
+            $out[$sk] = array(
+                'label' => $srow['label'],
+                'body' => $srow['body'],
+                'builtin' => true,
+            );
+        }
     }
 
     return $out;

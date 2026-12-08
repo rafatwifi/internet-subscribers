@@ -3937,10 +3937,10 @@ function wa_case_labels($lang = 'ar')
 {
     $en = ($lang === 'en');
     return array(
-        'activation_cash' => $en ? '1) Cash activation' : '1) تفعيل نقدي',
-        'activation_credit' => $en ? '2) Credit activation' : '2) تفعيل آجل',
-        'activation_credit_debts' => $en ? '3) Credit + old debts' : '3) تفعيل آجل + ديون قديمة',
-        'activation_debts' => $en ? '4) Old-debts appendix' : '4) ملحق ديون قديمة',
+        'activation_cash' => $en ? 'Cash activation' : 'تفعيل نقدي',
+        'activation_credit' => $en ? 'Credit activation' : 'تفعيل آجل',
+        'activation_credit_debts' => $en ? 'Credit + old debts' : 'تفعيل آجل + ديون قديمة',
+        'activation_debts' => $en ? 'Old-debts appendix' : 'ملحق ديون قديمة',
         'debt_created' => $en ? 'Debt added' : 'إضافة دين',
         'payment_ok' => $en ? 'Payment received' : 'استلام التسديد',
         'debt_remind' => $en ? 'Debt reminder (manual / bulk)' : 'تذكير دين (يدوي / جماعي)',
@@ -3969,220 +3969,203 @@ function wa_system_cases($lang = 'ar')
 {
     $en = ($lang === 'en');
     $labels = wa_case_labels($lang);
+    $lab = function ($key, $ar, $enTxt) use ($labels, $en) {
+        if (isset($labels[$key]) && $labels[$key] !== '') {
+            return $labels[$key];
+        }
+        return $en ? $enTxt : $ar;
+    };
     return array(
         array(
-            'group' => $en ? 'Activation (pick a template for each case)' : 'التفعيل (خصّص قالباً لكل حالة)',
+            'id' => 'subscriber',
+            'group' => $en ? 'Subscriber' : 'المشترك',
             'cases' => array(
                 array(
+                    'key' => 'account_created',
+                    'label' => $lab('account_created', 'إنشاء حساب جديد', 'New account created'),
+                    'vars' => '{name} {username} {package} {password}',
+                    'hint' => $en
+                        ? 'Sent when a new SAS subscriber is created (phone required).'
+                        : 'تُرسل عند إنشاء مشترك ساس جديد (يلزم رقم هاتف).',
+                    'required' => false,
+                ),
+                array(
+                    'key' => 'phone_added',
+                    'label' => $lab('phone_added', 'إضافة رقم الهاتف', 'Phone number added'),
+                    'vars' => '{name}',
+                    'hint' => $en
+                        ? 'After saving a new phone and confirming WhatsApp.'
+                        : 'بعد حفظ رقم جديد والتأكد أنه على واتساب.',
+                    'required' => false,
+                ),
+                array(
                     'key' => 'activation_cash',
-                    'label' => $labels['activation_cash'],
+                    'label' => $lab('activation_cash', 'تفعيل نقدي', 'Cash activation'),
                     'vars' => '{name} {package} {from} {to} {amount}',
                     'hint' => $en ? 'When activating with cash payment.' : 'عند التفعيل نقداً.',
                     'required' => true,
                 ),
                 array(
                     'key' => 'activation_credit',
-                    'label' => $labels['activation_credit'],
+                    'label' => $lab('activation_credit', 'تفعيل آجل', 'Credit activation'),
                     'vars' => '{name} {package} {from} {to} {amount}',
                     'hint' => $en
-                        ? 'When activating on credit without attaching old debts.'
-                        : 'عند التفعيل بالآجل بدون إرفاق ديون قديمة.',
+                        ? 'Credit activation without old debts.'
+                        : 'تفعيل بالآجل بدون ديون قديمة.',
                     'required' => true,
                 ),
                 array(
                     'key' => 'activation_credit_debts',
-                    'label' => $labels['activation_credit_debts'],
+                    'label' => $lab('activation_credit_debts', 'تفعيل آجل + ديون قديمة', 'Credit + old debts'),
                     'vars' => '{name} {package} {from} {to} {amount} {debt} {month} {notes}',
                     'hint' => $en
-                        ? 'When activating on credit and attaching old debts — one message.'
-                        : 'عند التفعيل بالآجل مع إرفاق ديون قديمة — رسالة واحدة.',
+                        ? 'Credit activation with old debts in one message.'
+                        : 'تفعيل آجل مع ديون قديمة برسالة واحدة.',
                     'required' => true,
                 ),
                 array(
                     'key' => 'activation_debts',
-                    'label' => $labels['activation_debts'],
+                    'label' => $lab('activation_debts', 'ملحق ديون قديمة', 'Old-debts appendix'),
                     'vars' => '{name} {debt} {amount} {month} {notes}',
                     'hint' => $en
-                        ? 'Short appendix with cash activation when old debts are attached.'
-                        : 'ملحق يُضاف مع التفعيل النقدي عند إرفاق ديون قديمة.',
+                        ? 'Appendix with cash activation when old debts are attached.'
+                        : 'ملحق مع التفعيل النقدي عند إرفاق ديون قديمة.',
                     'required' => true,
                 ),
-            ),
-        ),
-        array(
-            'group' => $en ? 'Debts & payments' : 'الديون والتسديد',
-            'cases' => array(
                 array(
                     'key' => 'debt_created',
-                    'label' => $labels['debt_created'],
+                    'label' => $lab('debt_created', 'إضافة دين', 'Debt added'),
                     'vars' => '{name} {amount} {month} {notes}',
                     'hint' => $en ? 'When staff add a debt.' : 'عند إضافة دين من النظام.',
                     'required' => true,
                 ),
                 array(
                     'key' => 'payment_ok',
-                    'label' => $labels['payment_ok'],
+                    'label' => $lab('payment_ok', 'استلام التسديد', 'Payment received'),
                     'vars' => '{name} {amount} {month} {remaining}',
                     'hint' => $en ? 'After a successful payment.' : 'بعد تسجيل تسديد ناجح.',
                     'required' => true,
                 ),
                 array(
                     'key' => 'debt_remind',
-                    'label' => $labels['debt_remind'],
+                    'label' => $lab('debt_remind', 'تذكير دين (يدوي / جماعي)', 'Debt reminder (manual / bulk)'),
                     'vars' => '{name} {debt} {amount} {month}',
                     'hint' => $en ? 'Manual remind and bulk “has debt”.' : 'تذكير يدوي والإرسال الجماعي لمن عليهم دين.',
                     'required' => true,
                 ),
                 array(
                     'key' => 'reminder_auto',
-                    'label' => $labels['reminder_auto'],
+                    'label' => $lab('reminder_auto', 'تذكير دين (تلقائي)', 'Debt reminder (automatic)'),
                     'vars' => '{name} {debt} {amount} {month}',
                     'hint' => $en ? 'Automatic cron debt reminders.' : 'تذكير الديون التلقائي بالكرون.',
                     'required' => true,
                 ),
-            ),
-        ),
-        array(
-            'group' => $en ? 'Reminders & cuts' : 'التذكيرات والقطع',
-            'cases' => array(
                 array(
                     'key' => 'days_left',
-                    'label' => $labels['days_left'],
+                    'label' => $lab('days_left', 'أيام متبقية (إرسال يدوي)', 'Days left (manual send)'),
                     'vars' => '{name} {days} {package} {from} {to} {debt}',
                     'hint' => $en ? 'Manual bulk from Messages → Expiring.' : 'الإرسال اليدوي من تبويب قرب الانتهاء.',
                     'required' => true,
                 ),
                 array(
                     'key' => 'expiry_soon',
-                    'label' => $labels['expiry_soon'],
+                    'label' => $lab('expiry_soon', 'قرب الانتهاء (تلقائي)', 'Expiry soon (auto cron)'),
                     'vars' => '{name} {days} {package} {to}',
-                    'hint' => $en ? 'Automatic expiry reminder (Schedule settings).' : 'تذكير قرب الانتهاء التلقائي (إعدادات الجدول الدوري).',
+                    'hint' => $en ? 'Automatic expiry reminder.' : 'تذكير قرب الانتهاء التلقائي.',
                     'required' => true,
                 ),
                 array(
                     'key' => 'unpaid_overdue',
-                    'label' => $labels['unpaid_overdue'],
+                    'label' => $lab('unpaid_overdue', 'تحذير المتأخرين بالدفع', 'Late payers warning'),
                     'vars' => '{name} {days_passed} {debt} {package}',
                     'hint' => $en
-                        ? 'Warning N days after activation (Schedule settings / Messages bulk).'
-                        : 'تنبيه بعد أيام من التفعيل (إعدادات الجدول / إرسال جماعي).',
+                        ? 'Warning N days after activation.'
+                        : 'تنبيه بعد أيام من التفعيل.',
                     'required' => true,
                 ),
                 array(
                     'key' => 'schedule_cut',
-                    'label' => $labels['schedule_cut'],
+                    'label' => $lab('schedule_cut', 'القطع التلقائي بعد السماح', 'Auto-cut after grace'),
                     'vars' => '{name} {debt} {grace} {package}',
                     'hint' => $en ? 'When auto-cut disconnects unpaid lines.' : 'عند القطع التلقائي بسبب الدين.',
                     'required' => true,
                 ),
-            ),
-        ),
-        array(
-            'group' => $en ? 'New subscriber' : 'مشترك جديد',
-            'cases' => array(
-                array(
-                    'key' => 'account_created',
-                    'label' => isset($labels['account_created']) ? $labels['account_created'] : ($en ? 'Account created' : 'إنشاء حساب'),
-                    'vars' => '{name} {username} {package} {password}',
-                    'hint' => $en
-                        ? 'Sent automatically when a new SAS subscriber is created (phone required).'
-                        : 'تُرسل تلقائياً عند إنشاء مشترك ساس جديد (يلزم رقم هاتف).',
-                    'required' => false,
-                ),
-                array(
-                    'key' => 'phone_added',
-                    'label' => isset($labels['phone_added']) ? $labels['phone_added'] : ($en ? 'Phone number added' : 'إضافة رقم الهاتف'),
-                    'vars' => '{name}',
-                    'hint' => $en
-                        ? 'Test notice after a new phone is saved and WhatsApp is confirmed. Edit the text in templates.'
-                        : 'رسالة تجريبية بعد حفظ رقم جديد والتأكد أنه على واتساب. النص قابل للتعديل من القوالب.',
-                    'required' => false,
-                ),
-            ),
-        ),
-        array(
-            'group' => $en ? 'Auto-renew' : 'التجديد التلقائي',
-            'cases' => array(
                 array(
                     'key' => 'auto_activate_on',
-                    'label' => isset($labels['auto_activate_on']) ? $labels['auto_activate_on'] : ($en ? 'Auto-activate enabled' : 'تفعيل التجديد التلقائي'),
+                    'label' => $lab('auto_activate_on', 'تفعيل التجديد التلقائي', 'Auto-activate enabled'),
                     'vars' => '{name} {username} {package}',
                     'hint' => $en
-                        ? 'Sent when staff enable auto-activate on a subscriber and tick “notify”.'
-                        : 'تُرسل عند تشغيل التفعيل التلقائي للمشترك مع خيار إشعار المشترك.',
+                        ? 'When staff enable auto-activate and tick notify.'
+                        : 'عند تشغيل التفعيل التلقائي مع خيار إشعار المشترك.',
                     'required' => false,
                 ),
             ),
         ),
         array(
-            'group' => $en ? 'Card transfer' : 'تحويل الكروت',
+            'id' => 'agent',
+            'group' => $en ? 'Agent' : 'الوكيل',
             'cases' => array(
                 array(
                     'key' => 'card_transfer',
-                    'label' => $labels['card_transfer'],
+                    'label' => $lab('card_transfer', 'تحويل كروت لوكيل', 'Card transfer to an agent'),
                     'vars' => '{name} {package} {kind} {qty} {count} {price} {total} {debt} {date}',
                     'hint' => $en
-                        ? 'Sent only if you tick the notice when giving cards. {kind} is the package. {count} is the quantity. {date} is today.'
-                        : 'ينرسل فقط إذا علّمت الإشعار عند تحويل كروت. {kind} نوع الفئة. {count} العدد. {date} تاريخ اليوم.',
+                        ? 'Sent only if you tick the notice when giving cards.'
+                        : 'ينرسل فقط إذا علّمت الإشعار عند تحويل كروت.',
                     'required' => false,
                 ),
                 array(
                     'key' => 'card_pull',
-                    'label' => $labels['card_pull'],
+                    'label' => $lab('card_pull', 'سحب كروت من وكيل', 'Pull cards from an agent'),
                     'vars' => '{name} {package} {kind} {qty} {count} {price} {total} {debt} {date}',
                     'hint' => $en
-                        ? 'Sent only if you tick the notice when pulling cards back. {kind} is the package. The total debt goes down.'
-                        : 'ينرسل فقط إذا علّمت الإشعار عند سحب كروت. {kind} نوع الفئة، وإجمالي الدين ينقص.',
+                        ? 'Sent only if you tick the notice when pulling cards back.'
+                        : 'ينرسل فقط إذا علّمت الإشعار عند سحب كروت.',
                     'required' => false,
                 ),
             ),
         ),
         array(
-            'group' => $en ? 'Device watch' : 'مراقبة الأجهزة',
+            'id' => 'watch',
+            'group' => $en ? 'Device watch' : 'نظام المتابعة',
             'cases' => array(
                 array(
-                    'key' => 'device_watch_up',
-                    'label' => isset($labels['device_watch_up']) ? $labels['device_watch_up'] : ($en ? 'Device is up' : 'اشتغال جهاز'),
+                    'key' => 'device_watch_new',
+                    'label' => $lab('device_watch_new', 'جهاز جديد', 'New watched device'),
                     'vars' => '{name} {site} {ip} {link} {time} {state} {kind}',
-                    'hint' => $en
-                        ? 'When a watched device comes back. {link} opens the IP. The green circle is the up color.'
-                        : 'لما الجهاز يرجع يشتغل. {link} يفتح الآيبي بالضغط. الدائرة الخضراء لون الاشتغال.',
+                    'hint' => $en ? 'When a device is added to watch.' : 'عند إضافة جهاز للمتابعة.',
                     'required' => false,
                 ),
                 array(
                     'key' => 'device_watch_down',
-                    'label' => isset($labels['device_watch_down']) ? $labels['device_watch_down'] : ($en ? 'Device is down' : 'انطفاء جهاز'),
+                    'label' => $lab('device_watch_down', 'انطفاء جهاز', 'Device is down'),
                     'vars' => '{name} {site} {ip} {link} {time} {state} {kind}',
-                    'hint' => $en
-                        ? 'When a device stays down. {link} opens the IP. The red circle is the down color.'
-                        : 'لما الجهاز ينطفئ ويثبت الانقطاع. {link} يفتح الآيبي بالضغط. الدائرة الحمراء لون الانطفاء.',
+                    'hint' => $en ? 'When a watched device goes down.' : 'لما الجهاز ينطفئ ويثبت الانقطاع.',
                     'required' => false,
                 ),
                 array(
-                    'key' => 'device_watch_new',
-                    'label' => isset($labels['device_watch_new']) ? $labels['device_watch_new'] : ($en ? 'New watched device' : 'جهاز جديد'),
+                    'key' => 'device_watch_up',
+                    'label' => $lab('device_watch_up', 'اشتغال جهاز', 'Device is up'),
                     'vars' => '{name} {site} {ip} {link} {time} {state} {kind}',
-                    'hint' => $en
-                        ? 'When a device is added. Edit the text in the box at the top of this page. Add {state} only if you want the up/down line.'
-                        : 'عند إضافة جهاز. النص فوق الصفحة، عدّله هناك. أضف {state} فقط إذا تريد سطر الاشتغال أو الانطفاء.',
+                    'hint' => $en ? 'When a watched device comes back.' : 'لما الجهاز يرجع يشتغل.',
                     'required' => false,
                 ),
                 array(
                     'key' => 'device_watch_site_down',
-                    'label' => isset($labels['device_watch_site_down']) ? $labels['device_watch_site_down'] : ($en ? 'Site is down' : 'السايت داون'),
+                    'label' => $lab('device_watch_site_down', 'السايت داون', 'Site is down'),
                     'vars' => '{site} {count} {devices} {time}',
                     'hint' => $en
-                        ? 'One plain notice after a short wait when every watched device on the site is down. Use {site}.'
-                        : 'إشعار نصي واحد بعد انتظار قصير إذا كل أجهزة السايت طفت. استخدم {site}.',
+                        ? 'One notice when every watched device on the site is down.'
+                        : 'إشعار واحد إذا كل أجهزة السايت طفت.',
                     'required' => false,
                 ),
                 array(
                     'key' => 'device_watch_site_up',
-                    'label' => isset($labels['device_watch_site_up']) ? $labels['device_watch_site_up'] : ($en ? 'Site is back' : 'السايت أب'),
+                    'label' => $lab('device_watch_site_up', 'السايت أب', 'Site is back'),
                     'vars' => '{site} {count} {devices} {time}',
                     'hint' => $en
-                        ? 'One plain notice after a short wait when every device on that site is back.'
-                        : 'إشعار نصي واحد بعد انتظار قصير إذا كل أجهزة السايت رجعت.',
+                        ? 'One notice when every device on that site is back.'
+                        : 'إشعار واحد إذا كل أجهزة السايت رجعت.',
                     'required' => false,
                 ),
             ),
@@ -4246,14 +4229,20 @@ function wa_case_template_key($config, $case)
     if ($case === '' || $case === 'activation') {
         $case = 'activation_cash';
     }
-    if (wa_case_optional($case)) {
-        if (!isset($config['wa_cases'][$case]) || trim((string) $config['wa_cases'][$case]) === '') {
-            return '';
-        }
-        return (string) $config['wa_cases'][$case];
+    $mapped = '';
+    if (isset($config['wa_cases'][$case])) {
+        $mapped = trim((string) $config['wa_cases'][$case]);
     }
-    if (isset($config['wa_cases'][$case]) && trim((string) $config['wa_cases'][$case]) !== '') {
-        return (string) $config['wa_cases'][$case];
+    // النموذج الجديد: الحركة والقالب بنفس الاسم — بدون ربط يدوي
+    $sameExists = isset($config['wa_templates'][$case]) && is_array($config['wa_templates'][$case]);
+    if ($mapped !== '' && $mapped !== '__none__') {
+        return $mapped;
+    }
+    if ($sameExists) {
+        return $case;
+    }
+    if (wa_case_optional($case)) {
+        return '';
     }
     $fallback = array(
         'activation_cash' => 'activation',

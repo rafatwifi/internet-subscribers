@@ -1422,8 +1422,20 @@ if ($infoMissing):
             <details class="side-drop<?php echo $msgOpenFtth ? ' is-on' : ''; ?>"<?php echo $msgOpenFtth ? ' open' : ''; ?>>
                 <summary><?php echo nav_side_ico('messages'); ?><span><?php echo e(t('messages')); ?></span><i class="nav-caret" aria-hidden="true"></i></summary>
                 <div class="side-sub">
-                    <a class="<?php echo ($active === 'messages' && (!isset($_GET['mode']) || (string) $_GET['mode'] !== 'templates')) ? 'active' : ''; ?>" href="messages.php"><?php echo nav_side_ico('messages'); ?><?php echo e($isEn ? 'Send' : 'الإرسال'); ?></a>
-                    <a class="<?php echo ($active === 'messages' && isset($_GET['mode']) && (string) $_GET['mode'] === 'templates') ? 'active' : ''; ?>" href="messages.php?mode=templates"><?php echo nav_side_ico('messages'); ?><?php echo e($isEn ? 'Templates' : 'القوالب'); ?></a>
+                    <?php
+                    $msgNavMode = isset($_GET['mode']) ? (string) $_GET['mode'] : 'send';
+                    if (in_array($msgNavMode, array('debt', 'days', 'overdue'), true)) {
+                        $msgNavMode = 'filter';
+                    }
+                    $msgHere = ($active === 'messages');
+                    ?>
+                    <a class="<?php echo ($msgHere && ($msgNavMode === '' || $msgNavMode === 'send')) ? 'active' : ''; ?>" href="messages.php"><?php echo nav_side_ico('messages'); ?><?php echo e($isEn ? 'Messages' : 'الرسائل'); ?></a>
+                    <a class="<?php echo ($msgHere && $msgNavMode === 'log') ? 'active' : ''; ?>" href="messages.php?mode=log"><?php echo nav_side_ico('messages'); ?><?php echo e($isEn ? 'Log' : 'السجل'); ?></a>
+                    <a class="<?php echo ($msgHere && $msgNavMode === 'templates') ? 'active' : ''; ?>" href="messages.php?mode=templates"><?php echo nav_side_ico('messages'); ?><?php echo e($isEn ? 'Templates' : 'القوالب'); ?></a>
+                    <a class="<?php echo ($msgHere && $msgNavMode === 'filter') ? 'active' : ''; ?>" href="messages.php?mode=filter"><?php echo nav_side_ico('messages'); ?><?php echo e($isEn ? 'Filter' : 'فلترة'); ?></a>
+                    <?php if ($can('settings')): ?>
+                    <a class="<?php echo ($msgHere && $msgNavMode === 'schedule') ? 'active' : ''; ?>" href="messages.php?mode=schedule"><?php echo nav_side_ico('messages'); ?><?php echo e($isEn ? 'Schedule' : 'الجدول الدوري'); ?></a>
+                    <?php endif; ?>
                 </div>
             </details>
             <?php endif; ?>
@@ -1594,8 +1606,20 @@ if ($infoMissing):
             <details class="side-drop<?php echo ($active === 'messages') ? ' is-on' : ''; ?>"<?php echo ($active === 'messages') ? ' open' : ''; ?>>
                 <summary><?php echo nav_side_ico('messages'); ?><span><?php echo e(t('messages')); ?></span><i class="nav-caret" aria-hidden="true"></i></summary>
                 <div class="side-sub">
-                    <a class="<?php echo ($active === 'messages' && (!isset($_GET['mode']) || (string) $_GET['mode'] !== 'templates')) ? 'active' : ''; ?>" href="messages.php"><?php echo nav_side_ico('messages'); ?><?php echo e($isEn ? 'Send' : 'الإرسال'); ?></a>
-                    <a class="<?php echo ($active === 'messages' && isset($_GET['mode']) && (string) $_GET['mode'] === 'templates') ? 'active' : ''; ?>" href="messages.php?mode=templates"><?php echo nav_side_ico('messages'); ?><?php echo e($isEn ? 'Templates' : 'القوالب'); ?></a>
+                    <?php
+                    $msgNavMode = isset($_GET['mode']) ? (string) $_GET['mode'] : 'send';
+                    if (in_array($msgNavMode, array('debt', 'days', 'overdue'), true)) {
+                        $msgNavMode = 'filter';
+                    }
+                    $msgHere = ($active === 'messages');
+                    ?>
+                    <a class="<?php echo ($msgHere && ($msgNavMode === '' || $msgNavMode === 'send')) ? 'active' : ''; ?>" href="messages.php"><?php echo nav_side_ico('messages'); ?><?php echo e($isEn ? 'Messages' : 'الرسائل'); ?></a>
+                    <a class="<?php echo ($msgHere && $msgNavMode === 'log') ? 'active' : ''; ?>" href="messages.php?mode=log"><?php echo nav_side_ico('messages'); ?><?php echo e($isEn ? 'Log' : 'السجل'); ?></a>
+                    <a class="<?php echo ($msgHere && $msgNavMode === 'templates') ? 'active' : ''; ?>" href="messages.php?mode=templates"><?php echo nav_side_ico('messages'); ?><?php echo e($isEn ? 'Templates' : 'القوالب'); ?></a>
+                    <a class="<?php echo ($msgHere && $msgNavMode === 'filter') ? 'active' : ''; ?>" href="messages.php?mode=filter"><?php echo nav_side_ico('messages'); ?><?php echo e($isEn ? 'Filter' : 'فلترة'); ?></a>
+                    <?php if ($can('settings')): ?>
+                    <a class="<?php echo ($msgHere && $msgNavMode === 'schedule') ? 'active' : ''; ?>" href="messages.php?mode=schedule"><?php echo nav_side_ico('messages'); ?><?php echo e($isEn ? 'Schedule' : 'الجدول الدوري'); ?></a>
+                    <?php endif; ?>
                 </div>
             </details>
             <?php endif; ?>

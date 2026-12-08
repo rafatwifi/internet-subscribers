@@ -616,7 +616,15 @@ function createWaSession(sessionId) {
       return result;
     }
     try {
-      const result = await sock.sendMessage(jid, { text: String(message) }, { timeoutMs: 20000 });
+      let payload = message;
+      if (payload == null) payload = { text: '' };
+      if (typeof payload === 'string' || typeof payload === 'number') {
+        payload = { text: String(payload) };
+      } else if (typeof payload !== 'object' || Array.isArray(payload)) {
+        payload = { text: String(payload) };
+      }
+      const waitMs = payload.image ? 45000 : 20000;
+      const result = await sock.sendMessage(jid, payload, { timeoutMs: waitMs });
       return await confirmSend(result);
     } finally {
       detach();
@@ -736,6 +744,14 @@ function createWaSession(sessionId) {
     );
     sendChain = run.then(function () {}, function () {});
     return run;
+  }
+
+  function sendImageQueued(phone, imageBuf, caption) {
+    const content = {
+      image: imageBuf,
+      caption: caption != null ? String(caption) : ''
+    };
+    return sendTextQueued(phone, content);
   }
 
   async function checkNumber(phone) {
@@ -882,6 +898,7 @@ function createWaSession(sessionId) {
     startSocket: startSocket,
     hardLogout: hardLogout,
     sendTextQueued: sendTextQueued,
+    sendImageQueued: sendImageQueued,
     listGroups: listGroups,
     checkNumber: checkNumber,
     getStatus: getStatus,
@@ -902,7 +919,7 @@ function getOrCreateSession(sessionId) {
 }
 
 const app = express();
-app.use(express.json({ limit: '100kb' }));
+app.use(express.json({ limit: '4mb' }));
 app.use(function (req, res, next) {
   res.header('Access-Control-Allow-Origin', '*');
   res.header('Access-Control-Allow-Headers', 'Content-Type, X-Api-Key, X-Wa-Session');
@@ -964,10 +981,24 @@ app.get('/groups', checkKey, attachSession, async (req, res) => {
 app.post('/send', checkKey, attachSession, async (req, res) => {
   try {
     const body = req.body || {};
-    if (!body.phone || !body.message) {
-      return res.status(400).json({ success: false, error: 'phone and message required' });
+    if (!body.phone) {
+      return res.status(400).json({ success: false, error: 'phone required' });
     }
-    const result = await req.waSession.sendTextQueued(body.phone, body.message);
+    let result;
+    if (body.image_b64) {
+      const raw = String(body.image_b64).replace(/^data:image\/\w+;base64,/, '');
+      const buf = Buffer.from(raw, 'base64');
+      if (!buf.length) {
+        return res.status(400).json({ success: false, error: 'invalid image_b64' });
+      }
+      const caption = body.caption != null ? body.caption : (body.message != null ? body.message : '');
+      result = await req.waSession.sendImageQueued(body.phone, buf, caption);
+    } else {
+      if (body.message == null || body.message === '') {
+        return res.status(400).json({ success: false, error: 'phone and message required' });
+      }
+      result = await req.waSession.sendTextQueued(body.phone, body.message);
+    }
     res.json({ success: true, acked: true, session: req.waSessionId, result: slimSendResult(result) });
   } catch (err) {
     const msg = (err && err.message) ? err.message : String(err);

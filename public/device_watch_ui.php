@@ -348,17 +348,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     ->execute(array(':t' => $tid, ':u' => $uid));
                 $pref['active'] = 1;
             }
-            $watchMsg = device_watch_message($pdo, $uid, 'device_watch_new', device_watch_vars_from_row(array(
+            $varsNew = device_watch_vars_from_row(array(
                 'name' => $name,
                 'site' => $site,
                 'ip' => $ip,
                 'kind' => $kind,
-            ), $stateKey, date('Y-m-d H:i')));
+            ), $stateKey, date('Y-m-d H:i'));
+            $watchMsg = device_watch_message($pdo, $uid, 'device_watch_new', $varsNew);
             if ($watchMsg !== '') {
-                $sent = device_watch_notify($pdo, $config, $pref, $watchMsg, array(
+                $sent = device_watch_send_alert($pdo, $config, $pref, array(
+                    'tenant_id' => $tid,
+                    'user_id' => $uid,
+                    'name' => $name,
+                    'site' => $site,
+                    'ip' => $ip,
+                    'kind' => $kind,
                     'notify_phones' => $phoneJson,
                     'notify_groups' => $groupJson,
-                ));
+                ), 'device_watch_new', $varsNew);
             }
         }
         if ($isNewDev && $wantSend && $watchMsg !== '' && !$sent) {
@@ -673,6 +680,11 @@ render_header($isEn ? 'Watch & alerts' : 'مراقبة الأجهزة والإش
 .dw-grid{ display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; }
 .dw-grid label,.dw-note label{ display:block; font-size:11px; font-weight:800; margin-bottom:3px; }
 .dw-grid input,.dw-grid select,.dw-note input,.dw-note select{ width:100%; min-height:30px; border:1px solid #e2e8f0; border-radius:8px; padding:0 8px; font:inherit; font-size:12px; font-weight:700; box-sizing:border-box; background:#fff; }
+.dw-site-wrap{ position:relative; }
+.dw-site-sug{ position:absolute; z-index:40; inset-inline:0; top:calc(100% + 4px); max-height:220px; overflow:auto; background:#fff; border:1px solid #cbd5e1; border-radius:10px; box-shadow:0 10px 28px rgba(15,23,42,.14); display:none; }
+.dw-site-sug.is-open{ display:block; }
+.dw-site-sug button{ display:block; width:100%; border:0; background:transparent; text-align:start; padding:9px 12px; font:inherit; font-size:13px; font-weight:700; color:#0f172a; cursor:pointer; }
+.dw-site-sug button:hover,.dw-site-sug button.is-on{ background:#eff6ff; color:#1d4ed8; }
 .dw-acts button.dw-ops-btn,.dw-acts button.dw-del{ border:0; }
 .dw-note{ margin-top:10px; padding-top:8px; border-top:1px solid #e2e8f0; }
 .dw table{ width:100%; border-collapse:collapse; table-layout:fixed; }
@@ -816,7 +828,16 @@ a.name, button.name{ font-weight:800; color:#1d4ed8; background:none; border:0; 
                 </div>
                 <div>
                     <label><?php echo e($isEn ? 'Site' : 'السايت'); ?></label>
-                    <input name="site" value="<?php echo e($edit && isset($edit['site']) ? $edit['site'] : ''); ?>">
+                    <?php $siteHints = device_watch_known_sites($pdo, $tid, $uid); ?>
+                    <div class="dw-site-wrap">
+                        <input name="site" id="dwSite" autocomplete="off" list="dwSiteList" value="<?php echo e($edit && isset($edit['site']) ? $edit['site'] : ''); ?>" placeholder="<?php echo e($isEn ? 'Type to suggest sites' : 'اكتب لاقتراح السايت'); ?>">
+                        <datalist id="dwSiteList">
+                            <?php foreach ($siteHints as $hint): ?>
+                                <option value="<?php echo e($hint); ?>">
+                            <?php endforeach; ?>
+                        </datalist>
+                        <div class="dw-site-sug" id="dwSiteSug" hidden></div>
+                    </div>
                 </div>
                 <div>
                     <label>IP</label>
@@ -852,14 +873,16 @@ a.name, button.name{ font-weight:800; color:#1d4ed8; background:none; border:0; 
                     ?>" placeholder="1000">
                 </div>
                 <?php
-                $savedTargets = device_watch_target_list($pref);
-                $savedPhones = $edit ? device_watch_device_phones($edit) : array();
-                $deviceGroupSet = false;
-                if ($edit && array_key_exists('notify_groups', $edit) && $edit['notify_groups'] !== null && $edit['notify_groups'] !== '') {
-                    $ownGroups = json_decode((string) $edit['notify_groups'], true);
-                    if (is_array($ownGroups)) {
-                        $savedTargets = $ownGroups;
-                        $deviceGroupSet = true;
+                // جهاز جديد: بدون مستلم/كروب تلقائي — المستخدم يختار بنفسه
+                $savedTargets = array();
+                $savedPhones = array();
+                if ($edit) {
+                    $savedPhones = device_watch_device_phones($edit);
+                    if (array_key_exists('notify_groups', $edit) && $edit['notify_groups'] !== null && $edit['notify_groups'] !== '') {
+                        $ownGroups = json_decode((string) $edit['notify_groups'], true);
+                        if (is_array($ownGroups)) {
+                            $savedTargets = $ownGroups;
+                        }
                     }
                 }
                 $savedIds = array();
@@ -868,9 +891,6 @@ a.name, button.name{ font-weight:800; color:#1d4ed8; background:none; border:0; 
                         continue;
                     }
                     $savedIds[(string) $target['id']] = isset($target['name']) ? (string) $target['name'] : '';
-                }
-                if (!$deviceGroupSet && !$savedIds && !empty($pref['group_jid'])) {
-                    $savedIds[(string) $pref['group_jid']] = isset($pref['group_name']) ? (string) $pref['group_name'] : '';
                 }
                 $savedGroupHas = (bool) $savedIds;
                 $groupRows = $openOps ? device_watch_groups($config, device_watch_session_for($pdo, $uid), true) : array();
@@ -1334,6 +1354,97 @@ a.name, button.name{ font-weight:800; color:#1d4ed8; background:none; border:0; 
   if (personOn) personOn.addEventListener('change', syncRecv);
   if (groupOn) groupOn.addEventListener('change', syncRecv);
   syncRecv();
+  (function () {
+    var inp = document.getElementById('dwSite');
+    var box = document.getElementById('dwSiteSug');
+    if (!inp || !box) return;
+    var sites = <?php echo json_encode(array_values($siteHints), JSON_UNESCAPED_UNICODE); ?>;
+    if (!sites || !sites.length) return;
+    var active = -1;
+    function norm(s) {
+      return String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+    }
+    function closeSug() {
+      box.classList.remove('is-open');
+      box.hidden = true;
+      box.innerHTML = '';
+      active = -1;
+    }
+    function openSug(items) {
+      box.innerHTML = '';
+      active = -1;
+      if (!items.length) {
+        closeSug();
+        return;
+      }
+      items.slice(0, 12).forEach(function (name, idx) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = name;
+        btn.setAttribute('data-i', String(idx));
+        btn.addEventListener('mousedown', function (e) {
+          e.preventDefault();
+          inp.value = name;
+          closeSug();
+          inp.focus();
+        });
+        box.appendChild(btn);
+      });
+      box.hidden = false;
+      box.classList.add('is-open');
+    }
+    function filterSites() {
+      var q = norm(inp.value);
+      if (!q) {
+        closeSug();
+        return;
+      }
+      var word = q.split(' ')[0];
+      var hits = [];
+      sites.forEach(function (s) {
+        var n = norm(s);
+        if (n.indexOf(word) === 0 || n.indexOf(q) !== -1) hits.push(s);
+      });
+      hits.sort(function (a, b) {
+        var an = norm(a);
+        var bn = norm(b);
+        var as = an.indexOf(word) === 0 ? 0 : 1;
+        var bs = bn.indexOf(word) === 0 ? 0 : 1;
+        if (as !== bs) return as - bs;
+        return an.localeCompare(bn);
+      });
+      openSug(hits);
+    }
+    inp.addEventListener('input', filterSites);
+    inp.addEventListener('focus', filterSites);
+    inp.addEventListener('keydown', function (e) {
+      var buttons = box.querySelectorAll('button');
+      if (!buttons.length || box.hidden) return;
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        active = Math.min(buttons.length - 1, active + 1);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        active = Math.max(0, active - 1);
+      } else if (e.key === 'Enter' && active >= 0 && buttons[active]) {
+        e.preventDefault();
+        inp.value = buttons[active].textContent;
+        closeSug();
+        return;
+      } else if (e.key === 'Escape') {
+        closeSug();
+        return;
+      } else {
+        return;
+      }
+      Array.prototype.forEach.call(buttons, function (b, i) {
+        b.classList.toggle('is-on', i === active);
+      });
+    });
+    inp.addEventListener('blur', function () {
+      setTimeout(closeSug, 120);
+    });
+  })();
   var addPhone = document.getElementById('dwAddPhone');
   var phoneList = document.getElementById('dwPhoneList');
   function paintPhone(input, state) {
