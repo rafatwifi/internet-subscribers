@@ -1815,6 +1815,45 @@ function portal_setup_row($pdo, $userId = 0)
     }
 }
 
+function portal_setup_office_line($row)
+{
+    $brand = '';
+    $activity = '';
+    if (is_array($row)) {
+        $brand = isset($row['brand_name']) ? trim((string) $row['brand_name']) : '';
+        $activity = isset($row['activity_name']) ? trim((string) $row['activity_name']) : '';
+    }
+    if ($brand === '' && $activity === '') {
+        return '******';
+    }
+    if ($activity === '') {
+        return $brand;
+    }
+    if ($brand === '') {
+        return $activity;
+    }
+    if (preg_match('/^ل/u', $activity)) {
+        return $brand . ' ' . $activity;
+    }
+    if (preg_match('/^خدمات/u', $activity)) {
+        return $brand . ' ل' . $activity;
+    }
+    return $brand . "\n" . $activity;
+}
+
+function portal_setup_text_for_user($pdo, $userId, $text)
+{
+    $text = (string) $text;
+    if ($text === '' || !$pdo || (int) $userId <= 0 || !function_exists('portal_setup_row')) {
+        return $text;
+    }
+    $row = portal_setup_row($pdo, (int) $userId);
+    if (!$row) {
+        return $text;
+    }
+    return portal_setup_text_for_row($text, $row);
+}
+
 function portal_setup_text_for_row($text, $row)
 {
     $text = (string) $text;
@@ -1824,7 +1863,18 @@ function portal_setup_text_for_row($text, $row)
     $brand = isset($row['brand_name']) ? trim((string) $row['brand_name']) : '';
     $blank = '******';
     $company = ($brand !== '') ? $brand : $blank;
-    $text = str_replace(array('{company}', '{office}'), $company, $text);
+    $office = portal_setup_office_line($row);
+    $text = str_replace(array('{company}', '{office}'), array($company, $office), $text);
+    // الاسم الافتراضي القديم للبوابة يتبدّل باسم المكتب المسجّل للحساب
+    $text = str_replace(
+        array(
+            'شركة واي فاي لخدمات الإنترنت',
+            'شركة واي فاي لخدمات الانترنت',
+            'شركة واي فاي',
+        ),
+        array($office, $office, ($brand !== '' ? $brand : $office)),
+        $text
+    );
     $pan = preg_replace('/\D+/', '', isset($row['master_pan']) ? (string) $row['master_pan'] : '');
     $holder = isset($row['master_holder']) ? trim((string) $row['master_holder']) : '';
     $masterOn = !empty($row['master_on']) && $pan !== '';

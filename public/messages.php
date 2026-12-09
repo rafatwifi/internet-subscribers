@@ -110,22 +110,27 @@ if (isset($_GET['ajax']) && (string) $_GET['ajax'] === 'log_ring') {
     exit;
 }
 
-$mode = isset($_GET['mode']) ? (string) $_GET['mode'] : 'send';
-$filter = isset($_GET['filter']) ? (string) $_GET['filter'] : 'overdue';
+$mode = isset($_GET['mode']) ? (string) $_GET['mode'] : 'log';
+$filter = isset($_GET['filter']) ? (string) $_GET['filter'] : 'debt';
 // توافق مع الروابط القديمة: ?mode=debt|days|overdue
 if (in_array($mode, array('debt', 'days', 'overdue'), true)) {
     $filter = $mode;
     $mode = 'filter';
 }
-if (!in_array($mode, array('send', 'filter', 'log', 'templates', 'schedule'), true)) {
-    $mode = 'send';
+// صفحة الرسائل كانت نسخة من الفلترة
+if ($mode === 'send') {
+    $mode = 'filter';
+}
+if (!in_array($mode, array('filter', 'log', 'templates', 'schedule'), true)) {
+    $mode = 'log';
 }
 if ($mode === 'schedule' && (!function_exists('user_can') || !user_can('settings'))) {
-    $mode = 'send';
+    $mode = 'log';
 }
-if (!in_array($filter, array('debt', 'days', 'overdue'), true)) {
-    $filter = 'overdue';
+if ($filter === 'overdue' || !in_array($filter, array('debt', 'days'), true)) {
+    $filter = 'debt';
 }
+$filterRun = isset($_GET['run']) && (string) $_GET['run'] === '1';
 
 $logQ = isset($_GET['q']) ? trim((string) $_GET['q']) : '';
 $logType = isset($_GET['type']) ? trim((string) $_GET['type']) : '';
@@ -134,22 +139,32 @@ if ($logStatus !== '0' && $logStatus !== '1') {
     $logStatus = '';
 }
 $logPage = isset($_GET['page']) ? max(1, (int) $_GET['page']) : 1;
-$logSize = isset($_GET['n']) ? (string) $_GET['n'] : 'all';
-if ($logSize === '40') {
-    $logPerPage = 40;
-} elseif ($logSize === '100') {
-    $logPerPage = 100;
+$logSize = isset($_GET['n']) ? (string) $_GET['n'] : '15';
+$logShowAll = ($logSize === 'all');
+if ($logShowAll) {
+    $logPerPage = 100000;
 } else {
-    $logSize = 'all';
-    $logPerPage = 5000;
+    $logNum = (int) $logSize;
+    if (!in_array($logNum, array(15, 50, 100), true)) {
+        $logNum = 15;
+    }
+    $logSize = (string) $logNum;
+    $logPerPage = $logNum;
 }
 
-$daysMax = isset($_GET['days']) ? (int) $_GET['days'] : 7;
+$daysGiven = isset($_GET['days']);
+$daysMax = $daysGiven ? (int) $_GET['days'] : 7;
 if ($daysMax < 0) {
     $daysMax = 0;
 }
 
 $afterDays = unpaid_remind_after_days($config);
+if (!$daysGiven && $filter === 'overdue') {
+    $daysMax = $afterDays;
+}
+if (!$daysGiven && $filter === 'debt') {
+    $daysMax = 0;
+}
 
 $tplOn = function ($case, $fallbackKey) use ($config) {
     $key = function_exists('wa_case_template_key') ? wa_case_template_key($config, $case) : $fallbackKey;
@@ -391,7 +406,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     $modePost = post('mode', 'send');
-    $filterPost = post('filter', post('mode', 'overdue'));
+    $filterPost = post('filter', post('mode', 'debt'));
     if (in_array($modePost, array('debt', 'days', 'overdue'), true)) {
         $filterPost = $modePost;
         $modePost = 'filter';
@@ -399,8 +414,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($modePost !== 'filter') {
         $modePost = 'send';
     }
-    if (!in_array($filterPost, array('debt', 'days', 'overdue'), true)) {
-        $filterPost = 'overdue';
+    if ($filterPost === 'overdue' || !in_array($filterPost, array('debt', 'days'), true)) {
+        $filterPost = 'debt';
     }
     $mode = $modePost;
     $filter = $filterPost;
@@ -443,10 +458,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ? ($lang === 'en' ? 'Message text saved for this account' : 'تم حفظ نص الرسالة لهذا الحساب')
                 : ($lang === 'en' ? 'Save failed' : 'فشل الحفظ')
         );
-        $back = 'messages.php?mode=' . rawurlencode($mode) . '&filter=' . rawurlencode($filterPost);
-        if ($filterPost === 'days') {
-            $back .= '&days=' . (int) post('days', '7');
-        }
+        $back = 'messages.php?mode=' . rawurlencode($mode) . '&filter=' . rawurlencode($filterPost) . '&run=1&days=' . (int) post('days', '0');
         redirect($back);
     }
 
@@ -564,10 +576,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $msg .= ($lang === 'en' ? ' / Skipped: ' : ' / تخطي: ') . $skipped;
         }
         flash($failN > 0 && $okN === 0 ? 'error' : 'success', $msg);
-        $redir = 'messages.php?mode=' . rawurlencode($mode) . '&filter=' . rawurlencode($filter);
-        if ($filter === 'days') {
-            $redir .= '&days=' . (int) post('days', '7');
-        }
+        $redir = 'messages.php?mode=' . rawurlencode($mode) . '&filter=' . rawurlencode($filter) . '&run=1&days=' . (int) post('days', '0');
         redirect($redir);
     }
 
@@ -643,13 +652,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 usleep(350000);
             }
         } elseif ($filter === 'overdue') {
-            if (empty($config['unpaid_remind_enabled'])) {
-                flash('error', $lang === 'en'
-                    ? 'Enable “warn after N days” in Schedule settings first.'
-                    : 'فعّل «تنبيه بعد * يوم من التفعيل» من إعدادات الجدول الدوري أولاً.');
-                redirect('messages.php');
+            $afterDays = (int) post('days', (string) unpaid_remind_after_days($config));
+            if ($afterDays < 0) {
+                $afterDays = 0;
             }
-            $afterDays = unpaid_remind_after_days($config);
             foreach ($ids as $idRaw) {
                 $id = (int) $idRaw;
                 if ($id <= 0) {
@@ -917,10 +923,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
         flash($fail > 0 && $ok === 0 ? 'error' : 'success', $msg);
-        $redir = 'messages.php?mode=' . rawurlencode($mode) . '&filter=' . rawurlencode($filter);
-        if ($filter === 'days') {
-            $redir .= '&days=' . (int) post('days', '7');
-        }
+        $redir = 'messages.php?mode=' . rawurlencode($mode) . '&filter=' . rawurlencode($filter) . '&run=1&days=' . (int) post('days', '0');
         redirect($redir);
     }
 }
@@ -1090,7 +1093,7 @@ if ($mode === 'log') {
     $logResolvedMap = message_logs_resolved_map($pdo, $logRows);
 } elseif ($mode === 'templates') {
     $sTpl = settings_load();
-} elseif (($mode === 'send' || $mode === 'filter') && $filter === 'debt') {
+} elseif ($filterRun && ($mode === 'send' || $mode === 'filter') && $filter === 'debt') {
     $filtered = $pdo->query(
         "SELECT s.id, s.name, s.phone,
             d.debt_total, d.debt_count
@@ -1098,7 +1101,8 @@ if ($mode === 'log') {
          INNER JOIN (
             SELECT subscriber_id,
                    COALESCE(SUM(amount),0) AS debt_total,
-                   COUNT(*) AS debt_count
+                   COUNT(*) AS debt_count,
+                   MIN(created_at) AS oldest_at
             FROM invoices
             WHERE status = 'unpaid'
             GROUP BY subscriber_id
@@ -1111,10 +1115,11 @@ if ($mode === 'log') {
         if (function_exists('whatsapp_may_message_subscriber') && !whatsapp_may_message_subscriber($pdo, (int) $row['id'])) {
             continue;
         }
+        $row['_days_passed'] = !empty($row['oldest_at']) ? days_since_date($row['oldest_at']) : 0;
         $debtKept[] = $row;
     }
     $filtered = $debtKept;
-} elseif (($mode === 'send' || $mode === 'filter') && $filter === 'overdue') {
+} elseif ($filterRun && ($mode === 'send' || $mode === 'filter') && $filter === 'overdue') {
     $candidates = $pdo->query(
         "SELECT s.id, s.name, s.phone,
             d.debt_total, d.debt_count,
@@ -1144,7 +1149,7 @@ if ($mode === 'log') {
             continue;
         }
         $daysPassed = days_since_date($row['active_start']);
-        if ($daysPassed >= $afterDays) {
+        if ($daysPassed >= $daysMax) {
             $row['_days_passed'] = $daysPassed;
             $filtered[] = $row;
         }
@@ -1152,27 +1157,44 @@ if ($mode === 'log') {
     usort($filtered, function ($a, $b) {
         return (int) $b['_days_passed'] - (int) $a['_days_passed'];
     });
-} elseif (($mode === 'send' || $mode === 'filter') && $filter === 'days') {
+} elseif ($filterRun && ($mode === 'send' || $mode === 'filter') && $filter === 'days') {
     $seenSubIds = array();
-    // تحديث صامت لبيانات الانتهاء قبل العرض
-    if (function_exists('sas_maybe_background_sync')) {
-        try {
-            @sas_maybe_background_sync($pdo, $config, true);
-        } catch (Exception $e) {
-            // ignore
-        }
-    }
-    $sasCandidates = function_exists('sas_list_expiring_rows')
-        ? sas_list_expiring_rows($pdo, $daysMax, 3000)
-        : array();
-
+    $sasCandidates = array();
     $cacheWithExpire = 0;
     try {
-        $cacheWithExpire = (int) $pdo->query(
-            "SELECT COUNT(*) FROM sas_users_cache WHERE expire_at IS NOT NULL AND expire_at > '2000-01-01'"
-        )->fetchColumn();
+        $tidExp = function_exists('current_tenant_id') ? (int) current_tenant_id() : 0;
+        $scopeExp = $tidExp > 0 ? (' AND c.tenant_id = ' . $tidExp) : '';
+        $untilExp = (int) $daysMax;
+        if ($untilExp < 0) {
+            $untilExp = 0;
+        }
+        $gotExp = $pdo->query(
+            "SELECT c.username, c.display_name, c.phone AS sas_phone, c.profile_name, c.expire_at,
+                    c.local_subscriber_id, c.local_subscriber_id AS sub_id, c.enabled
+             FROM sas_users_cache c
+             WHERE c.enabled = 1
+               AND c.expire_at >= CURDATE()
+               AND c.expire_at < DATE_ADD(CURDATE(), INTERVAL " . ($untilExp + 1) . " DAY)"
+            . $scopeExp . "
+             ORDER BY c.expire_at ASC
+             LIMIT 400"
+        )->fetchAll();
+        if ($gotExp) {
+            $cacheWithExpire = count($gotExp);
+            foreach ($gotExp as $crow) {
+                $leftExp = function_exists('sas_remaining_days') ? sas_remaining_days($crow['expire_at']) : '';
+                if ($leftExp === '' || (int) $leftExp < 0 || (int) $leftExp > $untilExp) {
+                    continue;
+                }
+                $crow['_days'] = (int) $leftExp;
+                $crow['sub_name'] = '';
+                $crow['sub_phone'] = '';
+                $crow['agent_user_id'] = 0;
+                $sasCandidates[] = $crow;
+            }
+        }
     } catch (Exception $e) {
-        $cacheWithExpire = count($sasCandidates);
+        $sasCandidates = array();
     }
 
     $agentIdFilter = 0;
@@ -1242,7 +1264,9 @@ if ($mode === 'log') {
             '_pct' => (int) $info['pct'],
         );
     }
-    // احتياطي: اشتراكات محلية
+    // احتياطي فقط إذا كاش الانتهاء فاضي
+    $candidates = array();
+    if (!$sasCandidates) {
     try {
         $candidates = $pdo->query(
             "SELECT sub.*, s.name, s.phone
@@ -1270,6 +1294,7 @@ if ($mode === 'log') {
             $seenSubIds[$sid] = true;
         }
     }
+    }
     usort($filtered, function ($a, $b) {
         return (int) $a['_days'] - (int) $b['_days'];
     });
@@ -1294,6 +1319,32 @@ if ($mode === 'log') {
     }
 }
 
+$filtSize = isset($_GET['n']) ? (string) $_GET['n'] : '15';
+$filtShowAll = ($filtSize === 'all');
+if ($filtShowAll) {
+    $filtPerPage = 0;
+} else {
+    $filtNum = (int) $filtSize;
+    if (!in_array($filtNum, array(15, 50, 100), true)) {
+        $filtNum = 15;
+    }
+    $filtSize = (string) $filtNum;
+    $filtPerPage = $filtNum;
+}
+$filtPage = isset($_GET['page']) ? max(1, (int) $_GET['page']) : 1;
+$filtTotal = count($filtered);
+if ($filtShowAll) {
+    $filtPerPage = $filtTotal > 0 ? $filtTotal : 1;
+    $filtPages = 1;
+    $filtPage = 1;
+} else {
+    $filtPages = $filtTotal > 0 ? (int) ceil($filtTotal / $filtPerPage) : 1;
+    if ($filtPage > $filtPages) {
+        $filtPage = $filtPages;
+    }
+}
+$filteredPage = ($filterRun && $filtered) ? array_slice($filtered, ($filtPage - 1) * $filtPerPage, $filtPerPage) : array();
+
 $isEnMsg = ($lang === 'en');
 render_header(t('messages'), 'messages');
 $msgModes = array(
@@ -1309,7 +1360,6 @@ if (function_exists('user_can') && user_can('settings')) {
     );
 }
 $sendFilters = array(
-    'overdue' => array('label' => $isEnMsg ? 'Late payers' : 'المتأخرين بالتسديد', 'hint' => $isEnMsg ? 'Unpaid after activation' : 'دين بعد التفعيل'),
     'debt' => array('label' => t('msg_mode_debt'), 'hint' => $isEnMsg ? 'Everyone with debt' : 'عليهم دين'),
     'days' => array('label' => t('msg_mode_days'), 'hint' => $isEnMsg ? 'Expiring soon' : 'قرب الانتهاء'),
 );
@@ -1371,32 +1421,87 @@ $sendFilters = array(
         font-weight: 700;
         letter-spacing: 0.02em;
       }
+      .filt-sheet {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: stretch;
+        border: 1px solid #e2e8f0;
+        border-radius: 16px;
+        background: #fff;
+        overflow: hidden;
+      }
+      .filt-bulk { display: contents; }
+      .filt-find, .filt-acts {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+        margin: 0;
+        padding: 8px 12px;
+        background: #f8fafc;
+        border-bottom: 1px solid #e2e8f0;
+        min-height: 52px;
+        box-sizing: border-box;
+      }
+      .filt-find select, .filt-find input[type="number"] {
+        height: 34px;
+        border: 1px solid #cbd5e1;
+        border-radius: 10px;
+        padding: 0 8px;
+        font: inherit;
+        font-size: 13px;
+        font-weight: 700;
+        background: #fff;
+      }
+      .filt-find select { min-width: 180px; }
+      .filt-find input[type="number"] { width: 72px; }
+      .filt-days { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: 13px; font-weight: 800; color: #334155; }
+      .filt-days[hidden] { display: none !important; }
+      .filt-pager {
+        grid-column: 1 / -1;
+        margin: 0;
+        padding: 10px 12px 12px;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        direction: ltr;
+        background: #fff;
+      }
+      .filt-pager-pages, .filt-pager-sizes {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        background: #f7f9fb;
+        border: 1px solid #e6edf3;
+        border-radius: 10px;
+        padding: 3px;
+      }
+      .filt-pager .pager-n {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 28px;
+        height: 28px;
+        padding: 0 7px;
+        border-radius: 7px;
+        color: #7b8794;
+        font-size: 13px;
+        font-weight: 650;
+        text-decoration: none;
+      }
+      .filt-pager .pager-n:hover { color: #334155; background: #fff; }
+      .filt-pager .pager-n.is-on { background: #fff; color: #1e293b; box-shadow: 0 1px 2px rgba(15,23,42,.06); }
+      .filt-pager .pager-n.is-off { opacity: .28; pointer-events: none; }
+      .filt-count { margin: 0; font-weight: 800; color: #475569; white-space: nowrap; }
+      .filt-acts { justify-content: flex-end; }
+      .filt-sheet .msg-table-wrap { grid-column: 1 / -1; border: 0; border-radius: 0; }
+      @media (max-width: 860px) {
+        .filt-sheet { grid-template-columns: 1fr; }
+        .filt-acts { justify-content: flex-start; }
+      }
     </style>
-    <div class="msg-hero">
-        <div class="msg-hero-text">
-            <h2><?php echo e(t('messages')); ?></h2>
-            <p><?php echo e($isEnMsg
-                ? 'Messages, log, templates, filter, and schedule.'
-                : 'الرسائل، السجل، القوالب، الفلترة، والجدول الدوري.'); ?></p>
-        </div>
-        <nav class="msg-tabs" aria-label="<?php echo e($isEnMsg ? 'Message sections' : 'أقسام الرسائل'); ?>">
-            <?php foreach ($msgModes as $mk => $meta): ?>
-                <?php
-                $href = 'messages.php?mode=' . rawurlencode($mk);
-                if ($mk === 'send' || $mk === 'filter') {
-                    $href .= '&filter=' . rawurlencode($filter);
-                    if ($filter === 'days') {
-                        $href .= '&days=' . (int) $daysMax;
-                    }
-                }
-                ?>
-                <a class="msg-tab<?php echo $mode === $mk ? ' is-on' : ''; ?>" href="<?php echo e($href); ?>">
-                    <strong><?php echo e($meta['label']); ?></strong>
-                    <span><?php echo e($meta['hint']); ?></span>
-                </a>
-            <?php endforeach; ?>
-        </nav>
-    </div>
 
 <?php if ($mode === 'templates'): ?>
     <?php
@@ -1627,6 +1732,10 @@ $sendFilters = array(
         padding:12px 14px; min-height:52px;
       }
       .tpl-row > summary::-webkit-details-marker{ display:none; }
+      .tpl-row > summary::before{
+        content:"▾"; flex:0 0 auto; color:#94a3b8; font-size:12px; line-height:1;
+      }
+      .tpl-row[open] > summary::before{ content:"▴"; color:#0f766e; }
       .tpl-row-title{ flex:1 1 140px; min-width:0; font-size:14px; font-weight:800; color:#0f172a; }
       .tpl-row-hint{ display:none; width:100%; margin:0; color:#64748b; font-size:12px; font-weight:600; line-height:1.4; }
       .tpl-row[open] .tpl-row-hint{ display:block; padding:0 14px 8px; }
@@ -1841,10 +1950,7 @@ $sendFilters = array(
 <?php elseif ($mode === 'log'): ?>
 
     <?php
-    $logQs = '';
-    if ($logSize !== 'all') {
-        $logQs .= '&n=' . rawurlencode($logSize);
-    }
+    $logQs = '&n=' . rawurlencode($logSize);
     if ($logQ !== '') {
         $logQs .= '&q=' . rawurlencode($logQ);
     }
@@ -1855,10 +1961,12 @@ $sendFilters = array(
         $logQs .= '&status=' . rawurlencode($logStatus);
     }
     ?>
-    <form method="get" class="msg-toolbar">
+    <div class="log-sheet">
+    <form method="get" class="log-find">
         <input type="hidden" name="mode" value="log">
-        <input name="q" value="<?php echo e($logQ); ?>" placeholder="<?php echo e($isEnMsg ? 'Search message text, name, phone…' : 'بحث بنص الرسالة أو الاسم أو الرقم…'); ?>">
-        <select name="type">
+        <input type="hidden" name="n" value="<?php echo e($logSize); ?>">
+        <input name="q" value="<?php echo e($logQ); ?>" placeholder="<?php echo e($isEnMsg ? 'Search name, phone, or text' : 'بحث بالاسم أو الرقم أو النص'); ?>">
+        <select name="type" onchange="this.form.submit()">
             <option value=""><?php echo e($isEnMsg ? 'All types' : 'كل الأنواع'); ?></option>
             <option value="auto"<?php echo $logType === 'auto' ? ' selected' : ''; ?>><?php echo e($isEnMsg ? 'Automatic only' : 'التلقائي فقط'); ?></option>
             <option value="activation"<?php echo $logType === 'activation' ? ' selected' : ''; ?>><?php echo e($isEnMsg ? 'Activation' : 'تفعيل'); ?></option>
@@ -1871,7 +1979,7 @@ $sendFilters = array(
             <option value="card_payment"<?php echo $logType === 'card_payment' ? ' selected' : ''; ?>><?php echo e($isEnMsg ? 'Card payment' : 'تسديد كروت'); ?></option>
             <option value="card_return"<?php echo $logType === 'card_return' ? ' selected' : ''; ?>><?php echo e($isEnMsg ? 'Card return' : 'استرجاع كروت'); ?></option>
         </select>
-        <select name="status">
+        <select name="status" onchange="this.form.submit()">
             <option value=""><?php echo e($isEnMsg ? 'All statuses' : 'كل الحالات'); ?></option>
             <option value="1"<?php echo $logStatus === '1' ? ' selected' : ''; ?>><?php echo e($isEnMsg ? 'Sent' : 'تم'); ?></option>
             <option value="0"<?php echo $logStatus === '0' ? ' selected' : ''; ?>><?php echo e($isEnMsg ? 'Failed' : 'فشل'); ?></option>
@@ -1880,45 +1988,20 @@ $sendFilters = array(
         <?php if ($logQ !== '' || $logType !== '' || $logStatus !== ''): ?>
             <a class="btn ghost sm" href="messages.php?mode=log"><?php echo e(t('show_all')); ?></a>
         <?php endif; ?>
-        <span class="meta msg-count"><?php echo (int) $logTotal; ?> <?php echo e($isEnMsg ? 'messages' : 'رسالة'); ?></span>
-        <span class="meta msg-size">
-            <?php
-            $sizeLinks = array('all' => ($isEnMsg ? 'All' : 'الكل'), '100' => '100', '40' => '40');
-            foreach ($sizeLinks as $sk => $sl) {
-                $on = ($logSize === $sk);
-                $href = 'messages.php?mode=log' . ($sk === 'all' ? '' : '&n=' . rawurlencode($sk));
-                if ($logQ !== '') {
-                    $href .= '&q=' . rawurlencode($logQ);
-                }
-                if ($logType !== '') {
-                    $href .= '&type=' . rawurlencode($logType);
-                }
-                if ($logStatus === '0' || $logStatus === '1') {
-                    $href .= '&status=' . rawurlencode($logStatus);
-                }
-                echo $on
-                    ? '<strong>' . e($sl) . '</strong>'
-                    : '<a href="' . e($href) . '">' . e($sl) . '</a>';
-                echo ' ';
-            }
-            ?>
-        </span>
+        <span class="meta log-count"><?php echo (int) $logTotal; ?> <?php echo e($isEnMsg ? 'messages' : 'رسالة'); ?></span>
     </form>
-    <form method="post" id="msgLogBulkForm">
-        <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
-        <input type="hidden" name="action" id="logBulkAction" value="retry_log_bulk">
-        <input type="hidden" name="log_id" id="logRetryId" value="">
-        <input type="hidden" name="q" value="<?php echo e($logQ); ?>">
-        <input type="hidden" name="type" value="<?php echo e($logType); ?>">
-        <input type="hidden" name="status" value="<?php echo e($logStatus); ?>">
-        <input type="hidden" name="page" value="<?php echo (int) $logPage; ?>">
-        <p class="msg-live-note"><?php echo e($isEnMsg
-            ? 'Failed messages send themselves in the background when WhatsApp links again, the internet returns, or the subscriber gets a number. No number means no tries.'
-            : 'الرسائل الفاشلة تنرسل وحدها بالخلفية إذا رجع ربط الواتساب، أو رجع النت، أو صار للمشترك رقم. إذا ما عنده رقم ما نحاول.'); ?></p>
-        <div class="msg-bulk-bar">
-            <button class="btn secondary sm" type="submit" onclick="return logBulkGo('retry_log_bulk')"><?php echo e($isEnMsg ? 'Resend selected' : 'إعادة إرسال المحدد'); ?></button>
-            <button class="btn danger sm" type="submit" data-wait-label="<?php echo e($isEnMsg ? 'Deleting…' : 'جاري الحذف…'); ?>" onclick="return logBulkGo('delete_log_bulk')"><?php echo e($isEnMsg ? 'Delete selected' : 'حذف المحدد'); ?></button>
+    <form method="post" id="msgLogBulkForm" class="log-bulk">
+        <div class="log-acts">
+            <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
+            <input type="hidden" name="action" id="logBulkAction" value="retry_log_bulk">
+            <input type="hidden" name="log_id" id="logRetryId" value="">
+            <input type="hidden" name="q" value="<?php echo e($logQ); ?>">
+            <input type="hidden" name="type" value="<?php echo e($logType); ?>">
+            <input type="hidden" name="status" value="<?php echo e($logStatus); ?>">
+            <input type="hidden" name="page" value="<?php echo (int) $logPage; ?>">
             <span class="meta" id="logBulkCount">0 <?php echo e($isEnMsg ? 'selected' : 'محدد'); ?></span>
+            <button class="btn secondary sm" type="submit" onclick="return logBulkGo('retry_log_bulk')"><?php echo e($isEnMsg ? 'Resend' : 'إعادة إرسال'); ?></button>
+            <button class="btn danger sm" type="submit" data-wait-label="<?php echo e($isEnMsg ? 'Deleting…' : 'جاري الحذف…'); ?>" onclick="return logBulkGo('delete_log_bulk')"><?php echo e($isEnMsg ? 'Delete' : 'حذف'); ?></button>
         </div>
     <div class="table-wrap msg-table-wrap">
         <table class="table-compact log-table" id="msgLogTable">
@@ -2052,14 +2135,14 @@ $sendFilters = array(
                             <?php endif; ?>
                         <?php endif; ?>
                     </td>
-                    <td class="log-details msg-log-body" title="<?php echo e($bodyFull); ?>">
+                    <td class="log-details msg-log-body" data-full="<?php echo e($bodyFull); ?>" tabindex="0">
                         <div class="msg-log-clip"><?php echo e($bodyShort); ?></div>
                     </td>
                     <td class="acts-cell">
                         <?php if ($ok || (!$ok && !$resolved)): ?>
-                            <button class="link-act" type="submit" value="<?php echo (int) $row['id']; ?>" onclick="document.getElementById('logBulkAction').value='retry_log'; document.getElementById('logRetryId').value=this.value; var bf=document.getElementById('msgLogBulkForm'); if(bf) bf.setAttribute('data-no-wait','1');" title="<?php echo e($isEnMsg ? 'Resend' : 'إعادة إرسال'); ?>">↻</button>
+                            <button class="log-retry" type="submit" value="<?php echo (int) $row['id']; ?>" onclick="document.getElementById('logBulkAction').value='retry_log'; document.getElementById('logRetryId').value=this.value; var bf=document.getElementById('msgLogBulkForm'); if(bf) bf.setAttribute('data-no-wait','1');" title="<?php echo e($isEnMsg ? 'Resend' : 'إعادة إرسال'); ?>" aria-label="<?php echo e($isEnMsg ? 'Resend' : 'إعادة إرسال'); ?>">↻</button>
                         <?php elseif ($resolved): ?>
-                            <button class="link-act" type="submit" value="<?php echo (int) $row['id']; ?>" onclick="document.getElementById('logBulkAction').value='retry_log'; document.getElementById('logRetryId').value=this.value; var bf=document.getElementById('msgLogBulkForm'); if(bf) bf.setAttribute('data-no-wait','1');" title="<?php echo e($isEnMsg ? 'Resend' : 'إعادة إرسال'); ?>">↻</button>
+                            <button class="log-retry" type="submit" value="<?php echo (int) $row['id']; ?>" onclick="document.getElementById('logBulkAction').value='retry_log'; document.getElementById('logRetryId').value=this.value; var bf=document.getElementById('msgLogBulkForm'); if(bf) bf.setAttribute('data-no-wait','1');" title="<?php echo e($isEnMsg ? 'Resend' : 'إعادة إرسال'); ?>" aria-label="<?php echo e($isEnMsg ? 'Resend' : 'إعادة إرسال'); ?>">↻</button>
                             <span class="msg-resolved-arrow acts-resolved" title="<?php echo e($failText !== '' ? $failText : ($isEnMsg ? 'Failure reason is not stored' : 'ماكو سبب محفوظ')); ?>">→</span>
                         <?php endif; ?>
                     </td>
@@ -2069,17 +2152,133 @@ $sendFilters = array(
         </table>
     </div>
     </form>
-    <?php if ($logPages > 1): ?>
-        <div class="actions actions-tight" style="margin-top:10px">
-            <?php if ($logPage > 1): ?>
-                <a class="btn ghost sm" href="messages.php?mode=log&page=<?php echo (int) ($logPage - 1) . $logQs; ?>">‹</a>
-            <?php endif; ?>
-            <span class="meta" style="margin:0"><?php echo (int) $logPage; ?> / <?php echo (int) $logPages; ?></span>
-            <?php if ($logPage < $logPages): ?>
-                <a class="btn ghost sm" href="messages.php?mode=log&page=<?php echo (int) ($logPage + 1) . $logQs; ?>">›</a>
+    <?php if ($logTotal > 0): ?>
+        <?php
+        $logBase = 'messages.php?mode=log' . $logQs;
+        $logSizeBase = 'messages.php?mode=log';
+        if ($logQ !== '') {
+            $logSizeBase .= '&q=' . rawurlencode($logQ);
+        }
+        if ($logType !== '') {
+            $logSizeBase .= '&type=' . rawurlencode($logType);
+        }
+        if ($logStatus !== '') {
+            $logSizeBase .= '&status=' . rawurlencode($logStatus);
+        }
+        $logWin = 5;
+        $logWinStart = $logPage - 2;
+        if ($logWinStart < 1) {
+            $logWinStart = 1;
+        }
+        $logWinEnd = $logWinStart + $logWin - 1;
+        if ($logWinEnd > $logPages) {
+            $logWinEnd = $logPages;
+            $logWinStart = $logWinEnd - $logWin + 1;
+            if ($logWinStart < 1) {
+                $logWinStart = 1;
+            }
+        }
+        $logPrev = $logPage > 1 ? $logPage - 1 : 1;
+        $logNext = $logPage < $logPages ? $logPage + 1 : $logPages;
+        ?>
+        <div class="filt-pager">
+            <div class="filt-pager-sizes">
+                <?php foreach (array('15', '50', '100') as $sz): ?>
+                    <a class="pager-n<?php echo (!$logShowAll && $logSize === $sz) ? ' is-on' : ''; ?>" href="<?php echo e($logSizeBase . '&n=' . $sz); ?>"><?php echo e($sz); ?></a>
+                <?php endforeach; ?>
+                <a class="pager-n<?php echo $logShowAll ? ' is-on' : ''; ?>" href="<?php echo e($logSizeBase . '&n=all'); ?>"><?php echo e($isEnMsg ? 'All' : 'الكل'); ?></a>
+            </div>
+            <?php if ($logPages > 1): ?>
+            <div class="filt-pager-pages">
+                <?php if ($logPage > 1): ?>
+                    <a class="pager-n" href="<?php echo e($logBase . '&page=1'); ?>">&laquo;</a>
+                    <a class="pager-n" href="<?php echo e($logBase . '&page=' . (int) $logPrev); ?>">&lsaquo;</a>
+                <?php else: ?>
+                    <span class="pager-n is-off">&laquo;</span>
+                    <span class="pager-n is-off">&lsaquo;</span>
+                <?php endif; ?>
+                <?php for ($p = $logWinStart; $p <= $logWinEnd; $p++): ?>
+                    <a class="pager-n<?php echo $p === $logPage ? ' is-on' : ''; ?>" href="<?php echo e($logBase . '&page=' . (int) $p); ?>"><?php echo (int) $p; ?></a>
+                <?php endfor; ?>
+                <?php if ($logPage < $logPages): ?>
+                    <a class="pager-n" href="<?php echo e($logBase . '&page=' . (int) $logNext); ?>">&rsaquo;</a>
+                    <a class="pager-n" href="<?php echo e($logBase . '&page=' . (int) $logPages); ?>">&raquo;</a>
+                <?php else: ?>
+                    <span class="pager-n is-off">&rsaquo;</span>
+                    <span class="pager-n is-off">&raquo;</span>
+                <?php endif; ?>
+            </div>
             <?php endif; ?>
         </div>
     <?php endif; ?>
+    </div>
+    <div id="logBodyPop" class="log-body-pop" hidden></div>
+    <script>
+    (function () {
+      var pop = document.getElementById('logBodyPop');
+      var table = document.getElementById('msgLogTable');
+      if (!pop || !table) return;
+      var fine = window.matchMedia && window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+      var openCell = null;
+      var overPop = false;
+      function hide() {
+        pop.hidden = true;
+        openCell = null;
+      }
+      function show(cell) {
+        var full = cell.getAttribute('data-full') || '';
+        if (!full) return;
+        pop.textContent = full;
+        pop.hidden = false;
+        openCell = cell;
+        pop.classList.remove('is-sheet');
+        var r = cell.getBoundingClientRect();
+        var width = Math.min(440, window.innerWidth - 16);
+        pop.style.width = width + 'px';
+        var left = r.left;
+        if (left + width > window.innerWidth - 8) left = window.innerWidth - width - 8;
+        if (left < 8) left = 8;
+        var top = r.bottom + 6;
+        pop.style.left = left + 'px';
+        pop.style.top = top + 'px';
+        pop.style.bottom = 'auto';
+        var h = pop.offsetHeight;
+        if (top + h > window.innerHeight - 8 && r.top - h - 6 > 8) {
+          pop.style.top = (r.top - h - 6) + 'px';
+        }
+      }
+      table.addEventListener('click', function (e) {
+        if (fine) return;
+        var cell = e.target && e.target.closest ? e.target.closest('.msg-log-body') : null;
+        if (!cell) return;
+        e.preventDefault();
+        if (openCell === cell) hide();
+        else show(cell);
+      });
+      if (fine) {
+        table.addEventListener('mouseover', function (e) {
+          var cell = e.target && e.target.closest ? e.target.closest('.msg-log-body') : null;
+          if (!cell || cell === openCell) return;
+          show(cell);
+        });
+        table.addEventListener('mouseout', function (e) {
+          var cell = e.target && e.target.closest ? e.target.closest('.msg-log-body') : null;
+          if (!cell) return;
+          var to = e.relatedTarget;
+          if (to && (cell.contains(to) || pop.contains(to))) return;
+          setTimeout(function () { if (!overPop && openCell === cell) hide(); }, 120);
+        });
+        pop.addEventListener('mouseenter', function () { overPop = true; });
+        pop.addEventListener('mouseleave', function () { overPop = false; hide(); });
+      }
+      document.addEventListener('click', function (e) {
+        if (!openCell) return;
+        if (pop.contains(e.target)) return;
+        if (e.target.closest && e.target.closest('.msg-log-body')) return;
+        hide();
+      });
+    })();
+    </script>
     <form method="post" id="msgLogDeleteForm" style="display:none" data-wait-label="<?php echo e($isEnMsg ? 'Deleting…' : 'جاري الحذف…'); ?>">
         <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
         <input type="hidden" name="action" value="delete_log">
@@ -2121,7 +2320,7 @@ $sendFilters = array(
         #msgLogTable .log-col-phone { width: 132px; }
         #msgLogTable .log-col-type { width: 108px; }
         #msgLogTable .log-col-status { width: 156px; }
-        #msgLogTable .log-col-act { width: 44px; }
+        #msgLogTable .log-col-act { width: 56px; }
         #msgLogTable th,
         #msgLogTable td {
           vertical-align: middle;
@@ -2129,6 +2328,10 @@ $sendFilters = array(
           white-space: nowrap;
           overflow: hidden;
           text-overflow: ellipsis;
+        }
+        #msgLogTable td.acts-cell {
+          overflow: visible;
+          text-align: center;
         }
         #msgLogTable .msg-log-clip {
           display: block;
@@ -2158,6 +2361,60 @@ $sendFilters = array(
         #msgLogTable .msg-st-line { height: 28px; }
       }
       #msgLogTable tr.row-msg-fail { cursor: context-menu; }
+      .log-sheet {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: stretch;
+        border: 1px solid #e2e8f0;
+        border-radius: 16px;
+        background: #fff;
+        overflow: hidden;
+      }
+      .log-bulk { display: contents; }
+      .log-find, .log-acts {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+        margin: 0;
+        padding: 8px 12px;
+        background: #f8fafc;
+        border-bottom: 1px solid #e2e8f0;
+        min-height: 52px;
+        box-sizing: border-box;
+      }
+      .log-find input[name="q"] {
+        flex: 1 1 180px;
+        min-width: 140px;
+        height: 34px;
+        border: 1px solid #cbd5e1;
+        border-radius: 10px;
+        padding: 0 10px;
+        font: inherit;
+        font-size: 13px;
+        font-weight: 650;
+        background: #fff;
+      }
+      .log-find select {
+        height: 34px;
+        max-width: 168px;
+        border: 1px solid #cbd5e1;
+        border-radius: 10px;
+        padding: 0 8px;
+        font: inherit;
+        font-size: 13px;
+        font-weight: 700;
+        background: #fff;
+      }
+      .log-count { margin: 0; font-weight: 800; color: #475569; white-space: nowrap; }
+      .log-acts { justify-content: flex-end; }
+      .log-sheet .msg-table-wrap,
+      .log-sheet .filt-pager { grid-column: 1 / -1; }
+      .log-sheet .msg-table-wrap { border: 0; border-radius: 0; }
+      @media (max-width: 860px) {
+        .log-sheet { grid-template-columns: 1fr; }
+        .log-acts { justify-content: flex-start; border-top: 0; }
+      }
       .msg-bulk-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 10px; }
       #msgLogTable .sub-check-cell { width: 36px; text-align: center; }
       .msg-from-line { margin-top: 3px; font-size: 11px; font-weight: 700; color: #0f766e; direction: ltr; text-align: start; }
@@ -2186,6 +2443,46 @@ $sendFilters = array(
         text-overflow: ellipsis;
         line-height: 1.4;
         max-height: none;
+        cursor: pointer;
+      }
+      #msgLogTable .log-retry {
+        width: 32px;
+        height: 32px;
+        margin: 0;
+        padding: 0;
+        border-radius: 999px;
+        border: 1px solid #cbd5e1;
+        background: #fff;
+        color: #0f766e;
+        font-size: 16px;
+        line-height: 1;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+      }
+      #msgLogTable .log-retry:hover { background: #ecfdf5; border-color: #6ee7b7; }
+      .log-body-pop {
+        position: fixed;
+        z-index: 100060;
+        max-width: min(440px, calc(100vw - 24px));
+        max-height: 46vh;
+        overflow: auto;
+        margin: 0;
+        padding: 14px 16px;
+        border-radius: 16px;
+        background: #fff;
+        color: #0f172a;
+        border: 1px solid #e2e8f0;
+        box-shadow: 0 18px 40px rgba(15,23,42,.18);
+        font-size: 14px;
+        font-weight: 650;
+        line-height: 1.6;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      .log-body-pop.is-sheet {
+        max-width: calc(100vw - 16px);
       }
       @media (max-width: 640px) {
         .msg-live { font-size: 11px; gap: 4px; }
@@ -2207,8 +2504,7 @@ $sendFilters = array(
             "chk type status"
             "chk when phone"
             "name name name"
-            "body body body"
-            "act act act";
+            "body body act";
           gap: 2px 8px;
           padding: 8px 10px;
           border-bottom: 1px solid #e8eef5;
@@ -2242,9 +2538,15 @@ $sendFilters = array(
           overflow: hidden;
           text-overflow: ellipsis;
         }
-        #msgLogTable td.msg-log-body { grid-area: body; }
-        #msgLogTable td.acts-cell { grid-area: act; }
+        #msgLogTable td.msg-log-body { grid-area: body; align-self: center; }
+        #msgLogTable td.acts-cell {
+          grid-area: act;
+          align-self: center;
+          justify-self: end;
+          overflow: visible;
+        }
         #msgLogTable td.acts-cell:not(:has(button)) { display: none; }
+        #msgLogTable .log-retry { width: 36px; height: 36px; }
         #msgLogTable .msg-fail-why { max-width: none; }
       }
       .msg-st-line { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; vertical-align: middle; }
@@ -2417,85 +2719,48 @@ $sendFilters = array(
 
 <?php else: ?>
 
-    <div class="msg-bulk-intro">
-        <form method="get" class="msg-toolbar">
-            <input type="hidden" name="mode" value="<?php echo e($mode === 'filter' ? 'filter' : 'send'); ?>">
-            <label class="msg-inline-lab">
-                <span><?php echo e($isEnMsg ? 'Filter' : 'فلترة'); ?></span>
-                <select name="filter" onchange="this.form.submit()">
-                    <?php foreach ($sendFilters as $fk => $fmeta): ?>
-                        <option value="<?php echo e($fk); ?>"<?php echo $filter === $fk ? ' selected' : ''; ?>><?php echo e($fmeta['label']); ?></option>
-                    <?php endforeach; ?>
-                </select>
-            </label>
-            <?php if ($filter === 'days'): ?>
-            <label class="msg-inline-lab">
-                <span><?php echo e(t('filter_days')); ?></span>
-                <input type="number" min="0" name="days" value="<?php echo (int) $daysMax; ?>">
-            </label>
-            <button class="btn sm" type="submit"><?php echo e(t('show')); ?></button>
-            <?php endif; ?>
-            <span class="meta msg-count"><?php echo count($filtered); ?> <?php echo e($isEnMsg ? 'people' : 'مشترك'); ?></span>
-        </form>
-    <?php if ($filter === 'days'): ?>
-        <p class="meta" style="margin-top:0"><?php echo e($isEnMsg ? 'Subscribers nearing expiry.' : 'المشتركون قرب انتهاء الاشتراك.'); ?></p>
-    <?php elseif ($filter === 'overdue'): ?>
-        <p class="meta">
-            <?php echo e($isEnMsg
-                ? ('Active + unpaid for ' . $afterDays . '+ days. Edit days/text in Templates.')
-                : ('مفعّل وعليه دين ومضى ' . $afterDays . '+ يوم. الأيام والنص من القوالب.')); ?>
-            · <strong><?php echo count($filtered); ?></strong>
-        </p>
-    <?php else: ?>
-        <p class="meta">
-            <?php echo e($isEnMsg
-                ? 'Everyone with unpaid debt. Uncheck to exclude.'
-                : 'كل من عليه دين. شيل الجك بوكس للاستثناء.'); ?>
-            · <strong><?php echo count($filtered); ?></strong>
-        </p>
-    <?php endif; ?>
-    </div>
-
-    <form method="post" id="bulkMsgForm" class="msg-bulk-form">
-        <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
-        <input type="hidden" name="action" value="send" id="bulkMsgAction">
+    <div class="filt-sheet">
+    <form method="get" class="filt-find" id="filtFind">
         <input type="hidden" name="mode" value="<?php echo e($mode === 'filter' ? 'filter' : 'send'); ?>">
-        <input type="hidden" name="filter" value="<?php echo e($filter); ?>">
-        <?php if ($filter === 'days'): ?>
-            <input type="hidden" name="days" value="<?php echo (int) $daysMax; ?>">
+        <input type="hidden" name="run" value="1">
+        <select name="filter" id="filtPick">
+            <?php foreach ($sendFilters as $fk => $fmeta): ?>
+                <option value="<?php echo e($fk); ?>"<?php echo $filter === $fk ? ' selected' : ''; ?>><?php echo e($fmeta['label']); ?></option>
+            <?php endforeach; ?>
+        </select>
+        <label class="filt-days" id="filtDays"<?php echo $filter === 'days' ? '' : ' hidden'; ?>>
+            <span><?php echo e($isEnMsg ? 'Days' : 'أيام'); ?></span>
+            <input type="number" min="0" name="days" value="<?php echo (int) $daysMax; ?>">
+        </label>
+        <button class="btn sm" type="submit"><?php echo e($isEnMsg ? 'Search' : 'بحث'); ?></button>
+        <?php if ($filterRun): ?>
+            <span class="filt-count"><?php echo (int) $filtTotal; ?> <?php echo e($isEnMsg ? 'people' : 'مشترك'); ?></span>
         <?php endif; ?>
-        <div class="msg-compose panel">
-            <label>
-                <?php echo e($isEnMsg ? 'Message' : 'نص الرسالة'); ?>
-                <?php if ($filter === 'debt'): ?>
-                    <span class="tpl-case-vars">({name} {debt} {amount} {month})</span>
-                <?php elseif ($filter === 'overdue'): ?>
-                    <span class="tpl-case-vars">({name} {days_passed} {debt} {package})</span>
-                <?php else: ?>
-                    <span class="tpl-case-vars">({name} {days} {package} {from} {to} {debt})</span>
-                <?php endif; ?>
-            </label>
-            <textarea name="msg" rows="4" class="msg-textarea-compact" id="bulkMsgText"><?php echo e($previewMsg); ?></textarea>
-            <div class="msg-compose-bar">
-                <button class="btn sm" type="submit"
-                    onclick="document.getElementById('bulkMsgAction').value='save_msg';"><?php echo e($isEnMsg ? 'Save text' : 'حفظ النص'); ?></button>
-                <button class="btn ghost sm" type="button" id="selAllMsg"><?php echo e(t('select_all')); ?></button>
-                <button class="btn ghost sm" type="button" id="selNoneMsg"><?php echo e(t('select_none')); ?></button>
-                <button class="btn secondary sm" type="submit" id="sendBulkBtn"
-                    onclick="document.getElementById('bulkMsgAction').value='send'; return confirm(<?php echo json_encode($isEnMsg
-                        ? 'Send WhatsApp to selected people only?'
-                        : 'إرسال واتساب للمحددين فقط؟'); ?>);">
-                    <?php echo e(t('send_selected')); ?> (<span id="selCount"><?php echo count($filtered); ?></span>)
-                </button>
-                <button class="btn danger sm" type="submit" id="disableBulkBtn"
-                    onclick="document.getElementById('bulkMsgAction').value='disable_users'; return confirm(<?php echo json_encode($isEnMsg
-                        ? 'Disable selected users on SAS?'
-                        : 'إيقاف اليوزرات المحددين على الساس؟'); ?>);">
-                    <?php echo e($isEnMsg ? 'Disable selected' : 'إيقاف المحددين'); ?>
-                </button>
-            </div>
+    </form>
+    <form method="post" id="bulkMsgForm" class="filt-bulk">
+        <div class="filt-acts">
+            <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
+            <input type="hidden" name="action" value="send" id="bulkMsgAction">
+            <input type="hidden" name="mode" value="<?php echo e($mode === 'filter' ? 'filter' : 'send'); ?>">
+            <input type="hidden" name="filter" value="<?php echo e($filter); ?>">
+            <input type="hidden" name="msg" value="<?php echo e($previewMsg); ?>">
+            <input type="hidden" name="days" value="<?php echo (int) $daysMax; ?>">
+            <span class="meta"><span id="selCount"><?php echo $filterRun ? count($filtered) : 0; ?></span> <?php echo e($isEnMsg ? 'selected' : 'محدد'); ?></span>
+            <button class="btn ghost sm" type="button" id="selAllMsg"><?php echo e(t('select_all')); ?></button>
+            <button class="btn ghost sm" type="button" id="selNoneMsg"><?php echo e(t('select_none')); ?></button>
+            <button class="btn secondary sm" type="submit" id="sendBulkBtn"
+                onclick="document.getElementById('bulkMsgAction').value='send'; return confirm(<?php echo json_encode($isEnMsg
+                    ? 'Send WhatsApp to selected people only?'
+                    : 'إرسال واتساب للمحددين فقط؟'); ?>);">
+                <?php echo e($isEnMsg ? 'Send' : 'إرسال'); ?>
+            </button>
+            <button class="btn danger sm" type="submit" id="disableBulkBtn"
+                onclick="document.getElementById('bulkMsgAction').value='disable_users'; return confirm(<?php echo json_encode($isEnMsg
+                    ? 'Disable selected users on SAS?'
+                    : 'إيقاف اليوزرات المحددين على الساس؟'); ?>);">
+                <?php echo e($isEnMsg ? 'Disable' : 'إيقاف'); ?>
+            </button>
         </div>
-
         <div class="table-wrap msg-table-wrap">
             <table class="table-compact" id="msgBulkTable">
                 <thead>
@@ -2506,6 +2771,7 @@ $sendFilters = array(
                     <?php if ($filter === 'debt'): ?>
                         <th><?php echo e(t('debts_total')); ?></th>
                         <th><?php echo e($isEnMsg ? 'Items' : 'عدد الديون'); ?></th>
+                        <th><?php echo e($isEnMsg ? 'Days' : 'مضى (يوم)'); ?></th>
                     <?php elseif ($filter === 'overdue'): ?>
                         <th><?php echo e(t('package')); ?></th>
                         <th><?php echo e($isEnMsg ? 'Activated' : 'تاريخ التفعيل'); ?></th>
@@ -2519,10 +2785,12 @@ $sendFilters = array(
                 </tr>
                 </thead>
                 <tbody>
-                <?php if (!$filtered): ?>
+                <?php if (!$filterRun): ?>
+                    <tr><td colspan="6" class="msg-empty"><?php echo e($isEnMsg ? 'Pick a filter, then press Search.' : 'اختر الفلتر ثم اضغط بحث.'); ?></td></tr>
+                <?php elseif (!$filtered): ?>
                     <tr><td colspan="6" class="msg-empty"><?php echo e($daysEmptyHint !== '' ? $daysEmptyHint : ($isEnMsg ? 'No results' : 'لا توجد نتائج')); ?></td></tr>
                 <?php endif; ?>
-                <?php foreach ($filtered as $row): ?>
+                <?php foreach ($filteredPage as $row): ?>
                     <?php
                     $chkId = ($filter === 'days' && isset($row['subscriber_id']))
                         ? (int) $row['subscriber_id']
@@ -2556,6 +2824,7 @@ $sendFilters = array(
                         <?php if ($filter === 'debt'): ?>
                             <td><strong><?php echo e(money_format_iqd($row['debt_total'], $config['currency'])); ?></strong></td>
                             <td><?php echo (int) $row['debt_count']; ?></td>
+                            <td><strong><?php echo (int) (isset($row['_days_passed']) ? $row['_days_passed'] : 0); ?></strong></td>
                         <?php elseif ($filter === 'overdue'): ?>
                             <td><?php echo e(!empty($row['active_service']) ? $row['active_service'] : '-'); ?></td>
                             <td><?php echo e($row['active_start']); ?></td>
@@ -2577,8 +2846,73 @@ $sendFilters = array(
             </table>
         </div>
     </form>
+    <?php if ($filterRun && $filtTotal > 0): ?>
+        <?php
+        $filtBase = 'messages.php?mode=' . rawurlencode($mode === 'filter' ? 'filter' : 'send')
+            . '&filter=' . rawurlencode($filter)
+            . '&run=1&days=' . (int) $daysMax
+            . '&n=' . rawurlencode($filtSize);
+        $win = 5;
+        $winStart = $filtPage - 2;
+        if ($winStart < 1) {
+            $winStart = 1;
+        }
+        $winEnd = $winStart + $win - 1;
+        if ($winEnd > $filtPages) {
+            $winEnd = $filtPages;
+            $winStart = $winEnd - $win + 1;
+            if ($winStart < 1) {
+                $winStart = 1;
+            }
+        }
+        $prevPage = $filtPage > 1 ? $filtPage - 1 : 1;
+        $nextPage = $filtPage < $filtPages ? $filtPage + 1 : $filtPages;
+        $sizeBase = 'messages.php?mode=' . rawurlencode($mode === 'filter' ? 'filter' : 'send')
+            . '&filter=' . rawurlencode($filter)
+            . '&run=1&days=' . (int) $daysMax;
+        ?>
+        <div class="filt-pager">
+            <div class="filt-pager-sizes">
+                <?php foreach (array('15', '50', '100') as $sz): ?>
+                    <a class="pager-n<?php echo (!$filtShowAll && $filtSize === $sz) ? ' is-on' : ''; ?>" href="<?php echo e($sizeBase . '&n=' . $sz); ?>"><?php echo e($sz); ?></a>
+                <?php endforeach; ?>
+                <a class="pager-n<?php echo $filtShowAll ? ' is-on' : ''; ?>" href="<?php echo e($sizeBase . '&n=all'); ?>"><?php echo e($isEnMsg ? 'All' : 'الكل'); ?></a>
+            </div>
+            <?php if ($filtPages > 1): ?>
+            <div class="filt-pager-pages">
+                <?php if ($filtPage > 1): ?>
+                    <a class="pager-n" href="<?php echo e($filtBase . '&page=1'); ?>">&laquo;</a>
+                    <a class="pager-n" href="<?php echo e($filtBase . '&page=' . $prevPage); ?>">&lsaquo;</a>
+                <?php else: ?>
+                    <span class="pager-n is-off">&laquo;</span>
+                    <span class="pager-n is-off">&lsaquo;</span>
+                <?php endif; ?>
+                <?php for ($p = $winStart; $p <= $winEnd; $p++): ?>
+                    <a class="pager-n<?php echo $p === $filtPage ? ' is-on' : ''; ?>" href="<?php echo e($filtBase . '&page=' . $p); ?>"><?php echo $p; ?></a>
+                <?php endfor; ?>
+                <?php if ($filtPage < $filtPages): ?>
+                    <a class="pager-n" href="<?php echo e($filtBase . '&page=' . $nextPage); ?>">&rsaquo;</a>
+                    <a class="pager-n" href="<?php echo e($filtBase . '&page=' . $filtPages); ?>">&raquo;</a>
+                <?php else: ?>
+                    <span class="pager-n is-off">&rsaquo;</span>
+                    <span class="pager-n is-off">&raquo;</span>
+                <?php endif; ?>
+            </div>
+            <?php endif; ?>
+        </div>
+    <?php endif; ?>
+    </div>
 <script>
 (function () {
+  var pick = document.getElementById('filtPick');
+  var days = document.getElementById('filtDays');
+  function syncDays() {
+    if (!pick || !days) return;
+    if (pick.value === 'days') days.removeAttribute('hidden');
+    else days.setAttribute('hidden', 'hidden');
+  }
+  if (pick) pick.addEventListener('change', syncDays);
+  syncDays();
   var all = document.getElementById('checkAllMsg');
   var btnAll = document.getElementById('selAllMsg');
   var btnNone = document.getElementById('selNoneMsg');

@@ -125,6 +125,9 @@ try {
     if (isset($pdo, $config)) {
         require_once __DIR__ . '/../includes/device_watch.php';
         device_watch_cron_slice($pdo, $config);
+        require_once __DIR__ . '/../includes/cpe_check.php';
+        require_once __DIR__ . '/../includes/devices.php';
+        cpe_check_slice($pdo, $config, 40);
     }
 } catch (Exception $eDw) {
 }

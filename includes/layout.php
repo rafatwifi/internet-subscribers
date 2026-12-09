@@ -1008,6 +1008,41 @@ function render_header($title, $active = '', $subtitle = '', $titleAfter = '', $
           font-weight: 700;
           color: rgba(248,250,252,0.72);
         }
+        .side-drop > summary:has(> a.side-drop-go) {
+          padding: 0;
+          gap: 0;
+        }
+        .side-links a.side-drop-go {
+          display: flex;
+          align-items: center;
+          justify-content: flex-start;
+          gap: 10px;
+          width: 100%;
+          min-height: 42px;
+          margin: 0;
+          padding: 10px 14px;
+          border: 1px solid transparent;
+          border-radius: 10px;
+          background: transparent;
+          box-shadow: none;
+          color: inherit;
+          font-size: 13.5px;
+          font-weight: 700;
+          text-decoration: none;
+          text-align: start;
+        }
+        .side-links a.side-drop-go:hover,
+        .side-links a.side-drop-go.active {
+          background: transparent;
+          border-color: transparent;
+          box-shadow: none;
+          color: inherit;
+        }
+        .side-drop summary:hover {
+          background: rgba(255,255,255,0.06);
+          color: #fff;
+        }
+        .side-drop summary:hover .nav-ico { color: #e2e8f0; }
         .side-drop summary::-webkit-details-marker { display: none; }
         .side-drop summary .nav-caret {
           margin-inline-start: auto;
@@ -1021,6 +1056,7 @@ function render_header($title, $active = '', $subtitle = '', $titleAfter = '', $
         .side-drop[open] summary .nav-caret { transform: rotate(-135deg); margin-top: 4px; }
         .side-drop.is-on > summary,
         .side-drop[open] > summary { color: #fff; }
+        .side-drop:not([open]) > .side-sub { display: none; }
         .side-sub { display: flex; flex-direction: column; gap: 2px; padding: 0 8px 8px; }
         .side-sub a { min-height: 36px; font-size: 13px; padding: 8px 12px; }
         body.theme-classic .side-drop summary { color: #b8c7ce; }
@@ -1420,19 +1456,18 @@ if ($infoMissing):
             <?php endif; ?>
             <?php if ($showMsgNavFtth): ?>
             <details class="side-drop<?php echo $msgOpenFtth ? ' is-on' : ''; ?>"<?php echo $msgOpenFtth ? ' open' : ''; ?>>
-                <summary><?php echo nav_side_ico('messages'); ?><span><?php echo e(t('messages')); ?></span><i class="nav-caret" aria-hidden="true"></i></summary>
+                <summary><a class="side-drop-go" href="messages.php"><?php echo nav_side_ico('messages'); ?><span><?php echo e(t('messages')); ?></span><i class="nav-caret" aria-hidden="true"></i></a></summary>
                 <div class="side-sub">
                     <?php
-                    $msgNavMode = isset($_GET['mode']) ? (string) $_GET['mode'] : 'send';
-                    if (in_array($msgNavMode, array('debt', 'days', 'overdue'), true)) {
+                    $msgNavMode = isset($_GET['mode']) ? (string) $_GET['mode'] : 'log';
+                    if ($msgNavMode === 'send' || in_array($msgNavMode, array('debt', 'days'), true)) {
                         $msgNavMode = 'filter';
                     }
                     $msgHere = ($active === 'messages');
                     ?>
-                    <a class="<?php echo ($msgHere && ($msgNavMode === '' || $msgNavMode === 'send')) ? 'active' : ''; ?>" href="messages.php"><?php echo nav_side_ico('messages'); ?><?php echo e($isEn ? 'Messages' : 'الرسائل'); ?></a>
-                    <a class="<?php echo ($msgHere && $msgNavMode === 'log') ? 'active' : ''; ?>" href="messages.php?mode=log"><?php echo nav_side_ico('messages'); ?><?php echo e($isEn ? 'Log' : 'السجل'); ?></a>
-                    <a class="<?php echo ($msgHere && $msgNavMode === 'templates') ? 'active' : ''; ?>" href="messages.php?mode=templates"><?php echo nav_side_ico('messages'); ?><?php echo e($isEn ? 'Templates' : 'القوالب'); ?></a>
+                    <a class="<?php echo ($msgHere && ($msgNavMode === '' || $msgNavMode === 'log')) ? 'active' : ''; ?>" href="messages.php"><?php echo nav_side_ico('messages'); ?><?php echo e($isEn ? 'Log' : 'السجل'); ?></a>
                     <a class="<?php echo ($msgHere && $msgNavMode === 'filter') ? 'active' : ''; ?>" href="messages.php?mode=filter"><?php echo nav_side_ico('messages'); ?><?php echo e($isEn ? 'Filter' : 'فلترة'); ?></a>
+                    <a class="<?php echo ($msgHere && $msgNavMode === 'templates') ? 'active' : ''; ?>" href="messages.php?mode=templates"><?php echo nav_side_ico('messages'); ?><?php echo e($isEn ? 'Templates' : 'القوالب'); ?></a>
                     <?php if ($can('settings')): ?>
                     <a class="<?php echo ($msgHere && $msgNavMode === 'schedule') ? 'active' : ''; ?>" href="messages.php?mode=schedule"><?php echo nav_side_ico('messages'); ?><?php echo e($isEn ? 'Schedule' : 'الجدول الدوري'); ?></a>
                     <?php endif; ?>
@@ -1475,12 +1510,10 @@ if ($infoMissing):
             </details>
             <?php endif; ?>
             <details class="side-drop<?php echo $companyOpen ? ' is-on' : ''; ?>"<?php echo $companyOpen ? ' open' : ''; ?>>
-                <summary><?php echo nav_side_ico('company'); ?><span><?php echo e($isEn ? 'About company' : 'عن الشركة'); ?></span><i class="nav-caret" aria-hidden="true"></i></summary>
+                <summary><a class="side-drop-go" href="company.php"><?php echo nav_side_ico('company'); ?><span><?php echo e($isEn ? 'About' : 'حول'); ?></span><i class="nav-caret" aria-hidden="true"></i></a></summary>
                 <div class="side-sub">
                     <a class="<?php echo $active === 'company' ? 'active' : ''; ?>" href="company.php"><?php echo nav_side_ico('company'); ?><?php echo e($isEn ? 'About company' : 'عن الشركة'); ?></a>
-                    <?php if ($showBilling): ?>
                     <a class="<?php echo $active === 'billing' ? 'active' : ''; ?>" href="billing.php"><?php echo nav_side_ico('billing'); ?><?php echo e($isEn ? 'Subscription' : 'الاشتراك'); ?></a>
-                    <?php endif; ?>
                 </div>
             </details>
             <?php else: ?>
@@ -1540,7 +1573,7 @@ if ($infoMissing):
             $showSettingsDrop = $showSettingsNav || $showImportNav;
             $navSettingsHref = 'settings.php?tab=general';
             $moneyOpen = in_array($active, array('plans', 'accountants', 'reports', 'profit', 'debts'), true);
-            $opsOpen = in_array($active, array('subscriptions', 'logs', 'rentals', 'cabinets', 'devices'), true);
+            $opsOpen = in_array($active, array('subscriptions', 'logs', 'rentals', 'cabinets', 'devices', 'cpe_watch'), true);
             $settingsOpenWifi = ($settingsActive && $active !== 'schedule') || $active === 'import_export';
             $companyOpenWifi = in_array($active, array('company', 'billing'), true);
             $navTid = $navTidEarly;
@@ -1598,25 +1631,27 @@ if ($infoMissing):
                     <?php endif; ?>
                     <?php if ($showDevicesNav): ?>
                     <a class="<?php echo $active === 'devices' ? 'active' : ''; ?>" href="devices.php"><?php echo nav_side_ico('devices'); ?><?php echo e($isEn ? 'Network devices' : 'أجهزة الشبكة'); ?></a>
+                    <?php if ($can('subscribers') || $can('devices')): ?>
+                    <a class="<?php echo $active === 'cpe_watch' ? 'active' : ''; ?>" href="cpe_watch.php"><?php echo nav_side_ico('devices'); ?><?php echo e($isEn ? 'Subscriber radios' : 'أجهزة المشتركين'); ?></a>
+                    <?php endif; ?>
                     <?php endif; ?>
                 </div>
             </details>
             <?php endif; ?>
             <?php if ($showMsgNav): ?>
             <details class="side-drop<?php echo ($active === 'messages') ? ' is-on' : ''; ?>"<?php echo ($active === 'messages') ? ' open' : ''; ?>>
-                <summary><?php echo nav_side_ico('messages'); ?><span><?php echo e(t('messages')); ?></span><i class="nav-caret" aria-hidden="true"></i></summary>
+                <summary><a class="side-drop-go" href="messages.php"><?php echo nav_side_ico('messages'); ?><span><?php echo e(t('messages')); ?></span><i class="nav-caret" aria-hidden="true"></i></a></summary>
                 <div class="side-sub">
                     <?php
-                    $msgNavMode = isset($_GET['mode']) ? (string) $_GET['mode'] : 'send';
-                    if (in_array($msgNavMode, array('debt', 'days', 'overdue'), true)) {
+                    $msgNavMode = isset($_GET['mode']) ? (string) $_GET['mode'] : 'log';
+                    if ($msgNavMode === 'send' || in_array($msgNavMode, array('debt', 'days'), true)) {
                         $msgNavMode = 'filter';
                     }
                     $msgHere = ($active === 'messages');
                     ?>
-                    <a class="<?php echo ($msgHere && ($msgNavMode === '' || $msgNavMode === 'send')) ? 'active' : ''; ?>" href="messages.php"><?php echo nav_side_ico('messages'); ?><?php echo e($isEn ? 'Messages' : 'الرسائل'); ?></a>
-                    <a class="<?php echo ($msgHere && $msgNavMode === 'log') ? 'active' : ''; ?>" href="messages.php?mode=log"><?php echo nav_side_ico('messages'); ?><?php echo e($isEn ? 'Log' : 'السجل'); ?></a>
-                    <a class="<?php echo ($msgHere && $msgNavMode === 'templates') ? 'active' : ''; ?>" href="messages.php?mode=templates"><?php echo nav_side_ico('messages'); ?><?php echo e($isEn ? 'Templates' : 'القوالب'); ?></a>
+                    <a class="<?php echo ($msgHere && ($msgNavMode === '' || $msgNavMode === 'log')) ? 'active' : ''; ?>" href="messages.php"><?php echo nav_side_ico('messages'); ?><?php echo e($isEn ? 'Log' : 'السجل'); ?></a>
                     <a class="<?php echo ($msgHere && $msgNavMode === 'filter') ? 'active' : ''; ?>" href="messages.php?mode=filter"><?php echo nav_side_ico('messages'); ?><?php echo e($isEn ? 'Filter' : 'فلترة'); ?></a>
+                    <a class="<?php echo ($msgHere && $msgNavMode === 'templates') ? 'active' : ''; ?>" href="messages.php?mode=templates"><?php echo nav_side_ico('messages'); ?><?php echo e($isEn ? 'Templates' : 'القوالب'); ?></a>
                     <?php if ($can('settings')): ?>
                     <a class="<?php echo ($msgHere && $msgNavMode === 'schedule') ? 'active' : ''; ?>" href="messages.php?mode=schedule"><?php echo nav_side_ico('messages'); ?><?php echo e($isEn ? 'Schedule' : 'الجدول الدوري'); ?></a>
                     <?php endif; ?>
@@ -1637,12 +1672,10 @@ if ($infoMissing):
             </details>
             <?php endif; ?>
             <details class="side-drop<?php echo $companyOpenWifi ? ' is-on' : ''; ?>"<?php echo $companyOpenWifi ? ' open' : ''; ?>>
-                <summary><?php echo nav_side_ico('company'); ?><span><?php echo e($isEn ? 'About company' : 'عن الشركة'); ?></span><i class="nav-caret" aria-hidden="true"></i></summary>
+                <summary><a class="side-drop-go" href="company.php"><?php echo nav_side_ico('company'); ?><span><?php echo e($isEn ? 'About' : 'حول'); ?></span><i class="nav-caret" aria-hidden="true"></i></a></summary>
                 <div class="side-sub">
                     <a class="<?php echo $active === 'company' ? 'active' : ''; ?>" href="company.php"><?php echo nav_side_ico('company'); ?><?php echo e($isEn ? 'About company' : 'عن الشركة'); ?></a>
-                    <?php if ($showBillingNav): ?>
                     <a class="<?php echo $active === 'billing' ? 'active' : ''; ?>" href="billing.php"><?php echo nav_side_ico('billing'); ?><?php echo e($isEn ? 'Subscription' : 'الاشتراك'); ?></a>
-                    <?php endif; ?>
                 </div>
             </details>
             <?php

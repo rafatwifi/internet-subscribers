@@ -915,6 +915,17 @@ function whatsapp_send($config, $phone, $message, $type = 'text', $sessionId = n
         $sessionId = function_exists('whatsapp_session_id') ? whatsapp_session_id() : '';
     }
     $sessionId = trim((string) $sessionId);
+    if (function_exists('portal_setup_text_for_user')) {
+        global $pdo;
+        $brandUser = function_exists('whatsapp_session_user_id') ? whatsapp_session_user_id($sessionId) : 0;
+        if ($brandUser <= 0 && function_exists('current_admin')) {
+            $brandMe = current_admin();
+            $brandUser = $brandMe ? (int) $brandMe['id'] : 0;
+        }
+        if ($brandUser > 0 && $pdo) {
+            $message = portal_setup_text_for_user($pdo, $brandUser, $message);
+        }
+    }
     if ($sessionId === '' || $sessionId === 'default') {
         $logged = function_exists('current_admin') ? current_admin() : null;
         $loggedId = $logged ? (int) $logged['id'] : 0;
@@ -2603,7 +2614,7 @@ function wa_phone_added_body($pdo, $subscriberId, $config)
             $name = '';
         }
     }
-    $default = "تمت إضافة رقم الهاتف بنجاح.\nشركة واي فاي لخدمات الانترنت";
+    $default = "تمت إضافة رقم الهاتف بنجاح.\n{office}";
     if (!is_array($config)) {
         return ($name !== '' ? ("مرحباً " . $name . "\n") : '') . $default;
     }

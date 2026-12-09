@@ -3,6 +3,7 @@
 require_once __DIR__ . '/../includes/bootstrap.php';
 require_once __DIR__ . '/../includes/layout.php';
 require_once __DIR__ . '/../includes/settings_tabs.php';
+require_once __DIR__ . '/../includes/cpe_check.php';
 require_login();
 
 if (isset($_GET['export_sas_users'])) {
@@ -1556,9 +1557,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             redirect('settings.php?tab=sas');
         }
     } elseif ($section === 'cpe') {
+        $cpeUserSave = trim((string) post('cpe_http_user', 'ubnt'));
+        $cpePassSave = (string) post('cpe_http_pass', 'ubnt');
+        if (function_exists('cpe_agency_creds_save') && function_exists('current_tenant_id')) {
+            cpe_agency_creds_save($pdo, (int) current_tenant_id(), $cpeUserSave, $cpePassSave);
+        }
+        // HTTPS تفضيل عام؛ اليوزر/الباسورد صاروا لكل وكالة في جدول tenants
         $data = array(
-            'cpe_http_user' => trim((string) post('cpe_http_user', 'ubnt')),
-            'cpe_http_pass' => (string) post('cpe_http_pass', 'ubnt'),
             'cpe_use_https' => post('cpe_use_https') === '1',
         );
         $tab = 'rental';
@@ -3045,12 +3050,19 @@ $brandIconUrl = function_exists('brand_icon_url') ? brand_icon_url($s) : '';
 <?php endif; ?>
 
 <div class="panel glass-panel" style="margin-top:16px">
-    <h2><?php echo e($lang === 'en' ? 'Subscriber device login (IP click)' : 'دخول جهاز المشترك (ضغط IP)'); ?></h2>
+    <h2><?php echo e($lang === 'en' ? 'Subscriber device login (this agency)' : 'دخول جهاز المشترك (لهذي الوكالة)'); ?></h2>
     <p style="color:var(--muted);margin-top:-6px;font-weight:600">
         <?php echo e($lang === 'en'
-            ? 'Used when clicking a subscriber IP to open NanoStation / CPE login (ticket.cgi / login.cgi).'
-            : 'يُستخدم عند ضغط IP المشترك لفتح دخول الجهاز (نانو / CPE) تلقائياً.'); ?>
+            ? 'Password is per agency. Changing it here does not affect other agencies. Used for CPE watch and IP open.'
+            : 'الباسورد يخص هذي الوكالة فقط وما يعمّم على وكالات ثانية. يُستخدم بفحص الأجهزة وعند فتح الـ IP.'); ?>
     </p>
+    <?php
+    list($cpeSetUser, $cpeSetPass) = cpe_agency_creds(
+        $pdo,
+        function_exists('current_tenant_id') ? (int) current_tenant_id() : 1,
+        isset($config) ? $config : null
+    );
+    ?>
     <form method="post">
         <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
         <input type="hidden" name="section" value="cpe">
@@ -3058,13 +3070,13 @@ $brandIconUrl = function_exists('brand_icon_url') ? brand_icon_url($s) : '';
             <div>
                 <label><?php echo e($lang === 'en' ? 'Device username' : 'يوزر الجهاز'); ?></label>
                 <input class="ltr" name="cpe_http_user"
-                       value="<?php echo e(isset($s['cpe_http_user']) && $s['cpe_http_user'] !== '' ? $s['cpe_http_user'] : 'ubnt'); ?>"
+                       value="<?php echo e($cpeSetUser !== '' ? $cpeSetUser : 'ubnt'); ?>"
                        placeholder="ubnt">
             </div>
             <div>
-                <label><?php echo e($lang === 'en' ? 'Device password' : 'باسورد الجهاز'); ?></label>
+                <label><?php echo e($lang === 'en' ? 'Agency device password' : 'باسورد أجهزة الوكالة'); ?></label>
                 <input class="ltr" name="cpe_http_pass"
-                       value="<?php echo e(isset($s['cpe_http_pass']) ? $s['cpe_http_pass'] : 'ubnt'); ?>"
+                       value="<?php echo e($cpeSetPass); ?>"
                        placeholder="ubnt">
             </div>
             <div>

@@ -8869,6 +8869,7 @@ function sas_render_table_row($row, $n, $config, $lang)
         . '<button type="button" class="sas-user-copy" data-copy="' . e($username) . '" title="' . e($copyTip) . '" aria-label="' . e($copyTip) . '">⧉</button>'
         . '<a class="sas-link sas-user-text" href="' . e($detailUrl) . '" data-full="' . e($username) . '" title="'
         . e($username) . '">' . e($username) . '</a>'
+        . (function_exists('cpe_warn_html') ? cpe_warn_html($username) : '')
         . '</span></td>';
     if ($ipDisp !== '-' && $framedIp !== '') {
         $ipHref = function_exists('sas_cpe_login_url')

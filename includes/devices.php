@@ -967,9 +967,10 @@ function devices_http_request($url, $opts = array())
     if (!function_exists('curl_init')) {
         return array('ok' => false, 'code' => 0, 'body' => '', 'error' => 'curl', 'cookie' => '', 'ms' => null);
     }
+    $follow = !isset($opts['follow']) || !empty($opts['follow']);
     $ch = curl_init($url);
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-    curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
+    curl_setopt($ch, CURLOPT_FOLLOWLOCATION, $follow ? true : false);
     curl_setopt($ch, CURLOPT_HEADER, true);
     curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, max(1, (int) $timeout));
     curl_setopt($ch, CURLOPT_TIMEOUT, max(2, (int) ceil($timeout)));
@@ -1020,6 +1021,7 @@ function devices_http_request($url, $opts = array())
         'body' => is_string($resp) ? $resp : '',
         'error' => $err,
         'cookie' => $cookieOut,
+        'headers_raw' => $hdr,
         'ms' => $ms,
     );
 }
@@ -1071,6 +1073,204 @@ function devices_ping_status($ip)
     return 'ok';
 }
 
+function devices_ubiquiti_login($base, $user, $pass)
+{
+    $base = rtrim((string) $base, '/');
+    $user = trim((string) $user);
+    $pass = (string) $pass;
+    if ($user === '') {
+        $user = 'ubnt';
+    }
+    static $httpsHop = 0;
+    // AirOS: لا نتابع التحويلات حتى ما نضيع Set-Cookie
+    $seed = devices_http_request($base . '/', array(
+        'timeout' => 2,
+        'follow' => false,
+    ));
+    $seedCode = isset($seed['code']) ? (int) $seed['code'] : 0;
+    // الجهاز ما رد أصلاً — لا تحرق ثواني على محاولات لوجين
+    if ($seedCode <= 0) {
+        return array('ok' => false, 'cookie' => '', 'base' => $base, 'reject' => 0);
+    }
+    // كثير أجهزة AirOS: HTTP 302 → https://IP/… — لازم ندخل على HTTPS مو نعدّه رفض باسورد
+    $seedLoc = '';
+    if (!empty($seed['headers_raw']) && preg_match('/^Location:\s*([^\r\n]+)/mi', (string) $seed['headers_raw'], $sm)) {
+        $seedLoc = trim($sm[1]);
+    }
+    if ($httpsHop < 1 && $seedLoc !== '' && preg_match('#^https://#i', $seedLoc)
+        && preg_match('#^https://([^/]+)#i', $seedLoc, $hm)) {
+        $host = $hm[1];
+        $curHost = preg_replace('#^https?://#i', '', $base);
+        if (strcasecmp($host, $curHost) === 0 || strcasecmp($host, explode(':', $curHost)[0]) === 0) {
+            $httpsHop++;
+            $res = devices_ubiquiti_login('https://' . $host, $user, $pass);
+            $httpsHop--;
+            return $res;
+        }
+    }
+    $seedCookie = !empty($seed['cookie']) ? (string) $seed['cookie'] : '';
+    // مسار سريع: login.cgi (الأغلب) ثم api/auth مرة واحدة
+    $tries = array(
+        array(
+            'path' => '/login.cgi',
+            'body' => http_build_query(array('username' => $user, 'password' => $pass, 'uri' => '/')),
+            'headers' => array('Content-Type: application/x-www-form-urlencoded'),
+        ),
+        array(
+            'path' => '/api/auth',
+            'body' => json_encode(array('username' => $user, 'password' => $pass)),
+            'headers' => array('Content-Type: application/json', 'Accept: application/json'),
+        ),
+    );
+    $sawDevice = (!empty($seed['code']) && (int) $seed['code'] > 0);
+    $reject = false;
+    foreach ($tries as $try) {
+        $opts = array(
+            'method' => 'POST',
+            'body' => $try['body'],
+            'headers' => $try['headers'],
+            'timeout' => 3,
+            'follow' => false,
+        );
+        if ($seedCookie !== '') {
+            $opts['cookie'] = $seedCookie;
+        }
+        $r = devices_http_request($base . $try['path'], $opts);
+        $cookie = !empty($r['cookie']) ? (string) $r['cookie'] : '';
+        if ($cookie === '') {
+            $cookie = $seedCookie;
+        } elseif ($seedCookie !== '' && stripos($cookie, 'AIROS_') === false && stripos($seedCookie, 'AIROS_') !== false) {
+            $cookie = $seedCookie . '; ' . $cookie;
+        }
+        $code = isset($r['code']) ? (int) $r['code'] : 0;
+        if ($code > 0) {
+            $sawDevice = true;
+        }
+        $loc = '';
+        if (!empty($r['headers_raw']) && preg_match('/^Location:\s*([^\r\n]+)/mi', (string) $r['headers_raw'], $lm)) {
+            $loc = strtolower(trim($lm[1]));
+        }
+        $hasSession = ($cookie !== '' && stripos($cookie, 'AIROS_') !== false);
+        if (!$hasSession || $code < 200 || $code >= 400) {
+            continue;
+        }
+        $bodyLow = strtolower(isset($r['body']) ? (string) $r['body'] : '');
+        // فشل واضح: رجوع لصفحة الدخول أو HTML فيها فورم لوجين
+        if ($loc !== '' && strpos($loc, 'login') !== false) {
+            $reject = true;
+            break;
+        }
+        if ($bodyLow !== '' && (strpos($bodyLow, '<title>login</title>') !== false
+            || strpos($bodyLow, 'name="password"') !== false
+            || strpos($bodyLow, "name='password'") !== false)) {
+            $reject = true;
+            break;
+        }
+        // login.cgi: النجاح الحقيقي عادة 302 إلى index/status — لا تعتمد على 200 وحده
+        if ($try['path'] === '/login.cgi') {
+            if ($loc !== '' && (strpos($loc, 'index') !== false || strpos($loc, 'status') !== false)) {
+                return array('ok' => true, 'cookie' => $cookie, 'base' => $base);
+            }
+            // كوكي AIROS مع رد بدون تحويل لـ index = غالباً باسورد غلط
+            if ($hasSession && $loc === '') {
+                $reject = true;
+                break;
+            }
+            continue;
+        }
+        // api/auth: 200 JSON أو تحويل لغير cookiechecker/login
+        if ($code === 200 || strpos($loc, 'index') !== false || strpos($loc, 'status') !== false) {
+            if ($loc === '' || strpos($loc, 'cookiechecker') === false) {
+                return array('ok' => true, 'cookie' => $cookie, 'base' => $base);
+            }
+        }
+    }
+    return array(
+        'ok' => false,
+        'cookie' => '',
+        'base' => $base,
+        'reject' => ($reject || $sawDevice) ? 1 : 0,
+    );
+}
+
+function devices_ubiquiti_reboot($base, $user, $pass, $cookie = '')
+{
+    $base = rtrim((string) $base, '/');
+    if ($base === '' || !function_exists('devices_http_request')) {
+        return array('ok' => false, 'error' => 'no_base');
+    }
+    $cookie = (string) $cookie;
+    if ($cookie === '') {
+        $auth = devices_ubiquiti_login($base, $user, $pass);
+        if (empty($auth['ok'])) {
+            return array('ok' => false, 'error' => 'auth');
+        }
+        $cookie = !empty($auth['cookie']) ? (string) $auth['cookie'] : '';
+        if (!empty($auth['base'])) {
+            $base = rtrim((string) $auth['base'], '/');
+        }
+    }
+    $tries = array(
+        array('path' => '/reboot.cgi', 'body' => 'reboot=reboot', 'headers' => array('Content-Type: application/x-www-form-urlencoded')),
+        array('path' => '/reboot.cgi', 'body' => '', 'headers' => array()),
+        array('path' => '/api/system.reboot', 'body' => '{}', 'headers' => array('Content-Type: application/json', 'Accept: application/json')),
+    );
+    foreach ($tries as $try) {
+        $opts = array(
+            'method' => 'POST',
+            'body' => $try['body'],
+            'headers' => $try['headers'],
+            'timeout' => 4,
+            'follow' => false,
+        );
+        if ($cookie !== '') {
+            $opts['cookie'] = $cookie;
+        }
+        $r = devices_http_request($base . $try['path'], $opts);
+        $code = isset($r['code']) ? (int) $r['code'] : 0;
+        // بعد أوامر الريبوت الجهاز غالباً يقطع الاتصال — نعدّه نجاحاً إذا رد أو انقطع
+        if ($code >= 200 && $code < 500) {
+            return array('ok' => true, 'base' => $base, 'code' => $code);
+        }
+        if ($code === 0 && empty($r['error'])) {
+            return array('ok' => true, 'base' => $base, 'code' => 0);
+        }
+    }
+    return array('ok' => false, 'error' => 'reboot');
+}
+
+function devices_ubiquiti_status($base, $user, $pass, $cookie)
+{
+    // مع كوكي الجلسة: لا ترسل Basic Auth — بعض أجهزة AirOS ترفض المزج وترجع فشل وهمي
+    $attempts = array();
+    if (trim((string) $cookie) !== '') {
+        $attempts[] = array(
+            'timeout' => 3,
+            'cookie' => (string) $cookie,
+            'headers' => array('Accept: application/json'),
+        );
+    }
+    $attempts[] = array(
+        'user' => $user,
+        'pass' => $pass,
+        'timeout' => 3,
+        'cookie' => (string) $cookie,
+        'headers' => array('Accept: application/json'),
+    );
+    foreach (array('/status.cgi', '/api/status') as $path) {
+        foreach ($attempts as $opts) {
+            $st = devices_http_request(rtrim($base, '/') . $path, $opts);
+            if (!empty($st['ok']) && $st['body'] !== '' && isset($st['body'][0]) && $st['body'][0] === '{') {
+                $j = json_decode($st['body'], true);
+                if (is_array($j)) {
+                    return $j;
+                }
+            }
+        }
+    }
+    return null;
+}
+
 function devices_poll_ubiquiti($device)
 {
     $ip = trim((string) $device['mgmt_ip']);
@@ -1080,27 +1280,19 @@ function devices_poll_ubiquiti($device)
         $user = 'ubnt';
     }
     $base = devices_host($device);
-    $auth = devices_http_request($base . '/api/auth', array(
-        'method' => 'POST',
-        'body' => http_build_query(array('username' => $user, 'password' => $pass)),
-        'headers' => array('Content-Type: application/x-www-form-urlencoded'),
-        'timeout' => 5,
-    ));
-    $cookie = !empty($auth['cookie']) ? (string) $auth['cookie'] : '';
-    // airOS status JSON
-    $st = devices_http_request($base . '/status.cgi', array(
-        'user' => $user,
-        'pass' => $pass,
-        'timeout' => 5,
-        'cookie' => $cookie,
-    ));
-    if (empty($st['ok']) || $st['body'] === '') {
-        $st = devices_http_request($base . '/api/status', array(
-            'user' => $user,
-            'pass' => $pass,
-            'timeout' => 5,
-        ));
+    $auth = devices_ubiquiti_login($base, $user, $pass);
+    if (empty($auth['ok'])) {
+        $alt = (strpos($base, 'https://') === 0)
+            ? ('http://' . $ip)
+            : ('https://' . $ip);
+        $auth = devices_ubiquiti_login($alt, $user, $pass);
+        if (!empty($auth['ok'])) {
+            $base = $alt;
+        }
     }
+    $cookie = !empty($auth['cookie']) ? (string) $auth['cookie'] : '';
+    $j = devices_ubiquiti_status($base, $user, $pass, $cookie);
+    $st = array('ok' => is_array($j), 'body' => is_array($j) ? json_encode($j) : '');
     if (empty($st['ok']) || $st['body'] === '') {
         return array('ok' => false, 'login_ok' => 0, 'error' => 'auth_or_status');
     }

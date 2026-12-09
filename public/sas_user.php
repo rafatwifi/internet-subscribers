@@ -2,6 +2,7 @@
 
 require_once __DIR__ . '/../includes/bootstrap.php';
 require_once __DIR__ . '/../includes/layout.php';
+require_once __DIR__ . '/../includes/cpe_check.php';
 require_login();
 require_perm('subscribers');
 
@@ -46,6 +47,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         redirect($isNew ? 'sas_user.php?new=1' : sas_user_url($username));
     }
     $action = post('action');
+
+    if (!$isNew && $action === 'cpe_save') {
+        $cpeTidSave = isset($cache['tenant_id']) ? (int) $cache['tenant_id'] : 0;
+        if ($cpeTidSave <= 0 && function_exists('current_tenant_id')) {
+            $cpeTidSave = (int) current_tenant_id();
+        }
+        if ($cpeTidSave <= 0) {
+            $cpeTidSave = 1;
+        }
+        $okCpe = cpe_check_save_setup(
+            $pdo,
+            $cpeTidSave,
+            $username,
+            post('cpe_kind', 'ubnt'),
+            post('cpe_pass', ''),
+            post('cpe_user', '')
+        );
+        flash($okCpe ? 'success' : 'error', $okCpe ? ($isEn ? 'Saved' : 'تم الحفظ') : ($isEn ? 'Save failed' : 'فشل الحفظ'));
+        redirect(sas_user_url($username));
+    }
 
     if (!$isNew && $action === 'pause_user') {
         $turnOn = post('enabled') === '1';
@@ -1669,6 +1690,56 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
     })();
     </script>
 </div>
+<?php endif; ?>
+<?php if (!$isNew):
+    $cpeTidShow = isset($cache['tenant_id']) ? (int) $cache['tenant_id'] : 0;
+    if ($cpeTidShow <= 0 && function_exists('current_tenant_id')) {
+        $cpeTidShow = (int) current_tenant_id();
+    }
+    if ($cpeTidShow <= 0) {
+        $cpeTidShow = 1;
+    }
+    $cpeRow = cpe_check_get($pdo, $cpeTidShow, $username);
+    $cpeKind = cpe_check_kind(isset($cpeRow['kind']) ? $cpeRow['kind'] : 'ubnt');
+    $cpeUser = isset($cpeRow['user_custom']) ? (string) $cpeRow['user_custom'] : '';
+    $cpePass = isset($cpeRow['pass_custom']) ? (string) $cpeRow['pass_custom'] : '';
+    $cpeEth = isset($cpeRow['eth_mbps']) ? (int) $cpeRow['eth_mbps'] : 0;
+?>
+<section class="su-card su-panel">
+    <div class="su-card-h"><h2><?php echo e($isEn ? 'Subscriber device' : 'جهاز المشترك'); ?></h2></div>
+    <form method="post">
+        <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
+        <input type="hidden" name="action" value="cpe_save">
+        <div class="sas-grid">
+            <div>
+                <label><?php echo e($isEn ? 'Device type' : 'نوع جهاز المشترك'); ?></label>
+                <select name="cpe_kind">
+                    <option value="ubnt"<?php echo $cpeKind === 'ubnt' ? ' selected' : ''; ?>>Ubiquiti</option>
+                    <option value="tplink"<?php echo $cpeKind === 'tplink' ? ' selected' : ''; ?>>TP-LINK</option>
+                    <option value="tenda"<?php echo $cpeKind === 'tenda' ? ' selected' : ''; ?>>TENDA</option>
+                </select>
+            </div>
+            <div>
+                <label><?php echo e($isEn ? 'Device username' : 'يوزر جهاز المشترك'); ?></label>
+                <input class="ltr" name="cpe_user" value="<?php echo e($cpeUser); ?>" placeholder="<?php echo e($isEn ? 'Optional for TP-Link only' : 'اختياري لـ TP-Link فقط'); ?>" autocomplete="off">
+            </div>
+            <div>
+                <label><?php echo e($isEn ? 'Device password' : 'باسورد جهاز المشترك'); ?></label>
+                <input class="ltr" name="cpe_pass" value="<?php echo e($cpePass); ?>" placeholder="<?php echo e($isEn ? 'Empty = agency password' : 'فارغ = باسورد الوكالة'); ?>" autocomplete="off">
+            </div>
+        </div>
+        <?php if ($cpeEth > 0 || !empty($cpeRow['last_check_at'])): ?>
+            <p class="meta">
+                <?php echo e($isEn ? 'Last ethernet' : 'آخر إيثرنت'); ?>:
+                <strong><?php echo $cpeEth === 1000 ? '1G' : ($cpeEth > 0 ? ($cpeEth . 'M') : '—'); ?></strong>
+                <?php if (!empty($cpeRow['link_warn'])): ?> · 10M<?php endif; ?>
+                <?php if (!empty($cpeRow['uptime_warn'])): ?> · <?php echo e($isEn ? 'uptime gap' : 'فرق ابتايم'); ?><?php endif; ?>
+                <?php if (!empty($cpeRow['last_error'])): ?> · <?php echo e($cpeRow['last_error']); ?><?php endif; ?>
+            </p>
+        <?php endif; ?>
+        <button class="btn sm" type="submit"><?php echo e(t('save')); ?></button>
+    </form>
+</section>
 <?php endif; ?>
 <section class="su-card su-panel" id="su-edit"<?php echo $isNew ? '' : ' hidden'; ?>>
     <div class="su-card-h">

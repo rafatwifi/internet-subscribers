@@ -17,12 +17,14 @@ if ($ip === '' || (!filter_var($ip, FILTER_VALIDATE_IP) && !filter_var($ip, FILT
 
 $user = 'ubnt';
 $pass = 'ubnt';
-if (isset($config['cpe_http_user']) && trim((string) $config['cpe_http_user']) !== '') {
-    $user = trim((string) $config['cpe_http_user']);
+if (!function_exists('cpe_agency_creds')) {
+    require_once __DIR__ . '/../includes/cpe_check.php';
 }
-if (isset($config['cpe_http_pass'])) {
-    $pass = (string) $config['cpe_http_pass'];
+$tidOpen = function_exists('current_tenant_id') ? (int) current_tenant_id() : 1;
+if (isset($_GET['tenant_id'])) {
+    $tidOpen = max(1, (int) $_GET['tenant_id']);
 }
+list($user, $pass) = cpe_agency_creds(isset($pdo) ? $pdo : null, $tidOpen, isset($config) ? $config : null);
 $preferHttps = !isset($config['cpe_use_https']) || !empty($config['cpe_use_https']);
 $isEn = (isset($lang) && $lang === 'en');
 

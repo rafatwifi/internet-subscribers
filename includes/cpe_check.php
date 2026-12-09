@@ -1,0 +1,1349 @@
+<?php
+
+function cpe_check_ensure($pdo)
+{
+    if (!$pdo) {
+        return;
+    }
+    try {
+        $pdo->exec(
+            'CREATE TABLE IF NOT EXISTS subscriber_cpe (
+                id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                tenant_id INT UNSIGNED NOT NULL,
+                username VARCHAR(80) NOT NULL,
+                kind VARCHAR(16) NOT NULL DEFAULT "ubnt",
+                user_custom VARCHAR(80) NOT NULL DEFAULT "",
+                pass_custom VARCHAR(80) NOT NULL DEFAULT "",
+                eth_mbps SMALLINT NULL DEFAULT NULL,
+                dev_uptime INT UNSIGNED NULL DEFAULT NULL,
+                user_uptime INT UNSIGNED NULL DEFAULT NULL,
+                gap_sec INT NULL DEFAULT NULL,
+                link_warn TINYINT(1) NOT NULL DEFAULT 0,
+                uptime_warn TINYINT(1) NOT NULL DEFAULT 0,
+                login_ok TINYINT(1) NOT NULL DEFAULT 0,
+                last_error VARCHAR(80) NOT NULL DEFAULT "",
+                last_check_at DATETIME NULL DEFAULT NULL,
+                updated_at DATETIME NULL DEFAULT NULL,
+                UNIQUE KEY uq_cpe_user (tenant_id, username)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4'
+        );
+    } catch (Exception $e) {
+    }
+    try {
+        $cols = $pdo->query('SHOW COLUMNS FROM subscriber_cpe LIKE "user_custom"')->fetchAll();
+        if (!$cols) {
+            $pdo->exec('ALTER TABLE subscriber_cpe ADD COLUMN user_custom VARCHAR(80) NOT NULL DEFAULT "" AFTER kind');
+        }
+    } catch (Exception $e) {
+    }
+    try {
+        $cols = $pdo->query('SHOW COLUMNS FROM subscriber_cpe LIKE "resolved_at"')->fetchAll();
+        if (!$cols) {
+            $pdo->exec('ALTER TABLE subscriber_cpe ADD COLUMN resolved_at DATETIME NULL DEFAULT NULL AFTER last_error');
+        }
+    } catch (Exception $e) {
+    }
+    try {
+        $cols = $pdo->query('SHOW COLUMNS FROM subscriber_cpe LIKE "fix_gap_sec"')->fetchAll();
+        if (!$cols) {
+            $pdo->exec('ALTER TABLE subscriber_cpe ADD COLUMN fix_gap_sec INT NULL DEFAULT NULL AFTER resolved_at');
+        }
+    } catch (Exception $e) {
+    }
+    // باسورد أجهزة المشتركين يخص كل وكالة (tenant) — مو settings عام
+    cpe_agency_creds_ensure($pdo);
+}
+
+/**
+ * فرق ابتائم أقل حساسية:
+ * مثال المرجع: برج 1 ساعة / جلسة 15 دقيقة → نسبة 0.25
+ * تحذير فقط إذا ابتايم الجهاز ≥ ساعة والجلسة أقل من ربع ابتايم الجهاز
+ * (أي فجوة مطلقة ≥ 45 دقيقة تقريباً عند ساعة جهاز).
+ */
+function cpe_gap_is_warn($devUp, $userUp)
+{
+    $devUp = (int) $devUp;
+    $userUp = (int) $userUp;
+    if ($devUp < 3600) {
+        return false;
+    }
+    // نسبة المرجع: 15 دقيقة جلسة لكل ساعة جهاز → user/dev ≤ 15/60
+    // مثال: برج 3600ث ويوزر 900ث = تحذير
+    if (($userUp * 60) <= ($devUp * 15)) {
+        return true;
+    }
+    return false;
+}
+
+function cpe_gap_abs($devUp, $userUp)
+{
+    return abs((int) $devUp - (int) $userUp);
+}
+
+function cpe_agency_creds_ensure($pdo)
+{
+    if (!$pdo) {
+        return;
+    }
+    static $done = false;
+    if ($done) {
+        return;
+    }
+    $done = true;
+    if (function_exists('tenants_ensure_column')) {
+        tenants_ensure_column($pdo, 'tenants', 'cpe_http_user', 'VARCHAR(80) NOT NULL DEFAULT ""');
+        tenants_ensure_column($pdo, 'tenants', 'cpe_http_pass', 'VARCHAR(120) NOT NULL DEFAULT ""');
+    } else {
+        try {
+            $c = $pdo->query("SHOW COLUMNS FROM tenants LIKE 'cpe_http_user'")->fetch();
+            if (!$c) {
+                $pdo->exec('ALTER TABLE tenants ADD COLUMN cpe_http_user VARCHAR(80) NOT NULL DEFAULT ""');
+            }
+        } catch (Exception $e) {
+        }
+        try {
+            $c = $pdo->query("SHOW COLUMNS FROM tenants LIKE 'cpe_http_pass'")->fetch();
+            if (!$c) {
+                $pdo->exec('ALTER TABLE tenants ADD COLUMN cpe_http_pass VARCHAR(120) NOT NULL DEFAULT ""');
+            }
+        } catch (Exception $e) {
+        }
+    }
+    // ترحيل لمرة واحدة: settings.json → وكالة 1 فقط (ما نوزّعه على باقي الوكالات)
+    try {
+        $row = $pdo->query('SELECT cpe_http_user, cpe_http_pass FROM tenants WHERE id = 1 LIMIT 1')->fetch(PDO::FETCH_ASSOC);
+        if ($row && trim((string) $row['cpe_http_pass']) === '' && function_exists('settings_load')) {
+            $s = settings_load();
+            $u = isset($s['cpe_http_user']) ? trim((string) $s['cpe_http_user']) : '';
+            $p = isset($s['cpe_http_pass']) ? (string) $s['cpe_http_pass'] : '';
+            if ($p !== '') {
+                $pdo->prepare('UPDATE tenants SET cpe_http_user = :u, cpe_http_pass = :p WHERE id = 1 AND cpe_http_pass = ""')
+                    ->execute(array(':u' => ($u !== '' ? $u : 'ubnt'), ':p' => $p));
+            }
+        }
+    } catch (Exception $e) {
+    }
+}
+
+/**
+ * يوزر/باسورد CPE لهذي الوكالة فقط
+ * @return array{0:string,1:string}
+ */
+function cpe_agency_creds($pdo, $tenantId, $config = null)
+{
+    static $cache = array();
+    $tid = max(1, (int) $tenantId);
+    if (isset($cache[$tid])) {
+        return $cache[$tid];
+    }
+    $user = 'ubnt';
+    $pass = 'ubnt';
+    if ($pdo) {
+        cpe_agency_creds_ensure($pdo);
+        try {
+            $st = $pdo->prepare('SELECT cpe_http_user, cpe_http_pass FROM tenants WHERE id = :id LIMIT 1');
+            $st->execute(array(':id' => $tid));
+            $row = $st->fetch(PDO::FETCH_ASSOC);
+            if ($row) {
+                if (trim((string) $row['cpe_http_user']) !== '') {
+                    $user = trim((string) $row['cpe_http_user']);
+                }
+                if ((string) $row['cpe_http_pass'] !== '') {
+                    $pass = (string) $row['cpe_http_pass'];
+                }
+            }
+        } catch (Exception $e) {
+        }
+    }
+    $cache[$tid] = array($user, $pass);
+    return $cache[$tid];
+}
+
+function cpe_agency_creds_save($pdo, $tenantId, $user, $pass)
+{
+    $tid = max(1, (int) $tenantId);
+    if (!$pdo || $tid <= 0) {
+        return false;
+    }
+    cpe_agency_creds_ensure($pdo);
+    $user = trim((string) $user);
+    if ($user === '') {
+        $user = 'ubnt';
+    }
+    $pass = (string) $pass;
+    try {
+        $st = $pdo->prepare('UPDATE tenants SET cpe_http_user = :u, cpe_http_pass = :p WHERE id = :id');
+        $st->execute(array(':u' => $user, ':p' => $pass, ':id' => $tid));
+        return $st->rowCount() >= 0;
+    } catch (Exception $e) {
+        return false;
+    }
+}
+
+function cpe_scope_sql($alias = 'c')
+{
+    $a = preg_replace('/[^a-zA-Z0-9_]/', '', (string) $alias);
+    if ($a === '') {
+        $a = 'c';
+    }
+    // وكيل / مدير مجموعة: نطاق SAS المعتاد (حسابه والتابعين)
+    if (function_exists('is_agent_user') && is_agent_user() && function_exists('sas_agent_scope_sql')) {
+        return sas_agent_scope_sql($a, true);
+    }
+    if (function_exists('is_group_manager_user') && is_group_manager_user() && function_exists('sas_agent_scope_sql')) {
+        return sas_agent_scope_sql($a, true);
+    }
+    $ids = array();
+    $tid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 0;
+    if ($tid > 0) {
+        $ids[$tid] = $tid;
+    }
+    // الوكالة المفتوحة + الوكالات التابعة لها
+    if (function_exists('portal_agencies_under_current') && isset($GLOBALS['pdo']) && $GLOBALS['pdo']) {
+        try {
+            foreach (portal_agencies_under_current($GLOBALS['pdo']) as $ag) {
+                $t = isset($ag['tenant_id']) ? (int) $ag['tenant_id'] : 0;
+                if ($t > 0) {
+                    $ids[$t] = $t;
+                }
+            }
+        } catch (Exception $e) {
+        }
+    }
+    if (count($ids) > 1) {
+        return ' AND ' . $a . '.tenant_id IN (' . implode(',', array_map('intval', $ids)) . ')';
+    }
+    if ($tid > 0) {
+        return ' AND ' . $a . '.tenant_id = ' . $tid;
+    }
+    return '';
+}
+
+function cpe_check_kind($kind)
+{
+    $kind = strtolower(trim((string) $kind));
+    if ($kind === 'tplink' || $kind === 'tp-link' || $kind === 'tp_link') {
+        return 'tplink';
+    }
+    if ($kind === 'tenda') {
+        return 'tenda';
+    }
+    return 'ubnt';
+}
+
+function cpe_check_get($pdo, $tenantId, $username)
+{
+    cpe_check_ensure($pdo);
+    $username = trim((string) $username);
+    if ($username === '' || !$pdo) {
+        return array();
+    }
+    try {
+        $st = $pdo->prepare('SELECT * FROM subscriber_cpe WHERE tenant_id = :t AND username = :u LIMIT 1');
+        $st->execute(array(':t' => (int) $tenantId, ':u' => $username));
+        $row = $st->fetch(PDO::FETCH_ASSOC);
+        return $row ? $row : array();
+    } catch (Exception $e) {
+        return array();
+    }
+}
+
+function cpe_check_save_setup($pdo, $tenantId, $username, $kind, $passCustom, $userCustom = '')
+{
+    cpe_check_ensure($pdo);
+    $username = trim((string) $username);
+    if ($username === '' || !$pdo) {
+        return false;
+    }
+    $kind = cpe_check_kind($kind);
+    $userCustom = trim((string) $userCustom);
+    $passCustom = trim((string) $passCustom);
+    try {
+        $pdo->prepare(
+            'INSERT INTO subscriber_cpe (tenant_id, username, kind, user_custom, pass_custom, updated_at)
+             VALUES (:t, :u, :k, :cu, :p, NOW())
+             ON DUPLICATE KEY UPDATE kind = VALUES(kind), user_custom = VALUES(user_custom), pass_custom = VALUES(pass_custom), updated_at = NOW()'
+        )->execute(array(
+            ':t' => (int) $tenantId,
+            ':u' => $username,
+            ':k' => $kind,
+            ':cu' => $userCustom,
+            ':p' => $passCustom,
+        ));
+        return true;
+    } catch (Exception $e) {
+        return false;
+    }
+}
+
+/**
+ * باسورد واحد فقط: خاص بالمشترك إن وُجد، وإلا باسورد وكالة المشترك (tenant) — بلا تجربة بدائل.
+ */
+function cpe_check_credentials($config, $row, $pdo = null, $tenantId = 0)
+{
+    $kind = cpe_check_kind(isset($row['kind']) ? $row['kind'] : 'ubnt');
+    $tid = (int) $tenantId;
+    if ($tid <= 0 && isset($row['tenant_id'])) {
+        $tid = (int) $row['tenant_id'];
+    }
+    if ($tid <= 0 && function_exists('current_tenant_id')) {
+        $tid = (int) current_tenant_id();
+    }
+    if ($tid <= 0) {
+        $tid = 1;
+    }
+    if (!$pdo && isset($GLOBALS['pdo'])) {
+        $pdo = $GLOBALS['pdo'];
+    }
+    list($user, $pass) = cpe_agency_creds($pdo, $tid, $config);
+    $customUser = isset($row['user_custom']) ? trim((string) $row['user_custom']) : '';
+    $customPass = isset($row['pass_custom']) ? (string) $row['pass_custom'] : '';
+    if ($customPass !== '') {
+        $pass = $customPass;
+    }
+    if ($customUser !== '') {
+        $user = $customUser;
+    } elseif ($customPass !== '' && $kind === 'tplink') {
+        // TP-Link فقط: يوزر فارغ + باسورد مسموح
+        $user = '';
+    } elseif ($kind === 'tplink' || $kind === 'tenda') {
+        $user = 'admin';
+    }
+    return array($user, $pass, $kind);
+}
+
+function cpe_probe_kind($kind, $ip, $user, $pass)
+{
+    $kind = cpe_check_kind($kind);
+    if ($kind === 'tplink') {
+        return cpe_probe_tplink($ip, $user, $pass);
+    }
+    if ($kind === 'tenda') {
+        return cpe_probe_tenda($ip, $user, $pass);
+    }
+    return cpe_probe_ubnt($ip, $user, $pass);
+}
+
+function cpe_eth_mbps($value)
+{
+    if ($value === null || $value === '') {
+        return 0;
+    }
+    if (is_numeric($value)) {
+        $n = (float) $value;
+        // بعض الأجهزة ترجع بت/ث
+        if ($n >= 1000000) {
+            $n = (int) round($n / 1000000);
+        } else {
+            $n = (int) $n;
+        }
+    } else {
+        $txt = strtolower(trim((string) $value));
+        if ($txt === '' || $txt === 'unknown' || $txt === 'down' || $txt === 'n/a') {
+            return 0;
+        }
+        if (preg_match('/\b1\s*g(?:bit|be)?\b|\b1000(?:\s*m)?/', $txt)) {
+            return 1000;
+        }
+        if (preg_match('/\b100(?:\s*m)?/', $txt)) {
+            return 100;
+        }
+        // 10 فقط ككلمة/رقم مستقل — لا تمسك 100/1000
+        if (preg_match('/(^|[^0-9])10([^0-9]|$)/', $txt)) {
+            return 10;
+        }
+        return 0;
+    }
+    if ($n >= 1000 && $n < 10000) {
+        return 1000;
+    }
+    if ($n >= 100 && $n < 1000) {
+        return 100;
+    }
+    if ($n >= 10 && $n < 100) {
+        return 10;
+    }
+    return 0;
+}
+
+function cpe_iface_is_eth_name($name)
+{
+    $name = strtolower(trim((string) $name));
+    if ($name === '') {
+        return false;
+    }
+    // تجاهل وايرلس / لوبك / PPP
+    if (strpos($name, 'ath') === 0 || strpos($name, 'wifi') === 0 || strpos($name, 'wlan') === 0) {
+        return false;
+    }
+    if ($name === 'lo' || strpos($name, 'ppp') === 0 || strpos($name, 'tun') === 0) {
+        return false;
+    }
+    // إيثرنت حقيقي أو جسر LAN
+    if (preg_match('/^(eth|en|lan|wan|br|switch)/', $name)) {
+        return true;
+    }
+    return false;
+}
+
+function cpe_iface_is_up($if, $st)
+{
+    foreach (array($st, $if) as $bag) {
+        if (!is_array($bag)) {
+            continue;
+        }
+        if (array_key_exists('plugged', $bag)) {
+            $p = $bag['plugged'];
+            if ($p === 0 || $p === '0' || $p === false || $p === 'false') {
+                return false;
+            }
+            if ($p === 1 || $p === '1' || $p === true || $p === 'true') {
+                return true;
+            }
+        }
+        if (array_key_exists('up', $bag)) {
+            $u = $bag['up'];
+            if ($u === 0 || $u === '0' || $u === false || $u === 'false' || $u === 'down') {
+                return false;
+            }
+            if ($u === 1 || $u === '1' || $u === true || $u === 'true' || $u === 'up') {
+                return true;
+            }
+        }
+        if (array_key_exists('enabled', $bag) && ($bag['enabled'] === false || $bag['enabled'] === 0 || $bag['enabled'] === '0')) {
+            return false;
+        }
+    }
+    // إذا ماكو إشارة واضحة — اعتبره مرشّح
+    return true;
+}
+
+function cpe_eth_from_json($j)
+{
+    if (!is_array($j)) {
+        return 0;
+    }
+    $best = 0;
+    $bags = array();
+    foreach (array('interfaces', 'iflist', 'lan', 'wan', 'ethernet') as $key) {
+        if (!empty($j[$key]) && is_array($j[$key])) {
+            $bags[] = $j[$key];
+        }
+    }
+    if (!$bags) {
+        $bags[] = $j;
+    }
+    foreach ($bags as $bag) {
+        if (!is_array($bag)) {
+            continue;
+        }
+        $list = isset($bag[0]) ? $bag : array($bag);
+        foreach ($list as $if) {
+            if (!is_array($if)) {
+                continue;
+            }
+            $name = '';
+            foreach (array('ifname', 'name', 'iface') as $nk) {
+                if (!empty($if[$nk])) {
+                    $name = (string) $if[$nk];
+                    break;
+                }
+            }
+            if (!cpe_iface_is_eth_name($name)) {
+                continue;
+            }
+            $st = (isset($if['status']) && is_array($if['status'])) ? $if['status'] : $if;
+            if (!cpe_iface_is_up($if, $st)) {
+                continue;
+            }
+            foreach (array('speed', 'linkspeed', 'link_speed', 'rate', 'eth_speed') as $sk) {
+                $raw = null;
+                if (isset($st[$sk])) {
+                    $raw = $st[$sk];
+                } elseif (isset($if[$sk])) {
+                    $raw = $if[$sk];
+                }
+                if ($raw === null) {
+                    continue;
+                }
+                $mb = cpe_eth_mbps($raw);
+                if ($mb > $best) {
+                    $best = $mb;
+                }
+            }
+        }
+    }
+    return $best;
+}
+
+function cpe_uptime_sec($j)
+{
+    if (!is_array($j)) {
+        return null;
+    }
+    $cands = array();
+    if (isset($j['host']) && is_array($j['host']) && isset($j['host']['uptime'])) {
+        $cands[] = $j['host']['uptime'];
+    }
+    foreach (array('uptime', 'sys_uptime', 'system_uptime') as $k) {
+        if (isset($j[$k])) {
+            $cands[] = $j[$k];
+        }
+    }
+    foreach ($cands as $raw) {
+        if (is_numeric($raw)) {
+            return (int) $raw;
+        }
+    }
+    return null;
+}
+
+function cpe_http_json($base, $path, $user, $pass, $cookie)
+{
+    if (!function_exists('devices_http_request')) {
+        return null;
+    }
+    $st = devices_http_request(rtrim($base, '/') . $path, array(
+        'user' => $user,
+        'pass' => $pass,
+        'cookie' => $cookie,
+        'timeout' => 6,
+        'headers' => array('Accept: application/json'),
+    ));
+    if (empty($st['body']) || $st['body'][0] !== '{') {
+        return null;
+    }
+    $j = json_decode($st['body'], true);
+    return is_array($j) ? $j : null;
+}
+
+function cpe_probe_ubnt($ip, $user, $pass)
+{
+    if (!function_exists('devices_ubiquiti_login') || !function_exists('devices_ubiquiti_status')) {
+        return array('ok' => false, 'error' => 'no_login');
+    }
+    // أغلب AirOS على HTTPS؛ نبدأ فيه لتفادي Hop إضافي
+    $bases = array('https://' . $ip, 'http://' . $ip);
+    $sawLogin = false;
+    $sawReject = false;
+    $tried = array();
+    foreach ($bases as $base) {
+        $auth = devices_ubiquiti_login($base, $user, $pass);
+        $useBase = !empty($auth['base']) ? (string) $auth['base'] : $base;
+        $key = strtolower($useBase);
+        if (isset($tried[$key])) {
+            continue;
+        }
+        $tried[$key] = 1;
+        if (empty($auth['ok'])) {
+            if (!empty($auth['reject'])) {
+                $sawReject = true;
+            }
+            continue;
+        }
+        $sawLogin = true;
+        $cookie = !empty($auth['cookie']) ? (string) $auth['cookie'] : '';
+        $j = devices_ubiquiti_status($useBase, $user, $pass, $cookie);
+        if (!is_array($j)) {
+            continue;
+        }
+        return array(
+            'ok' => true,
+            'eth' => cpe_eth_from_json($j),
+            'uptime' => cpe_uptime_sec($j),
+            'error' => '',
+        );
+    }
+    // دخول نجح لكن status ما رجع → مو باسورد غلط
+    if ($sawLogin) {
+        return array('ok' => false, 'error' => 'status');
+    }
+    return array('ok' => false, 'error' => 'auth', 'reject' => $sawReject ? 1 : 0);
+}
+
+function cpe_probe_tplink($ip, $user, $pass)
+{
+    if (!function_exists('devices_http_request')) {
+        return array('ok' => false, 'error' => 'curl');
+    }
+    $userTries = array();
+    $user = trim((string) $user);
+    $userTries[] = $user;
+    if ($user !== '' && $user !== 'admin') {
+        $userTries[] = 'admin';
+    }
+    if ($user !== '') {
+        $userTries[] = ''; // بعض أجهزة Pharos/CPE: باسورد فقط
+    }
+    $seen = array();
+    foreach (array('http://' . $ip, 'https://' . $ip) as $base) {
+        foreach ($userTries as $tryUser) {
+            $uk = $base . '|' . $tryUser;
+            if (isset($seen[$uk])) {
+                continue;
+            }
+            $seen[$uk] = 1;
+            $bodies = array(
+                json_encode(array(
+                    'method' => 'do',
+                    'login' => array('username' => $tryUser, 'password' => $pass),
+                )),
+                json_encode(array(
+                    'method' => 'do',
+                    'login' => array('password' => $pass),
+                )),
+            );
+            foreach ($bodies as $body) {
+                $login = devices_http_request($base . '/data/login.json', array(
+                    'method' => 'POST',
+                    'body' => $body,
+                    'headers' => array('Content-Type: application/json'),
+                    'timeout' => 4,
+                ));
+                $cookie = !empty($login['cookie']) ? (string) $login['cookie'] : '';
+                $code = isset($login['code']) ? (int) $login['code'] : 0;
+                $okBody = !empty($login['body']) && (
+                    strpos($login['body'], '"error_code":0') !== false
+                    || strpos($login['body'], '"error_code": 0') !== false
+                );
+                if ($code > 0 && $code < 400 && ($cookie !== '' || $okBody)) {
+                    foreach (array('/data/status.json', '/data/sys.json') as $path) {
+                        $j = cpe_http_json($base, $path, $tryUser, $pass, $cookie);
+                        if (!is_array($j)) {
+                            continue;
+                        }
+                        return array(
+                            'ok' => true,
+                            'eth' => cpe_eth_from_json($j),
+                            'uptime' => cpe_uptime_sec($j),
+                            'error' => '',
+                        );
+                    }
+                    if ($okBody || $cookie !== '') {
+                        return array('ok' => true, 'eth' => 0, 'uptime' => null, 'error' => '');
+                    }
+                }
+            }
+        }
+    }
+    return array('ok' => false, 'error' => 'auth');
+}
+
+function cpe_probe_tenda($ip, $user, $pass)
+{
+    if (!function_exists('devices_http_request')) {
+        return array('ok' => false, 'error' => 'curl');
+    }
+    $md5 = md5($pass);
+    foreach (array('http://' . $ip, 'https://' . $ip) as $base) {
+        $login = devices_http_request($base . '/login/Auth', array(
+            'method' => 'POST',
+            'body' => http_build_query(array('username' => $user, 'password' => $md5)),
+            'headers' => array('Content-Type: application/x-www-form-urlencoded'),
+            'timeout' => 6,
+        ));
+        $cookie = !empty($login['cookie']) ? (string) $login['cookie'] : '';
+        foreach (array('/goform/GetRouterStatus', '/goform/getSysTools') as $path) {
+            $j = cpe_http_json($base, $path, $user, $pass, $cookie);
+            if (!is_array($j)) {
+                continue;
+            }
+            return array(
+                'ok' => true,
+                'eth' => cpe_eth_from_json($j),
+                'uptime' => cpe_uptime_sec($j),
+                'error' => '',
+            );
+        }
+    }
+    return array('ok' => false, 'error' => 'auth');
+}
+
+/**
+ * هل المشترك متصل حالياً وبآيبي صالح للفحص؟
+ * الطافي → لا نحاول الدخول على جهازه.
+ */
+function cpe_subscriber_live_target($pdo, $tenantId, $username, $ipHint = '')
+{
+    $username = trim((string) $username);
+    $tid = (int) $tenantId;
+    if ($username === '' || !$pdo) {
+        return null;
+    }
+    if ($tid <= 0) {
+        $tid = 1;
+    }
+    try {
+        $st = $pdo->prepare(
+            'SELECT is_online, framed_ip, online_since
+             FROM sas_users_cache
+             WHERE tenant_id = :t AND username = :u
+             LIMIT 1'
+        );
+        $st->execute(array(':t' => $tid, ':u' => $username));
+        $row = $st->fetch(PDO::FETCH_ASSOC);
+    } catch (Exception $e) {
+        $row = false;
+    }
+    if (!$row || empty($row['is_online'])) {
+        return null;
+    }
+    $ip = isset($row['framed_ip']) ? trim((string) $row['framed_ip']) : '';
+    if ($ip === '' || !filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+        $hint = trim((string) $ipHint);
+        if ($hint !== '' && filter_var($hint, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+            $ip = $hint;
+        } else {
+            return null;
+        }
+    }
+    return array(
+        'framed_ip' => $ip,
+        'online_since' => isset($row['online_since']) ? $row['online_since'] : '',
+    );
+}
+
+function cpe_check_one($pdo, $config, $username, $ip, $onlineSince, $tenantId = 0)
+{
+    cpe_check_ensure($pdo);
+    $tid = (int) $tenantId;
+    if ($tid <= 0 && !empty($GLOBALS['cpe_check_tenant'])) {
+        $tid = (int) $GLOBALS['cpe_check_tenant'];
+    }
+    if ($tid <= 0 && function_exists('current_tenant_id')) {
+        $tid = (int) current_tenant_id();
+    }
+    if ($tid <= 0) {
+        $tid = 1;
+    }
+    $username = trim((string) $username);
+    $ip = trim((string) $ip);
+    // لا تفحص جهاز مشترك طافي — حتى لو وقع بالدوري بآيبي قديم
+    $live = cpe_subscriber_live_target($pdo, $tid, $username, $ip);
+    if (!$live) {
+        return false;
+    }
+    $ip = $live['framed_ip'];
+    if ($onlineSince === '' || $onlineSince === null) {
+        $onlineSince = $live['online_since'];
+    }
+    $row = cpe_check_get($pdo, $tid, $username);
+    if (!$row) {
+        $row = array('kind' => 'ubnt', 'user_custom' => '', 'pass_custom' => '', 'tenant_id' => $tid);
+    } else {
+        $row['tenant_id'] = $tid;
+    }
+    list($user, $pass, $kind) = cpe_check_credentials($config, $row, $pdo, $tid);
+    $probe = cpe_probe_kind($kind, $ip, $user, $pass);
+    $userUp = null;
+    if ($onlineSince) {
+        $ts = strtotime((string) $onlineSince);
+        if ($ts) {
+            $userUp = max(0, time() - $ts);
+        }
+    }
+    $devUp = (isset($probe['uptime']) && $probe['uptime'] !== null) ? (int) $probe['uptime'] : null;
+    $gap = null;
+    $upWarn = 0;
+    if ($devUp !== null && $userUp !== null) {
+        $gap = cpe_gap_abs($devUp, $userUp);
+        if (cpe_gap_is_warn($devUp, $userUp)) {
+            $upWarn = 1;
+        }
+    }
+    // بعد معالجة (ريبوت): إذا الفرق ما تفاقم أو تحسّن → اعتبره طبيعي
+    $fixGap = isset($row['fix_gap_sec']) && $row['fix_gap_sec'] !== null && $row['fix_gap_sec'] !== ''
+        ? (int) $row['fix_gap_sec'] : null;
+    $hadFix = !empty($row['resolved_at']) && $fixGap !== null;
+    if ($upWarn === 1 && $hadFix && $gap !== null) {
+        if ($gap <= ($fixGap + 120)) {
+            // نفس الوقت أو أفضل → طبيعي
+            $upWarn = 0;
+        }
+        // تفاقم → يبقى التحذير ويصفّر المعالجة أدناه
+    }
+    $eth = !empty($probe['ok']) ? (int) $probe['eth'] : 0;
+    $linkWarn = ($eth === 10) ? 1 : 0;
+    $ok = !empty($probe['ok']) ? 1 : 0;
+    $err = $ok ? '' : (isset($probe['error']) ? (string) $probe['error'] : 'fail');
+    $hadChecked = !empty($row['last_check_at']);
+    $oldBad = $hadChecked && (
+        !empty($row['link_warn'])
+        || !empty($row['uptime_warn'])
+        || (isset($row['login_ok']) && (int) $row['login_ok'] === 0)
+        || (isset($row['eth_mbps']) && (int) $row['eth_mbps'] === 10)
+    );
+    $newBad = ($linkWarn === 1) || ($upWarn === 1) || ($ok !== 1);
+    // بعد الفحص: لا نبقي حالة «تمت معالجته» صفراء — إما تنبيه فعلي أو سليم
+    $resolvedAt = null;
+    $keepFixGap = null;
+    try {
+        $pdo->prepare(
+            'INSERT INTO subscriber_cpe
+                (tenant_id, username, kind, user_custom, pass_custom, eth_mbps, dev_uptime, user_uptime, gap_sec, link_warn, uptime_warn, login_ok, last_error, resolved_at, fix_gap_sec, last_check_at, updated_at)
+             VALUES (:t, :u, :k, :cu, :p, :eth, :du, :uu, :gap, :lw, :uw, :ok, :err, :ra, :fg, NOW(), NOW())
+             ON DUPLICATE KEY UPDATE
+                eth_mbps = VALUES(eth_mbps),
+                dev_uptime = VALUES(dev_uptime),
+                user_uptime = VALUES(user_uptime),
+                gap_sec = VALUES(gap_sec),
+                link_warn = VALUES(link_warn),
+                uptime_warn = VALUES(uptime_warn),
+                login_ok = VALUES(login_ok),
+                last_error = VALUES(last_error),
+                resolved_at = VALUES(resolved_at),
+                fix_gap_sec = VALUES(fix_gap_sec),
+                last_check_at = NOW(),
+                updated_at = NOW()'
+        )->execute(array(
+            ':t' => $tid,
+            ':u' => $username,
+            ':k' => $kind,
+            ':cu' => isset($row['user_custom']) ? (string) $row['user_custom'] : '',
+            ':p' => isset($row['pass_custom']) ? (string) $row['pass_custom'] : '',
+            ':eth' => $eth > 0 ? $eth : null,
+            ':du' => $devUp,
+            ':uu' => $userUp,
+            ':gap' => $gap,
+            ':lw' => $linkWarn,
+            ':uw' => $upWarn,
+            ':ok' => $ok,
+            ':err' => substr($err, 0, 80),
+            ':ra' => $resolvedAt,
+            ':fg' => $keepFixGap,
+        ));
+    } catch (Exception $e) {
+    }
+    return $ok ? true : false;
+}
+
+function cpe_check_candidates($pdo, $limit = 1, $force = false, $tenantId = 0, $useAgentScope = false)
+{
+    cpe_check_ensure($pdo);
+    $limit = (int) $limit;
+    if ($limit < 1) {
+        $limit = 1;
+    }
+    if ($limit > 800) {
+        $limit = 800;
+    }
+    $due = $force
+        ? '1=1'
+        : '(p.last_check_at IS NULL OR p.last_check_at < DATE_SUB(NOW(), INTERVAL 1 HOUR))';
+    $scope = '';
+    if ($useAgentScope) {
+        $scope = cpe_scope_sql('c');
+    } elseif ((int) $tenantId > 0) {
+        $scope = ' AND c.tenant_id = ' . (int) $tenantId;
+    }
+    try {
+        return $pdo->query(
+            'SELECT c.tenant_id, c.username, c.framed_ip, c.online_since, p.kind
+             FROM sas_users_cache c
+             LEFT JOIN subscriber_cpe p ON p.tenant_id = c.tenant_id AND p.username = c.username
+             WHERE c.is_online = 1
+               AND c.framed_ip IS NOT NULL AND c.framed_ip <> ""
+               AND ' . $due . $scope . '
+             ORDER BY (p.last_check_at IS NULL) DESC, p.last_check_at ASC
+             LIMIT ' . $limit
+        )->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Exception $e) {
+        return array();
+    }
+}
+
+function cpe_queue_rows($pdo, $tenantId = 0, $isEn = false)
+{
+    cpe_check_ensure($pdo);
+    $scope = cpe_scope_sql('c');
+    if ($scope === '' && (int) $tenantId > 0) {
+        $scope = ' AND c.tenant_id = ' . (int) $tenantId;
+    }
+    try {
+        $rows = $pdo->query(
+            'SELECT c.tenant_id, c.username, c.framed_ip, c.online_since, c.display_name,
+                    p.kind, p.eth_mbps, p.link_warn, p.uptime_warn, p.login_ok, p.gap_sec,
+                    p.last_error, p.resolved_at, p.last_check_at
+             FROM sas_users_cache c
+             LEFT JOIN subscriber_cpe p ON p.tenant_id = c.tenant_id AND p.username = c.username
+             WHERE c.is_online = 1
+               AND c.framed_ip IS NOT NULL AND c.framed_ip <> ""
+               ' . $scope . '
+             ORDER BY c.username ASC
+             LIMIT 800'
+        )->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Exception $e) {
+        return array();
+    }
+    $out = array();
+    foreach ($rows as $row) {
+        if (!filter_var($row['framed_ip'], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+            continue;
+        }
+        // أثناء طابور الفحص: نعرضهم أولاً كـ pending ثم تتحدث الداتا
+        $row['last_check_at'] = null;
+        $view = cpe_row_view($row, $isEn);
+        $view['state'] = 'pending';
+        $view['note'] = '…';
+        $view['pending'] = 1;
+        $out[] = $view;
+    }
+    return $out;
+}
+
+function cpe_check_slice($pdo, $config, $limit = 6, $force = false, $tenantId = 0)
+{
+    if (!$pdo) {
+        return 0;
+    }
+    // حدّث أونلاين قبل الدوري حتى ما نطرق أجهزة طافية
+    cpe_refresh_live_ips($pdo, $config, false, 25);
+    $rows = cpe_check_candidates($pdo, $limit, $force, $tenantId, false);
+    $n = 0;
+    foreach ($rows as $row) {
+        if (!filter_var($row['framed_ip'], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+            continue;
+        }
+        $tidRow = (int) $row['tenant_id'];
+        if (!cpe_subscriber_live_target($pdo, $tidRow, $row['username'], $row['framed_ip'])) {
+            continue;
+        }
+        $GLOBALS['cpe_check_tenant'] = $tidRow;
+        cpe_check_one($pdo, $config, $row['username'], $row['framed_ip'], isset($row['online_since']) ? $row['online_since'] : '', $tidRow);
+        $n++;
+    }
+    return $n;
+}
+
+function cpe_gap_format($sec)
+{
+    $sec = max(0, (int) $sec);
+    $d = (int) floor($sec / 86400);
+    $h = (int) floor(($sec % 86400) / 3600);
+    $m = (int) floor(($sec % 3600) / 60);
+    return sprintf('%02d:%02d:%02d', $d, $h, $m);
+}
+
+function cpe_row_view($row, $isEn = false)
+{
+    $eth = isset($row['eth_mbps']) ? (int) $row['eth_mbps'] : 0;
+    $is10 = ($eth === 10) || !empty($row['link_warn']);
+    $ethTxt = $eth === 1000 ? '1G' : ($eth > 0 ? ($eth . 'M') : '—');
+    $gap = isset($row['gap_sec']) ? (int) $row['gap_sec'] : 0;
+    $loginOk = !isset($row['login_ok']) ? null : (int) $row['login_ok'];
+    $checked = !empty($row['last_check_at']);
+    $hasGap = $checked && !empty($row['uptime_warn']);
+    $hasAuth = $checked && ($loginOk === 0);
+    $problem = $is10 || $hasGap || $hasAuth;
+    $resolvedAt = !empty($row['resolved_at']) ? strtotime((string) $row['resolved_at']) : 0;
+    $fixed = ($checked && !$problem && $resolvedAt && (time() - $resolvedAt) < 86400);
+    $ip = isset($row['framed_ip']) ? trim((string) $row['framed_ip']) : '';
+    $ipUrl = '';
+    if ($ip !== '') {
+        $ipUrl = function_exists('sas_cpe_login_url') ? sas_cpe_login_url($ip) : ('http://' . $ip . '/');
+        if ($ipUrl === '') {
+            $ipUrl = 'http://' . $ip . '/';
+        }
+    }
+    $isOnline = !isset($row['is_online']) ? 1 : (!empty($row['is_online']) ? 1 : 0);
+    if (!$checked) {
+        $state = 'pending';
+        $note = '…';
+    } elseif ($is10) {
+        $state = 'bad'; // أحمر — 10M فقط
+        $note = $isEn ? 'Cable at 10M' : 'السلك يشتغل 10M';
+    } elseif ($hasAuth) {
+        $state = 'auth'; // برتقالي — فشل الدخول / تعذر القراءة
+        $err = isset($row['last_error']) ? (string) $row['last_error'] : '';
+        if ($err === 'status') {
+            $note = $isEn ? 'Status read failed' : 'تعذر قراءة الحالة';
+        } else {
+            $note = $isEn ? 'Login failed' : 'فشل الدخول';
+        }
+    } elseif ($hasGap) {
+        $state = 'gap'; // أزرق — فرق ابتائم
+        $note = $isEn ? 'Uptime gap' : 'فرق الابتائم';
+    } else {
+        // بعد المعالجة أو السليم — نفس الحالة الطبيعية (بدون صف أصفر «تمت معالجته»)
+        $state = 'ok';
+        $note = $isEn ? 'OK' : 'سليم';
+    }
+    if (!$isOnline) {
+        // الطافي: يبقى آخر فحص، مع ملاحظة واضحة — بدون أزرار دخول/معالجة
+        $note = $isEn ? ('Offline · ' . $note) : ('طافي · ' . $note);
+        $ipUrl = '';
+    }
+    return array(
+        'username' => isset($row['username']) ? (string) $row['username'] : '',
+        'framed_ip' => $ip,
+        'ip_url' => $ipUrl,
+        'kind' => cpe_kind_label(isset($row['kind']) ? $row['kind'] : 'ubnt'),
+        'kind_code' => cpe_check_kind(isset($row['kind']) ? $row['kind'] : 'ubnt'),
+        'cpe_user' => isset($row['user_custom']) ? trim((string) $row['user_custom']) : '',
+        'eth' => $eth,
+        'eth_txt' => $ethTxt,
+        'is10' => $is10 ? 1 : 0,
+        'is_online' => $isOnline,
+        'state' => $state,
+        'can_fix' => ($isOnline && $state === 'gap' && $ip !== '') ? 1 : 0,
+        'can_cred' => ($isOnline && $state === 'auth') ? 1 : 0,
+        'fixed' => $fixed ? 1 : 0,
+        'pending' => ($state === 'pending') ? 1 : 0,
+        'gap_txt' => ($gap > 0 || $hasGap) ? cpe_gap_format($gap) : '—',
+        'note' => $note,
+        'url' => function_exists('sas_user_url')
+            ? sas_user_url(isset($row['username']) ? $row['username'] : '')
+            : ('sas_user.php?u=' . rawurlencode(isset($row['username']) ? $row['username'] : '')),
+    );
+}
+
+/**
+ * ريبوت CPE المشترك وتسجيل معالجة فرق الابتائم
+ */
+function cpe_fix_gap_reboot($pdo, $config, $username, $tenantId = 0, $isEn = false)
+{
+    $username = trim((string) $username);
+    if ($username === '' || !$pdo) {
+        return array('ok' => false, 'error' => 'user');
+    }
+    cpe_check_ensure($pdo);
+    $tid = (int) $tenantId;
+    if ($tid <= 0 && function_exists('current_tenant_id')) {
+        $tid = (int) current_tenant_id();
+    }
+    if ($tid <= 0) {
+        $tid = 1;
+    }
+    $scope = cpe_scope_sql('c');
+    if ($scope === '' && $tid > 0) {
+        $scope = ' AND c.tenant_id = ' . $tid;
+    }
+    try {
+        $st = $pdo->prepare(
+            'SELECT c.tenant_id, c.username, c.framed_ip, p.gap_sec, p.kind, p.user_custom, p.pass_custom
+             FROM sas_users_cache c
+             LEFT JOIN subscriber_cpe p ON p.tenant_id = c.tenant_id AND p.username = c.username
+             WHERE c.username = :u
+               AND c.framed_ip IS NOT NULL AND c.framed_ip <> ""
+               ' . $scope . '
+             LIMIT 1'
+        );
+        $st->execute(array(':u' => $username));
+        $row = $st->fetch(PDO::FETCH_ASSOC);
+    } catch (Exception $e) {
+        $row = false;
+    }
+    if (!$row || !filter_var($row['framed_ip'], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+        return array('ok' => false, 'error' => 'ip');
+    }
+    $tid = (int) $row['tenant_id'];
+    $ip = trim((string) $row['framed_ip']);
+    $saved = array(
+        'kind' => isset($row['kind']) ? $row['kind'] : 'ubnt',
+        'user_custom' => isset($row['user_custom']) ? $row['user_custom'] : '',
+        'pass_custom' => isset($row['pass_custom']) ? $row['pass_custom'] : '',
+        'tenant_id' => $tid,
+    );
+    list($user, $pass, $kind) = cpe_check_credentials($config, $saved, $pdo, $tid);
+    if ($kind !== 'ubnt' || !function_exists('devices_ubiquiti_reboot')) {
+        return array('ok' => false, 'error' => 'kind');
+    }
+    $reboot = array('ok' => false);
+    foreach (array('https://' . $ip, 'http://' . $ip) as $base) {
+        $reboot = devices_ubiquiti_reboot($base, $user, $pass);
+        if (!empty($reboot['ok'])) {
+            break;
+        }
+    }
+    if (empty($reboot['ok'])) {
+        return array('ok' => false, 'error' => isset($reboot['error']) ? $reboot['error'] : 'reboot');
+    }
+    $gapNow = isset($row['gap_sec']) ? (int) $row['gap_sec'] : 0;
+    try {
+        $pdo->prepare(
+            'INSERT INTO subscriber_cpe
+                (tenant_id, username, kind, user_custom, pass_custom, uptime_warn, resolved_at, fix_gap_sec, updated_at)
+             VALUES (:t, :u, :k, :cu, :p, 0, NOW(), :fg, NOW())
+             ON DUPLICATE KEY UPDATE
+                uptime_warn = 0,
+                resolved_at = NOW(),
+                fix_gap_sec = VALUES(fix_gap_sec),
+                updated_at = NOW()'
+        )->execute(array(
+            ':t' => $tid,
+            ':u' => $username,
+            ':k' => $kind,
+            ':cu' => (string) $saved['user_custom'],
+            ':p' => (string) $saved['pass_custom'],
+            ':fg' => $gapNow,
+        ));
+    } catch (Exception $e) {
+    }
+    $full = cpe_check_get($pdo, $tid, $username);
+    if ($full && !empty($row['framed_ip'])) {
+        $full['framed_ip'] = $row['framed_ip'];
+    }
+    return array(
+        'ok' => true,
+        'row' => $full ? cpe_row_view($full, $isEn) : null,
+    );
+}
+
+function cpe_refresh_live_ips($pdo, $config, $force = false, $minInterval = 8)
+{
+    if (!$pdo || !is_array($config) || !function_exists('sas_refresh_online_flags_throttled')) {
+        return 0;
+    }
+    $minInterval = (int) $minInterval;
+    if ($minInterval < 0) {
+        $minInterval = 0;
+    }
+    return sas_refresh_online_flags_throttled($pdo, $config, $force ? 0 : $minInterval, (bool) $force);
+}
+
+function cpe_ip_snapshot($pdo, $tenantId = 0, $usernames = null)
+{
+    if (!$pdo) {
+        return array();
+    }
+    $scope = cpe_scope_sql('c');
+    if ($scope === '' && (int) $tenantId > 0) {
+        $scope = ' AND c.tenant_id = ' . (int) $tenantId;
+    }
+    $params = array();
+    $userFilter = '';
+    if (is_array($usernames) && $usernames) {
+        $in = array();
+        $i = 0;
+        foreach ($usernames as $u) {
+            $u = trim((string) $u);
+            if ($u === '') {
+                continue;
+            }
+            $key = ':u' . $i;
+            $in[] = $key;
+            $params[$key] = $u;
+            $i++;
+            if ($i >= 400) {
+                break;
+            }
+        }
+        if ($in) {
+            $userFilter = ' AND c.username IN (' . implode(',', $in) . ')';
+        }
+    }
+    try {
+        $st = $pdo->prepare(
+            'SELECT c.username, c.framed_ip, c.is_online
+             FROM sas_users_cache c
+             WHERE 1=1 ' . $scope . $userFilter . '
+             LIMIT 900'
+        );
+        $st->execute($params);
+        $rows = $st->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Exception $e) {
+        return array();
+    }
+    $out = array();
+    foreach ($rows as $row) {
+        $user = isset($row['username']) ? (string) $row['username'] : '';
+        if ($user === '') {
+            continue;
+        }
+        $ip = isset($row['framed_ip']) ? trim((string) $row['framed_ip']) : '';
+        if ($ip !== '' && !filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+            $ip = '';
+        }
+        $ipUrl = '';
+        if ($ip !== '') {
+            $ipUrl = function_exists('sas_cpe_login_url') ? sas_cpe_login_url($ip) : ('http://' . $ip . '/');
+            if ($ipUrl === '') {
+                $ipUrl = 'http://' . $ip . '/';
+            }
+        }
+        $out[$user] = array(
+            'framed_ip' => $ip,
+            'ip_url' => $ipUrl,
+            'is_online' => !empty($row['is_online']) ? 1 : 0,
+        );
+    }
+    return $out;
+}
+
+function cpe_check_named($pdo, $config, $username, $tenantId = 0)
+{
+    $username = trim((string) $username);
+    if ($username === '' || !$pdo) {
+        return null;
+    }
+    if ((int) $tenantId <= 0 && function_exists('current_tenant_id')) {
+        $tenantId = (int) current_tenant_id();
+    }
+    // حدّث آيبيات الأونلاين (مخنوق) قبل قراءة IP هذا المشترك
+    cpe_refresh_live_ips($pdo, $config, false, 18);
+    $scope = cpe_scope_sql('c');
+    if ($scope === '' && (int) $tenantId > 0) {
+        $scope = ' AND c.tenant_id = ' . (int) $tenantId;
+    }
+    try {
+        $st = $pdo->prepare(
+            'SELECT c.tenant_id, c.username, c.framed_ip, c.online_since
+             FROM sas_users_cache c
+             WHERE c.username = :u
+               AND c.is_online = 1
+               AND c.framed_ip IS NOT NULL AND c.framed_ip <> ""
+               ' . $scope . '
+             LIMIT 1'
+        );
+        $st->execute(array(':u' => $username));
+        $row = $st->fetch(PDO::FETCH_ASSOC);
+    } catch (Exception $e) {
+        $row = false;
+    }
+    if (!$row || !filter_var($row['framed_ip'], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+        return null;
+    }
+    $tid = (int) $row['tenant_id'];
+    $GLOBALS['cpe_check_tenant'] = $tid;
+    cpe_check_one($pdo, $config, $row['username'], $row['framed_ip'], isset($row['online_since']) ? $row['online_since'] : '', $tid);
+    $full = cpe_check_get($pdo, $tid, $row['username']);
+    if (!$full) {
+        return null;
+    }
+    $full['framed_ip'] = $row['framed_ip'];
+    $full['is_online'] = 1;
+    return $full;
+}
+
+function cpe_check_next($pdo, $config, $force = true, $tenantId = 0)
+{
+    if ((int) $tenantId <= 0 && function_exists('current_tenant_id')) {
+        $tenantId = (int) current_tenant_id();
+    }
+    $cands = cpe_check_candidates($pdo, 1, $force, $tenantId, true);
+    if (!$cands) {
+        return null;
+    }
+    $row = $cands[0];
+    if (!filter_var($row['framed_ip'], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+        return null;
+    }
+    $tid = (int) $row['tenant_id'];
+    if (!cpe_subscriber_live_target($pdo, $tid, $row['username'], $row['framed_ip'])) {
+        return null;
+    }
+    $GLOBALS['cpe_check_tenant'] = $tid;
+    cpe_check_one($pdo, $config, $row['username'], $row['framed_ip'], isset($row['online_since']) ? $row['online_since'] : '', $tid);
+    $full = cpe_check_get($pdo, $tid, $row['username']);
+    if (!$full) {
+        return null;
+    }
+    $full['framed_ip'] = $row['framed_ip'];
+    $full['is_online'] = 1;
+    return $full;
+}
+
+function cpe_warn_map($pdo)
+{
+    static $map = null;
+    if ($map !== null) {
+        return $map;
+    }
+    $map = array();
+    if (!$pdo) {
+        return $map;
+    }
+    cpe_check_ensure($pdo);
+    $tid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 0;
+    try {
+        $sql = 'SELECT p.username, p.eth_mbps, p.link_warn, p.uptime_warn, p.gap_sec, p.login_ok, p.last_error
+             FROM subscriber_cpe p
+             INNER JOIN sas_users_cache c ON c.tenant_id = p.tenant_id AND c.username = p.username
+             WHERE (p.link_warn = 1 OR p.uptime_warn = 1 OR p.login_ok = 0)';
+        if ($tid > 0) {
+            $sql .= ' AND p.tenant_id = ' . $tid;
+        }
+        $sql .= cpe_scope_sql('c');
+        $rows = $pdo->query($sql)->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($rows as $row) {
+            $map[(string) $row['username']] = $row;
+        }
+    } catch (Exception $e) {
+    }
+    return $map;
+}
+
+function cpe_warn_html($username)
+{
+    $username = (string) $username;
+    if (!isset($GLOBALS['pdo'])) {
+        return '';
+    }
+    $map = cpe_warn_map($GLOBALS['pdo']);
+    if (!isset($map[$username])) {
+        return '';
+    }
+    $row = $map[$username];
+    $html = '';
+    if (!empty($row['link_warn'])) {
+        $html .= '<span title="إيثرنت 10M" style="display:inline-flex;margin-inline-start:6px;padding:1px 6px;border-radius:999px;background:#fee2e2;color:#b91c1c;font-size:11px;font-weight:800;">10M</span>';
+    }
+    if (!empty($row['uptime_warn'])) {
+        $html .= '<span title="فرق الأب تايم أكثر من 5 دقائق" style="display:inline-flex;margin-inline-start:6px;padding:1px 6px;border-radius:999px;background:#ffedd5;color:#c2410c;font-size:11px;font-weight:800;">Δ</span>';
+    }
+    return $html;
+}
+
+function cpe_kind_label($kind)
+{
+    $kind = cpe_check_kind($kind);
+    if ($kind === 'tplink') {
+        return 'TP-LINK';
+    }
+    if ($kind === 'tenda') {
+        return 'TENDA';
+    }
+    return 'Ubiquiti';
+}
+
+function cpe_alert_rows($pdo, $tenantId = 0)
+{
+    return cpe_status_rows($pdo, $tenantId, true);
+}
+
+function cpe_status_rows($pdo, $tenantId = 0, $alertsOnly = false)
+{
+    cpe_check_ensure($pdo);
+    $sql = 'SELECT p.*, c.framed_ip, c.display_name, c.is_online
+            FROM subscriber_cpe p
+            INNER JOIN sas_users_cache c ON c.tenant_id = p.tenant_id AND c.username = p.username
+            WHERE p.last_check_at IS NOT NULL';
+    $params = array();
+    if ($alertsOnly) {
+        $sql .= ' AND (p.link_warn = 1 OR p.uptime_warn = 1 OR p.login_ok = 0 OR p.eth_mbps = 10)';
+    }
+    // نطاق الوكالة الحالية + التابعة عبر cpe_scope_sql على الكاش
+    $sql .= cpe_scope_sql('c');
+    // 10M أحمر → فشل دخول برتقالي → فرق ابتائم أزرق → سليم
+    $sql .= ' ORDER BY
+                CASE WHEN c.is_online = 1 THEN 0 ELSE 1 END ASC,
+                CASE
+                    WHEN p.eth_mbps = 10 OR p.link_warn = 1 THEN 0
+                    WHEN p.login_ok = 0 THEN 1
+                    WHEN p.uptime_warn = 1 THEN 2
+                    ELSE 3
+                END ASC,
+                CASE
+                    WHEN p.eth_mbps IS NULL OR p.eth_mbps = 0 THEN 9999
+                    ELSE p.eth_mbps
+                END ASC,
+                p.username ASC
+              LIMIT 800';
+    try {
+        $st = $pdo->prepare($sql);
+        $st->execute($params);
+        return $st->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Exception $e) {
+        return array();
+    }
+}

@@ -42,7 +42,7 @@ function settings_defaults()
         'tpl_expiry_soon' => "السلام عليكم {name}\nتبقى لديك {days} يوم على اشتراك ({package})\nينتهي بتاريخ {to}\nيرجى التجديد لتجنب انقطاع الخدمة",
         'tpl_schedule_cut' => "السلام عليكم {name}\nتم قطع الإنترنت بسبب عدم تسديد الديون غير المسددة والبالغة {debt}\nبعد تجاوز أيام السماح ({grace} يوم).\nيرجى التسديد لإعادة الخدمة.",
         'tpl_account_created' => "تم إنشاء الحساب\nالاسم: {name}\nاليوزرنيم: {username}\nالباقة: {package}",
-        'tpl_phone_added' => "تمت إضافة رقم الهاتف بنجاح\nالاسم: {name}\nشركة واي فاي لخدمات الانترنت",
+        'tpl_phone_added' => "تمت إضافة رقم الهاتف بنجاح\nالاسم: {name}\n{office}",
         'tpl_auto_activate_on' => "مرحباً {name}\nتم تفعيل خدمة التفعيل التلقائي لخطك\nنتمنى لك تجربة مميزة",
         'tpl_card_transfer' => "تم تحويل كروت\nالوكيل: {name}\nالنوع: {kind}\nالعدد: {count}\nالمبلغ: {total}\nالدين: {debt}\nالتاريخ: {date}",
         'tpl_card_pull' => "تم سحب كروت\nالوكيل: {name}\nالنوع: {kind}\nالعدد: {count}\nالمبلغ: {total}\nالدين: {debt}\nالتاريخ: {date}",
@@ -723,7 +723,7 @@ function apply_settings_to_config($config, $settings)
     if (!isset($config['templates']['phone_added'])
         || trim((string) $config['templates']['phone_added']) === '') {
         $config['templates']['phone_added'] =
-            "تمت إضافة رقم الهاتف بنجاح.\nشركة واي فاي لخدمات الانترنت";
+            "تمت إضافة رقم الهاتف بنجاح.\n{office}";
         if (empty($config['template_labels']['phone_added'])) {
             $labs = wa_default_template_labels($langTpl);
             $config['template_labels']['phone_added'] = isset($labs['phone_added'])

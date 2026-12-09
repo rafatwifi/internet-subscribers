@@ -261,6 +261,60 @@ function device_watch_kind_label($kind)
     return isset($all[$kind]) ? $all[$kind] : $kind;
 }
 
+/**
+ * الماستر عادة من جهة الشركة/برج ثاني (AP / MASTER).
+ * السليف والسويج والسكتر مجموعة الوكيل — هم أساس قرار السايت داون.
+ */
+function device_watch_is_master($row)
+{
+    if (!is_array($row)) {
+        return false;
+    }
+    $kind = strtolower(trim((string) (isset($row['kind']) ? $row['kind'] : '')));
+    // السويج/السكتر/الراديو من جهة الوكيل دائماً
+    if ($kind === 'switch' || $kind === 'sector' || $kind === 'radio' || $kind === 'router') {
+        return false;
+    }
+    $name = trim((string) (isset($row['name']) ? $row['name'] : ''));
+    if ($name === '') {
+        return false;
+    }
+    $upper = strtoupper($name);
+    if (preg_match('/(^|[^A-Z0-9])(MASTER|MASTR)([^A-Z0-9]|$)/', $upper)) {
+        return true;
+    }
+    if (preg_match('/ماستر|ماسطر|مسطر/u', $name)) {
+        return true;
+    }
+    // روابط PtP: AP = ماستر الشركة، ST = سليف الوكيل
+    if ($kind === 'link' || $kind === '') {
+        if (preg_match('/^AP([\s\-_]|$)/i', $name)) {
+            return true;
+        }
+        if (preg_match('/(^|[^A-Z0-9])AP[\s\-_]/i', $upper) && !preg_match('/(^|[^A-Z0-9])ST[\s\-_]/i', $upper)) {
+            // اسم مثل LINK-AP أو AP B1 بدون ST
+            if (preg_match('/(?:^|[\s\-_])AP(?:$|[\s\-_0-9])/i', $name)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+function device_watch_filter_agent_peers($peers)
+{
+    $out = array();
+    if (!is_array($peers)) {
+        return $out;
+    }
+    foreach ($peers as $peer) {
+        if (!device_watch_is_master($peer)) {
+            $out[] = $peer;
+        }
+    }
+    return $out;
+}
+
 function device_watch_known_sites($pdo, $tid, $uid)
 {
     $map = array();
@@ -1198,13 +1252,18 @@ function device_watch_site_peer_count($pdo, $row)
         return 1;
     }
     try {
-        $st = $pdo->prepare('SELECT COUNT(*) FROM device_watch WHERE tenant_id = :t AND user_id = :u AND site = :s AND enabled = 1');
+        $st = $pdo->prepare('SELECT id, name, kind FROM device_watch WHERE tenant_id = :t AND user_id = :u AND site = :s AND enabled = 1');
         $st->execute(array(
             ':t' => (int) $row['tenant_id'],
             ':u' => (int) $row['user_id'],
             ':s' => $site,
         ));
-        $n = (int) $st->fetchColumn();
+        $n = 0;
+        while ($peer = $st->fetch(PDO::FETCH_ASSOC)) {
+            if (!device_watch_is_master($peer)) {
+                $n++;
+            }
+        }
         return $n > 0 ? $n : 1;
     } catch (Exception $e) {
         return 1;
@@ -1234,6 +1293,13 @@ function device_watch_queue_alert($pdo, $config, $row, $case, $when)
         $eventTs = time();
     }
     $holdAt = date('Y-m-d H:i:s', $eventTs);
+    // الماستر (جهة الشركة/برج ثاني): إشعار فردي فوري، لا يدخل تجميع السايت
+    if (device_watch_is_master($row)) {
+        $state = $upN ? 'up' : 'down';
+        device_watch_emit($pdo, $config, $row, $case, device_watch_vars_from_row($row, $state, date('Y-m-d H:i', $eventTs)));
+        device_watch_mark_ip_siblings($pdo, $row, $upN);
+        return;
+    }
     $multi = device_watch_site_peer_count($pdo, $row) >= 2;
     if ($multi && ($case === 'device_watch_up' || $case === 'device_watch_down')) {
         // وقت الحدث الحقيقي لهذا الجهاز (آخر تغيّر مؤكد)
@@ -1354,10 +1420,55 @@ function device_watch_flush_holds_locked($pdo, $config)
             } catch (Exception $e) {
             }
         }
+        // الماستر خارج قرار السايت (برج/جهة الشركة)، مجموعة الوكيل فقط
+        $agents = device_watch_filter_agent_peers($peers);
+        $heldAgents = device_watch_filter_agent_peers($list);
+        $heldMasters = array();
+        foreach ($list as $heldRow) {
+            if (device_watch_is_master($heldRow)) {
+                $heldMasters[] = $heldRow;
+            }
+        }
+        // أي ماستر بانتظار: أرسله فردي فوراً ولا يعلّق السايت
+        if ($heldMasters) {
+            $seenMasterIp = array();
+            foreach ($heldMasters as $heldRow) {
+                $claimedM = device_watch_claim_holds($pdo, array($heldRow));
+                if (!$claimedM) {
+                    continue;
+                }
+                $isUp = isset($heldRow['last_up']) && (string) $heldRow['last_up'] === '1';
+                $upN = $isUp ? 1 : 0;
+                $notified = array_key_exists('notified_up', $heldRow) ? $heldRow['notified_up'] : null;
+                if ($notified !== null && $notified !== '' && (int) $notified === $upN) {
+                    continue;
+                }
+                $ipKey = device_watch_ip_key($heldRow);
+                if ($ipKey !== '' && isset($seenMasterIp[$ipKey])) {
+                    device_watch_mark_ip_siblings($pdo, $heldRow, $upN);
+                    continue;
+                }
+                if ($ipKey !== '') {
+                    $seenMasterIp[$ipKey] = 1;
+                }
+                if (!device_watch_is_primary_ip_row($pdo, $heldRow)) {
+                    device_watch_mark_ip_siblings($pdo, $heldRow, $upN);
+                    continue;
+                }
+                $evt = !empty($heldRow['alert_hold']) ? strtotime((string) $heldRow['alert_hold']) : time();
+                $evtWhen = date('Y-m-d H:i', $evt ? $evt : time());
+                device_watch_emit($pdo, $config, $heldRow, $isUp ? 'device_watch_up' : 'device_watch_down', device_watch_vars_from_row($heldRow, $isUp ? 'up' : 'down', $evtWhen));
+                device_watch_mark_ip_siblings($pdo, $heldRow, $upN);
+            }
+            if (!$heldAgents) {
+                continue;
+            }
+            $list = $heldAgents;
+        }
         $down = 0;
         $up = 0;
         $unknown = 0;
-        foreach ($peers as $peer) {
+        foreach ($agents as $peer) {
             if (!isset($peer['last_up']) || $peer['last_up'] === null || $peer['last_up'] === '') {
                 $unknown++;
             } elseif ((int) $peer['last_up'] === 1) {
@@ -1366,7 +1477,7 @@ function device_watch_flush_holds_locked($pdo, $config)
                 $down++;
             }
         }
-        $total = count($peers);
+        $total = count($agents);
         $multi = ($site !== '' && $total >= 2);
         $allDown = ($multi && $unknown === 0 && $down === $total);
         $allUp = ($multi && $unknown === 0 && $up === $total);
@@ -1374,6 +1485,9 @@ function device_watch_flush_holds_locked($pdo, $config)
         $oldest = 0;
         $newest = 0;
         foreach ($list as $heldRow) {
+            if (device_watch_is_master($heldRow)) {
+                continue;
+            }
             $ts = !empty($heldRow['alert_hold']) ? strtotime((string) $heldRow['alert_hold']) : 0;
             if (!$ts) {
                 continue;
@@ -1404,26 +1518,26 @@ function device_watch_flush_holds_locked($pdo, $config)
         $when = date('Y-m-d H:i', $oldest);
 
         if ($allDown) {
-            $claimed = device_watch_claim_holds($pdo, $peers);
+            $claimed = device_watch_claim_holds($pdo, $agents);
             if (!$claimed) {
                 continue;
             }
             if (!$flag) {
-                device_watch_emit_site($pdo, $config, $peers, 'device_watch_site_down', $when);
+                device_watch_emit_site($pdo, $config, $agents, 'device_watch_site_down', $when);
                 device_watch_site_set($pdo, $tid, $uid, $site, 1);
             } else {
-                device_watch_mark_notified($pdo, $peers, 0);
+                device_watch_mark_notified($pdo, $agents, 0);
             }
             continue;
         }
 
         if ($allUp) {
-            $claimed = device_watch_claim_holds($pdo, $peers);
+            $claimed = device_watch_claim_holds($pdo, $agents);
             if (!$claimed) {
                 continue;
             }
             if ($flag) {
-                device_watch_emit_site($pdo, $config, $peers, 'device_watch_site_up', $when);
+                device_watch_emit_site($pdo, $config, $agents, 'device_watch_site_up', $when);
                 device_watch_site_set($pdo, $tid, $uid, $site, 0);
             } else {
                 $seenIp = array();
