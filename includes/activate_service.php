@@ -160,6 +160,17 @@ function activate_one_subscriber($pdo, $config, $subscriberId, $opts = array())
     } else {
         $plan = resolve_subscriber_plan($pdo, $subscriberId);
     }
+    if (!$plan && !empty($opts['profile_name'])) {
+        $plan = array(
+            'id' => 0,
+            'name' => trim((string) $opts['profile_name']),
+            'monthly_price' => isset($opts['amount']) ? (float) $opts['amount'] : 0,
+            'cost_price' => 0,
+            'sas_profile_id' => isset($opts['sas_profile_id']) ? (int) $opts['sas_profile_id'] : 0,
+            'is_active' => 1,
+            '_virtual' => 1,
+        );
+    }
     if (!$plan) {
         return array(false, 'اختر نوع الاشتراك / الباقة أولاً', null);
     }
@@ -528,6 +539,8 @@ function activate_one_subscriber($pdo, $config, $subscriberId, $opts = array())
             'sas_ok' => $sasOk,
             'sas_message' => $sasMsg,
             'service_name' => $serviceName,
+            'start_date' => $startDate,
+            'end_date' => $endDate,
         ));
     } catch (Exception $e) {
         if ($ownTx && $pdo->inTransaction()) {

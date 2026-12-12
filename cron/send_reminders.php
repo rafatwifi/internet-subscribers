@@ -128,6 +128,13 @@ try {
         require_once __DIR__ . '/../includes/cpe_check.php';
         require_once __DIR__ . '/../includes/devices.php';
         cpe_check_slice($pdo, $config, 40);
+        if (!defined('AUTO_ACTIVATE_EMBED')) {
+            define('AUTO_ACTIVATE_EMBED', 1);
+        }
+        require_once __DIR__ . '/auto_activate.php';
+        if (function_exists('auto_activate_cron_run')) {
+            $summary['auto_activate'] = auto_activate_cron_run($pdo, $config);
+        }
     }
 } catch (Exception $eDw) {
 }

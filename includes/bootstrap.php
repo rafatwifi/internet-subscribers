@@ -367,32 +367,34 @@ $sasOwnFile = __DIR__ . '/sas_ownership.php';
 if (is_file($sasOwnFile)) {
     require_once $sasOwnFile;
 }
-if (function_exists('ensure_tenants_schema')) {
+if (empty($GLOBALS['portal_light']) && function_exists('ensure_tenants_schema')) {
     try {
         ensure_tenants_schema($pdo, $config);
     } catch (Exception $e) {
     } catch (Throwable $e) {
     }
 }
-if (!empty($_SESSION['admin_logged_in']) && function_exists('tenant_apply_wa_templates_to_config')) {
+if (empty($GLOBALS['portal_light']) && !empty($_SESSION['admin_logged_in']) && function_exists('tenant_apply_wa_templates_to_config')) {
     try {
         tenant_apply_wa_templates_to_config($config, $pdo);
     } catch (Exception $e) {
     }
 }
-if (!empty($_SESSION['admin_logged_in']) && function_exists('user_apply_wa_pack_to_config')) {
+$portalScript = isset($_SERVER['SCRIPT_NAME']) ? (string) $_SERVER['SCRIPT_NAME'] : '';
+$portalFastAuth = (strpos($portalScript, 'impersonate.php') !== false);
+if (!empty($_SESSION['admin_logged_in']) && !$portalFastAuth && function_exists('user_apply_wa_pack_to_config')) {
     try {
         user_apply_wa_pack_to_config($config, $pdo);
     } catch (Exception $e) {
     }
 }
-if (!empty($_SESSION['admin_logged_in']) && function_exists('tenant_attach_owner_data_if_empty')) {
+if (empty($GLOBALS['portal_light']) && !empty($_SESSION['admin_logged_in']) && function_exists('tenant_attach_owner_data_if_empty')) {
     try {
         tenant_attach_owner_data_if_empty($pdo, $config);
     } catch (Exception $e) {
     }
 }
-if (!empty($_SESSION['admin_logged_in']) && function_exists('subscriber_restore_foreign_ledger')) {
+if (empty($GLOBALS['portal_light']) && !empty($_SESSION['admin_logged_in']) && function_exists('subscriber_restore_foreign_ledger')) {
     try {
         subscriber_restore_foreign_ledger($pdo);
     } catch (Exception $e) {
@@ -403,7 +405,7 @@ $scheduleCutFile = __DIR__ . '/schedule_cut.php';
 if (is_file($scheduleCutFile)) {
     require_once $scheduleCutFile;
 }
-if (!empty($_SESSION['admin_logged_in']) && isset($pdo) && function_exists('schedule_settings_for_tenant') && function_exists('current_tenant_id')) {
+if (empty($GLOBALS['portal_light']) && !empty($_SESSION['admin_logged_in']) && isset($pdo) && function_exists('schedule_settings_for_tenant') && function_exists('current_tenant_id')) {
     try {
         $schedBoot = schedule_settings_for_tenant($pdo, (int) current_tenant_id());
         $config = schedule_config_with_tenant($config, $schedBoot);
@@ -450,7 +452,7 @@ if (is_file($archivesFile)) {
 
 try {
     // فحص المخطط مرة كل ساعة لكل جلسة — لا تكرّر SHOW COLUMNS بكل طلب
-    $needSchema = empty($_SESSION['_schema_ok_at']) || (time() - (int) $_SESSION['_schema_ok_at']) > 3600;
+    $needSchema = empty($GLOBALS['portal_light']) && (empty($_SESSION['_schema_ok_at']) || (time() - (int) $_SESSION['_schema_ok_at']) > 3600);
     if ($needSchema) {
         try {
             ensure_admin_users_table($pdo, $config);

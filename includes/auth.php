@@ -1724,6 +1724,10 @@ function portal_sas_manager_tree($pdo)
     }
     $treeVer = isset($treeVer) ? (int) $treeVer : 0;
     $treeFresh = ($saved && $treeVer >= 5 && $age >= 0 && $age < 120);
+    if (!empty($GLOBALS['portal_sas_tree_no_fetch'])) {
+        $memo = is_array($saved) ? $saved : array();
+        return $memo;
+    }
     if ($treeFresh || (!empty($GLOBALS['portal_sas_tree_no_fetch']) && $saved && $treeVer >= 4)) {
         $memo = $saved;
         return $memo;
@@ -2845,6 +2849,20 @@ function impersonate_start($pdo, $targetUserId)
         $role = normalize_admin_role(isset($row['role']) ? $row['role'] : '');
         $tid = isset($row['tenant_id']) ? (int) $row['tenant_id'] : 1;
         $myTid = isset($me['tenant_id']) ? (int) $me['tenant_id'] : 1;
+        $isSuperNow = !$already && function_exists('is_super_admin_user') && is_super_admin_user();
+        if ($isSuperNow && ($role === 'admin') && $tid > 1) {
+            $_SESSION['admin_real_user_id'] = (int) $me['id'];
+            $_SESSION['admin_real_username'] = $me['username'];
+            $_SESSION['admin_real_display_name'] = $me['display_name'];
+            set_admin_session_from_row($row);
+            if (function_exists('app_session_refresh_cookie')) {
+                app_session_refresh_cookie();
+            }
+            if (function_exists('app_session_close')) {
+                app_session_close();
+            }
+            return array(true, 'تم الدخول بصفة مستخدم النظام ' . $row['display_name']);
+        }
         $isOwner = false;
         if ($tid > 1) {
             try {

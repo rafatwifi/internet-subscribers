@@ -1,5 +1,10 @@
 <?php
 
+$impEarly = isset($_REQUEST['action']) ? (string) $_REQUEST['action'] : '';
+if ($impEarly === 'search' || $impEarly === 'start') {
+    $GLOBALS['portal_light'] = true;
+}
+
 require_once __DIR__ . '/../includes/bootstrap.php';
 require_login();
 
@@ -28,7 +33,8 @@ if ($action === 'search') {
     $q = trim((string) (isset($_GET['q']) ? $_GET['q'] : (isset($_POST['q']) ? $_POST['q'] : '')));
     $rows = array();
     $kind = isset($_GET['kind']) ? (string) $_GET['kind'] : 'system';
-    if ($q !== '') {
+    $preload = isset($_GET['preload']) && (string) $_GET['preload'] === '1';
+    if ($q !== '' || $preload) {
         try {
             ensure_admin_users_table($pdo);
             if ($kind === 'child') {
@@ -87,16 +93,27 @@ if ($action === 'search') {
                 if (!function_exists('is_super_admin_user') || !is_super_admin_user()) {
                     impersonate_json(false, $lang === 'en' ? 'Super admin only' : 'للمدير العام فقط');
                 }
-                $st = $pdo->prepare(
-                    'SELECT id, username, display_name, role
-                     FROM admin_users
-                     WHERE is_active = 1 AND role = "admin" AND tenant_id > 1
-                       AND (display_name LIKE :q OR username LIKE :q2)
-                     ORDER BY username ASC
-                     LIMIT 20'
-                );
-                $like = '%' . $q . '%';
-                $st->execute(array(':q' => $like, ':q2' => $like));
+                if ($preload && $q === '') {
+                    $st = $pdo->prepare(
+                        'SELECT id, username, display_name, role
+                         FROM admin_users
+                         WHERE is_active = 1 AND role = "admin" AND tenant_id > 1
+                         ORDER BY username ASC
+                         LIMIT 400'
+                    );
+                    $st->execute();
+                } else {
+                    $st = $pdo->prepare(
+                        'SELECT id, username, display_name, role
+                         FROM admin_users
+                         WHERE is_active = 1 AND role = "admin" AND tenant_id > 1
+                           AND (display_name LIKE :q OR username LIKE :q2)
+                         ORDER BY username ASC
+                         LIMIT 20'
+                    );
+                    $like = '%' . $q . '%';
+                    $st->execute(array(':q' => $like, ':q2' => $like));
+                }
             }
             $rows = $st->fetchAll();
             if ($kind === 'child' && function_exists('portal_agencies_under_current')) {
@@ -196,6 +213,7 @@ if ($action === 'stop') {
 }
 
 if ($action === 'start') {
+    $GLOBALS['portal_sas_tree_no_fetch'] = true;
     $tid = (int) post('user_id', '0');
     $sasId = (int) post('sas_id', '0');
     if ($tid < 0) {

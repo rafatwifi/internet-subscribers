@@ -80,8 +80,18 @@ if ($slipIsPost) {
     }
     $pkg = function_exists('post') ? trim((string) post('package')) : '';
     $amount = function_exists('post') ? trim((string) post('amount')) : '';
+    $pid = function_exists('post') ? (int) post('profile_id', '0') : 0;
+    if ($pid <= 0 && $username !== '' && isset($pdo)) {
+        try {
+            $stPid = $pdo->prepare('SELECT profile_id FROM sas_users_cache WHERE tenant_id = :t AND username = :u LIMIT 1');
+            $stPid->execute(array(':t' => $tid, ':u' => $username));
+            $pid = (int) $stPid->fetchColumn();
+        } catch (Exception $ePid) {
+            $pid = 0;
+        }
+    }
     if ($amount === '' && $pkg !== '' && isset($pdo) && function_exists('report_resolve_sell_price')) {
-        $sell = (float) report_resolve_sell_price($pdo, $pkg, 0);
+        $sell = (float) report_resolve_sell_price($pdo, $pkg, $pid);
         if ($sell > 0) {
             $amount = function_exists('money_format_iqd')
                 ? money_format_iqd($sell, isset($config['currency']) ? $config['currency'] : 'د.ع')

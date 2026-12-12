@@ -2026,6 +2026,9 @@ if (isset($_GET['export']) && (string) $_GET['export'] === 'excel') {
     redirect('sas.php');
 }
 
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && empty($_GET['ajax']) && function_exists('app_session_close')) {
+    app_session_close();
+}
 try {
     $countSql = 'SELECT COUNT(*)' . $fromSql . ' WHERE ' . $where;
     $countStmt = $pdo->prepare($countSql);

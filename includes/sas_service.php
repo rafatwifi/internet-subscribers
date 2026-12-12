@@ -1011,26 +1011,15 @@ function sas_extend_one_day($pdo, $config, $username, $sendWa = true, $forceProf
         list($ptsOk, $ptsVal) = function_exists('sas_manager_reward_points')
             ? sas_manager_reward_points($config, $pdo)
             : array(false, null, '');
-        $payMethod = (isset($s['extend_method']) && $s['extend_method'] === 'credit') ? 'credit' : 'reward_points';
-        if ($payMethod === 'reward_points' && $ptsOk && $ptsVal !== null && (float) $ptsVal < 1) {
-            $payMethod = 'credit';
+        if ($ptsOk && $ptsVal !== null && (float) $ptsVal < 1) {
+            return array(false, 'النقاط التشجيعية غير كافية (المتوفر: ' . $ptsVal . ')');
         }
-        if (method_exists($api, 'activateUserCredit')) {
-            $testRes = $api->activateUserCredit($username, $extendProfile, 1, $userId, $payMethod);
-        } elseif (method_exists($api, 'extendUserService')) {
-            $testRes = $api->extendUserService($userId, $extendProfile, $payMethod);
+        if (method_exists($api, 'giveRewardTest')) {
+            $testRes = $api->giveRewardTest($username, $extendProfile, $userId);
+        } elseif (method_exists($api, 'activateUserCredit')) {
+            $testRes = $api->activateUserCredit($username, $extendProfile, 1, $userId, 'reward_points');
         } else {
             $testRes = array();
-        }
-        $testHint = function_exists('sas_extend_fail_text')
-            ? sas_extend_fail_text(is_array($testRes) ? $testRes : array())
-            : '';
-        $testLow = strtolower($testHint);
-        if ($payMethod === 'reward_points' && (
-            strpos($testLow, 'point') !== false || strpos($testLow, 'reward') !== false
-            || strpos($testHint, 'نقاط') !== false || strpos($testLow, 'insufficient') !== false
-        ) && method_exists($api, 'activateUserCredit')) {
-            $testRes = $api->activateUserCredit($username, $extendProfile, 1, $userId, 'credit');
         }
         $after = $api->getUserById($userId);
         if (isset($after['data']) && is_array($after['data']) && !isset($after['username'])) {
@@ -1045,35 +1034,9 @@ function sas_extend_one_day($pdo, $config, $username, $sendWa = true, $forceProf
                 $afterTs = $foundTs;
             }
         }
-        $apiAccepted = is_array($testRes) && !sas_response_is_error($testRes)
-            && (
-                (isset($testRes['success']) && ($testRes['success'] === true || $testRes['success'] === 1 || $testRes['success'] === '1' || $testRes['success'] === 'true'))
-                || (isset($testRes['status']) && (int) $testRes['status'] === 200 && empty($testRes['message']) && empty($testRes['error']))
-            );
-        if ($afterTs <= $beforeTs && !$apiAccepted) {
-            $hint = function_exists('sas_extend_fail_text')
-                ? sas_extend_fail_text(is_array($testRes) ? $testRes : array())
-                : '';
-            if ($hint === '' && function_exists('sas_response_message')) {
-                $hint = trim(sas_response_message(is_array($testRes) ? $testRes : array()));
-            }
-            $st = (is_array($testRes) && isset($testRes['status'])) ? (int) $testRes['status'] : 0;
-            $low = strtolower($hint);
-            if ($hint !== '' && $hint !== 'خطأ SAS غير معروف' && $hint !== 'استجابة SAS غير متوقعة'
-                && strpos($hint, '404') === false && strpos($hint, 'المسار غير موجود') === false) {
-                return array(false, $hint);
-            }
-            if ($ptsOk && $ptsVal !== null && (float) $ptsVal < 1) {
-                return array(false, 'النقاط التشجيعية غير كافية (المتوفر: ' . $ptsVal . ')');
-            }
-            if ($st === 405 || strpos($hint, '405') !== false
-                || strpos($low, 'point') !== false || strpos($low, 'reward') !== false
-                || strpos($hint, 'نقاط') !== false || strpos($low, 'insufficient') !== false
-                || strpos($low, 'not enough') !== false) {
-                $have = ($ptsOk && $ptsVal !== null) ? (' (المتوفر: ' . $ptsVal . ')') : '';
-                return array(false, 'النقاط التشجيعية غير كافية أو التمديد غير مسموح' . $have);
-            }
-            return array(false, 'SAS: التمديد ما تغيّر تاريخ الانتهاء');
+        $moved = ($afterTs > 0 && $beforeTs > 0 && abs($afterTs - $beforeTs) >= 3600 && $afterTs > time());
+        if (!$moved) {
+            return array(false, 'فشل');
         }
         if (function_exists('sas_cache_upsert_row') && is_array($after) && !empty($after)) {
             if (empty($after['username'])) {
@@ -1086,17 +1049,11 @@ function sas_extend_one_day($pdo, $config, $username, $sendWa = true, $forceProf
         }
         unset($_SESSION['sas_points_val']);
         unset($_SESSION['sas_points_at']);
-        if ($extDays === 1) {
-            $okMsg = 'تم إضافة +1 يوم للمشترك (' . $username . ')';
-        } else {
-            $okMsg = 'تم تمديد ' . $extDays . ' يوم للمشترك (' . $username . ')';
-        }
+        $okMsg = 'تم إضافة ' . (int) $extDays . ' يوم';
         if ($sendWa && function_exists('sas_notify_plus_day_whatsapp')) {
             $waErr = sas_notify_plus_day_whatsapp($pdo, $config, $username, $afterTs);
             if ($waErr === '') {
-                $okMsg .= ' — تم إرسال إشعار واتساب';
-            } else {
-                $okMsg .= ' — واتساب: ' . $waErr;
+                $okMsg .= ' وتم إشعار المشترك';
             }
         }
         return array(true, $okMsg);

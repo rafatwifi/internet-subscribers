@@ -561,68 +561,453 @@ function cpe_probe_ubnt($ip, $user, $pass)
     return array('ok' => false, 'error' => 'auth', 'reject' => $sawReject ? 1 : 0);
 }
 
+function cpe_asn1_tag($tag, $data)
+{
+    $len = strlen($data);
+    if ($len < 128) {
+        $lenBin = chr($len);
+    } else {
+        $hex = dechex($len);
+        if (strlen($hex) % 2) {
+            $hex = '0' . $hex;
+        }
+        $raw = hex2bin($hex);
+        $lenBin = chr(0x80 | strlen($raw)) . $raw;
+    }
+    return chr($tag) . $lenBin . $data;
+}
+
+function cpe_tplink_rsa_pem($nHex, $eHex)
+{
+    $nHex = preg_replace('/[^0-9a-f]/i', '', (string) $nHex);
+    $eHex = preg_replace('/[^0-9a-f]/i', '', (string) $eHex);
+    if ($nHex === '' || $eHex === '' || (strlen($nHex) % 2) !== 0 || (strlen($eHex) % 2) !== 0) {
+        return '';
+    }
+    $n = hex2bin($nHex);
+    $e = hex2bin($eHex);
+    if ($n === false || $e === false || $n === '' || $e === '') {
+        return '';
+    }
+    if ((ord($n[0]) & 0x80) !== 0) {
+        $n = "\x00" . $n;
+    }
+    if ((ord($e[0]) & 0x80) !== 0) {
+        $e = "\x00" . $e;
+    }
+    $rsa = cpe_asn1_tag(0x30, cpe_asn1_tag(0x02, $n) . cpe_asn1_tag(0x02, $e));
+    $alg = hex2bin('300d06092a864886f70d0101010500');
+    if ($alg === false) {
+        return '';
+    }
+    $spki = cpe_asn1_tag(0x30, $alg . cpe_asn1_tag(0x03, "\x00" . $rsa));
+    return "-----BEGIN PUBLIC KEY-----\n" . chunk_split(base64_encode($spki), 64, "\n") . "-----END PUBLIC KEY-----\n";
+}
+
+function cpe_tplink_encrypt_pass($pass, $nHex, $eHex)
+{
+    if (!function_exists('openssl_public_encrypt')) {
+        return '';
+    }
+    $pem = cpe_tplink_rsa_pem($nHex, $eHex);
+    if ($pem === '') {
+        return '';
+    }
+    $out = '';
+    if (!openssl_public_encrypt((string) $pass, $out, $pem, OPENSSL_PKCS1_PADDING) || $out === '') {
+        return '';
+    }
+    return bin2hex($out);
+}
+
+function cpe_tplink_find_key($node)
+{
+    if (!is_array($node)) {
+        return null;
+    }
+    if (isset($node[0], $node[1]) && is_string($node[0]) && is_string($node[1])
+        && preg_match('/^[0-9a-f]{32,}$/i', $node[0]) && preg_match('/^[0-9a-f]{2,8}$/i', $node[1])
+    ) {
+        return array($node[0], $node[1]);
+    }
+    foreach ($node as $child) {
+        if (!is_array($child)) {
+            continue;
+        }
+        $hit = cpe_tplink_find_key($child);
+        if ($hit) {
+            return $hit;
+        }
+    }
+    return null;
+}
+
+function cpe_tplink_login_ok($body)
+{
+    $body = (string) $body;
+    return (strpos($body, '"error_code":0') !== false || strpos($body, '"error_code": 0') !== false);
+}
+
+function cpe_tplink_done($base, $user, $pass, $cookie)
+{
+    foreach (array('/data/status.json', '/data/sys.json') as $path) {
+        $j = cpe_http_json($base, $path, $user, $pass, $cookie);
+        if (!is_array($j)) {
+            continue;
+        }
+        return array(
+            'ok' => true,
+            'eth' => cpe_eth_from_json($j),
+            'uptime' => cpe_uptime_sec($j),
+            'error' => '',
+        );
+    }
+    return array('ok' => true, 'eth' => 0, 'uptime' => null, 'error' => '');
+}
+
+function cpe_tplink_json_login($base, $tryUser, $pass)
+{
+    $loginBlock = array('password' => $pass);
+    if ($tryUser !== '') {
+        $loginBlock = array('username' => $tryUser, 'password' => $pass);
+    }
+    $login = devices_http_request($base . '/data/login.json', array(
+        'method' => 'POST',
+        'body' => json_encode(array('method' => 'do', 'login' => $loginBlock)),
+        'headers' => array('Content-Type: application/json', 'Referer: ' . $base . '/'),
+        'timeout' => 6,
+        'follow' => false,
+    ));
+    $code = isset($login['code']) ? (int) $login['code'] : 0;
+    $cookie = !empty($login['cookie']) ? (string) $login['cookie'] : '';
+    $body = isset($login['body']) ? (string) $login['body'] : '';
+    $jsonOk = cpe_tplink_login_ok($body);
+    $jsonFail = (!$jsonOk && strpos($body, '"error_code"') !== false);
+    if ($jsonOk || ($code > 0 && $code < 400 && $cookie !== '' && !$jsonFail && $body !== '' && $body[0] === '{')) {
+        return cpe_tplink_done($base, $tryUser, $pass, $cookie);
+    }
+    if ($code <= 0 || $code === 404 || $body === '' || $body[0] !== '{') {
+        return null;
+    }
+    $crypto = devices_http_request($base . '/data/crypto.json', array(
+        'timeout' => 5,
+        'follow' => false,
+        'headers' => array('Accept: application/json', 'Referer: ' . $base . '/'),
+    ));
+    $cj = json_decode(isset($crypto['body']) ? (string) $crypto['body'] : '', true);
+    $key = cpe_tplink_find_key($cj);
+    if (!$key) {
+        return null;
+    }
+    $enc = cpe_tplink_encrypt_pass($pass, $key[0], $key[1]);
+    if ($enc === '') {
+        return null;
+    }
+    $loginBlock['password'] = $enc;
+    $login2 = devices_http_request($base . '/data/login.json', array(
+        'method' => 'POST',
+        'body' => json_encode(array('method' => 'do', 'login' => $loginBlock)),
+        'headers' => array('Content-Type: application/json', 'Referer: ' . $base . '/'),
+        'timeout' => 6,
+        'follow' => false,
+    ));
+    $code2 = isset($login2['code']) ? (int) $login2['code'] : 0;
+    $cookie2 = !empty($login2['cookie']) ? (string) $login2['cookie'] : '';
+    $body2 = isset($login2['body']) ? (string) $login2['body'] : '';
+    if (cpe_tplink_login_ok($body2) || ($code2 > 0 && $code2 < 400 && $cookie2 !== '' && strpos($body2, '"error_code"') === false)) {
+        return cpe_tplink_done($base, $tryUser, $pass, $cookie2);
+    }
+    return null;
+}
+
+function cpe_tplink_form_login($base, $tryUser, $pass)
+{
+    $fields = array('password' => $pass);
+    if ($tryUser !== '') {
+        $fields['username'] = $tryUser;
+    }
+    $login = devices_http_request($base . '/', array(
+        'method' => 'POST',
+        'body' => http_build_query($fields),
+        'headers' => array(
+            'Content-Type: application/x-www-form-urlencoded',
+            'Referer: ' . $base . '/',
+        ),
+        'timeout' => 6,
+        'follow' => false,
+    ));
+    $code = isset($login['code']) ? (int) $login['code'] : 0;
+    $cookie = !empty($login['cookie']) ? (string) $login['cookie'] : '';
+    if ($code <= 0) {
+        return null;
+    }
+    $j = cpe_http_json($base, '/data/status.json', $tryUser, $pass, $cookie);
+    if (is_array($j)) {
+        return array(
+            'ok' => true,
+            'eth' => cpe_eth_from_json($j),
+            'uptime' => cpe_uptime_sec($j),
+            'error' => '',
+        );
+    }
+    $hdr = isset($login['headers_raw']) ? (string) $login['headers_raw'] : '';
+    if (($code === 301 || $code === 302) && (stripos($hdr, 'index') !== false || stripos($hdr, 'userRpm') !== false)) {
+        return array('ok' => true, 'eth' => 0, 'uptime' => null, 'error' => '');
+    }
+    return null;
+}
+
+function cpe_tplink_rpm_login($base, $tryUser, $pass)
+{
+    $who = $tryUser !== '' ? $tryUser : 'admin';
+    $login = devices_http_request($base . '/userRpm/LoginRpm.htm?Save=Save', array(
+        'user' => $who,
+        'pass' => $pass,
+        'auth_basic' => true,
+        'timeout' => 6,
+        'follow' => false,
+        'headers' => array('Referer: ' . $base . '/'),
+    ));
+    $code = isset($login['code']) ? (int) $login['code'] : 0;
+    $body = isset($login['body']) ? (string) $login['body'] : '';
+    if ($code <= 0 || $code >= 400) {
+        return null;
+    }
+    $rpmOk = (stripos($body, 'userRpm/Index.htm') !== false)
+        || (preg_match('/httpAutErrorArray\s*=\s*new Array\(\s*0\s*,/', $body) === 1);
+    if (!$rpmOk) {
+        return null;
+    }
+    $cookie = !empty($login['cookie']) ? (string) $login['cookie'] : '';
+    $st = devices_http_request($base . '/userRpm/StatusRpm.htm', array(
+        'user' => $who,
+        'pass' => $pass,
+        'auth_basic' => true,
+        'cookie' => $cookie,
+        'timeout' => 6,
+        'follow' => false,
+        'headers' => array('Referer: ' . $base . '/userRpm/Index.htm'),
+    ));
+    $eth = 0;
+    $stBody = isset($st['body']) ? (string) $st['body'] : '';
+    if (preg_match('/\b(1000|100|10)\s*(?:M|Mbps)?\b/i', $stBody, $mm)) {
+        $eth = cpe_eth_mbps($mm[1]);
+    }
+    return array('ok' => true, 'eth' => $eth, 'uptime' => null, 'error' => '');
+}
+
+function cpe_tplink_webui_open($body)
+{
+    $body = (string) $body;
+    if ($body === '') {
+        return false;
+    }
+    if (stripos($body, 'pcPassword') !== false || stripos($body, 'id="loginForm"') !== false || stripos($body, 'name="pcPassword"') !== false) {
+        return false;
+    }
+    if (stripos($body, 'Firmware Version') !== false
+        || stripos($body, 'Hardware Version') !== false
+        || stripos($body, 'userRpm/StatusRpm') !== false
+        || stripos($body, 'userRpm/MenuRpm') !== false
+        || (stripos($body, 'Operation Mode') !== false && stripos($body, 'Logout') !== false)
+    ) {
+        return true;
+    }
+    return false;
+}
+
+function cpe_tplink_rsa_block($msg, $nHex, $eHex, $k)
+{
+    $pem = cpe_tplink_rsa_pem($nHex, $eHex);
+    $out = '';
+    if ($pem !== '' && function_exists('openssl_public_encrypt')
+        && @openssl_public_encrypt($msg, $out, $pem, OPENSSL_PKCS1_PADDING)
+        && $out !== ''
+    ) {
+        return str_pad(bin2hex($out), $k * 2, '0', STR_PAD_LEFT);
+    }
+    if (!function_exists('gmp_powm')) {
+        return '';
+    }
+    $psLen = $k - strlen($msg) - 3;
+    if ($psLen < 8) {
+        return '';
+    }
+    $ps = '';
+    for ($i = 0; $i < $psLen; $i++) {
+        $ps .= chr(mt_rand(1, 255));
+    }
+    $em = "\x00\x02" . $ps . "\x00" . $msg;
+    $c = gmp_powm(gmp_init(bin2hex($em), 16), gmp_init($eHex, 16), gmp_init($nHex, 16));
+    return str_pad(gmp_strval($c, 16), $k * 2, '0', STR_PAD_LEFT);
+}
+
+function cpe_tplink_rsa_chunks($text, $nHex, $eHex)
+{
+    $k = (int) (strlen($nHex) / 2);
+    $max = $k - 11;
+    if ($k < 16 || $max < 8) {
+        return '';
+    }
+    $out = '';
+    $len = strlen($text);
+    for ($i = 0; $i < $len; $i += $max) {
+        $hex = cpe_tplink_rsa_block(substr($text, $i, $max), $nHex, $eHex, $k);
+        if ($hex === '') {
+            return '';
+        }
+        $out .= $hex;
+    }
+    return $out;
+}
+
+function cpe_tplink_cgi_login($base, $tryUser, $pass)
+{
+    if (!function_exists('openssl_encrypt')) {
+        return null;
+    }
+    $who = $tryUser !== '' ? $tryUser : 'admin';
+    $parm = devices_http_request($base . '/cgi/getParm', array(
+        'method' => 'POST',
+        'body' => '',
+        'timeout' => 6,
+        'follow' => false,
+        'headers' => array('Referer: ' . $base . '/'),
+    ));
+    $body = isset($parm['body']) ? (string) $parm['body'] : '';
+    if (!preg_match('/nn="([0-9A-Fa-f]+)"/', $body, $nn)
+        || !preg_match('/ee="([0-9A-Fa-f]+)"/', $body, $ee)
+        || !preg_match('/seq="(\d+)"/', $body, $seqm)
+    ) {
+        return null;
+    }
+    $key = '';
+    $iv = '';
+    for ($i = 0; $i < 16; $i++) {
+        $key .= (string) mt_rand(0, 9);
+        $iv .= (string) mt_rand(0, 9);
+    }
+    $attrs = 'username=' . $who . "\r\npassword=" . $pass . "\r\n";
+    $plain = "8\r\n[/cgi/login#0,0,0,0,0,0#0,0,0,0,0,0]0,2\r\n" . $attrs;
+    $raw = openssl_encrypt($plain, 'AES-128-CBC', $key, OPENSSL_RAW_DATA, $iv);
+    if ($raw === false || $raw === '') {
+        return null;
+    }
+    $dataB64 = base64_encode($raw);
+    $signPlain = 'key=' . $key . '&iv=' . $iv . '&h=' . md5($who . $pass) . '&s=' . ((int) $seqm[1] + strlen($dataB64));
+    $sign = cpe_tplink_rsa_chunks($signPlain, $nn[1], $ee[1]);
+    if ($sign === '') {
+        return null;
+    }
+    $cookie = !empty($parm['cookie']) ? (string) $parm['cookie'] : '';
+    $res = devices_http_request($base . '/cgi_gdpr', array(
+        'method' => 'POST',
+        'body' => "sign=" . $sign . "\r\ndata=" . $dataB64 . "\r\n",
+        'cookie' => $cookie,
+        'timeout' => 6,
+        'follow' => false,
+        'headers' => array(
+            'Content-Type: text/plain; charset=UTF-8',
+            'Referer: ' . $base . '/',
+        ),
+    ));
+    $resp = isset($res['body']) ? trim((string) $res['body']) : '';
+    $blob = $resp;
+    if (preg_match('/data=([A-Za-z0-9+\/=]+)/', $resp, $dm)) {
+        $blob = $dm[1];
+    } elseif (preg_match('/^([A-Za-z0-9+\/=]+)\s+-?\d+\s*$/', $resp, $dm)) {
+        $blob = $dm[1];
+    }
+    $cipher = base64_decode($blob, true);
+    $dec = ($cipher !== false && $cipher !== '')
+        ? openssl_decrypt($cipher, 'AES-128-CBC', $key, OPENSSL_RAW_DATA, $iv)
+        : false;
+    $dec = is_string($dec) ? $dec : '';
+    if ($dec !== '' && preg_match('/\$\.ret\s*=\s*0(?!\d)/', $dec)) {
+        return array('ok' => true, 'eth' => 0, 'uptime' => null, 'error' => '');
+    }
+    return null;
+}
+
+function cpe_tplink_webui_login($base, $tryUser, $pass)
+{
+    $cgi = cpe_tplink_cgi_login($base, $tryUser, $pass);
+    if (is_array($cgi) && !empty($cgi['ok'])) {
+        return $cgi;
+    }
+    $who = $tryUser !== '' ? $tryUser : 'admin';
+    // نفس زر Login في TL-WR840N: Basic + Base64(اليوزر:الباسورد) ثم إعادة فتح الصفحة
+    $auth = 'Basic ' . base64_encode($who . ':' . (string) $pass);
+    $cookies = array('Authorization=' . $auth, 'Authorization=' . rawurlencode($auth));
+    foreach ($cookies as $cookie) {
+        $res = devices_http_request($base . '/', array(
+            'cookie' => $cookie,
+            'timeout' => 6,
+            'follow' => true,
+            'headers' => array('Referer: ' . $base . '/'),
+        ));
+        $code = isset($res['code']) ? (int) $res['code'] : 0;
+        $body = isset($res['body']) ? (string) $res['body'] : '';
+        if ($code < 200 || $code >= 400 || stripos($body, 'PCSubWin') !== false || stripos($body, 'id="loginBtn"') !== false) {
+            continue;
+        }
+        if (cpe_tplink_webui_open($body) || stripos($body, 'frameset') !== false || stripos($body, 'userRpm/') !== false) {
+            $eth = 0;
+            if (preg_match('/\b(1000|100|10)\s*M/i', $body, $mm)) {
+                $eth = cpe_eth_mbps($mm[1]);
+            }
+            return array('ok' => true, 'eth' => $eth, 'uptime' => null, 'error' => '');
+        }
+    }
+    return null;
+}
+
 function cpe_probe_tplink($ip, $user, $pass)
 {
     if (!function_exists('devices_http_request')) {
         return array('ok' => false, 'error' => 'curl');
     }
-    $userTries = array();
     $user = trim((string) $user);
-    $userTries[] = $user;
-    if ($user !== '' && $user !== 'admin') {
-        $userTries[] = 'admin';
+    $names = array($user);
+    if ($user === '') {
+        $names[] = 'admin';
     }
-    if ($user !== '') {
-        $userTries[] = ''; // بعض أجهزة Pharos/CPE: باسورد فقط
+    $bases = array('http://' . $ip);
+    $home = devices_http_request('http://' . $ip . '/', array(
+        'timeout' => 6,
+        'follow' => false,
+    ));
+    $homeCode = isset($home['code']) ? (int) $home['code'] : 0;
+    $homeBody = isset($home['body']) ? (string) $home['body'] : '';
+    if ($homeCode <= 0) {
+        $bases = array('https://' . $ip);
     }
-    $seen = array();
-    foreach (array('http://' . $ip, 'https://' . $ip) as $base) {
-        foreach ($userTries as $tryUser) {
-            $uk = $base . '|' . $tryUser;
-            if (isset($seen[$uk])) {
+    $classic = (
+        stripos($homeBody, 'pcPassword') !== false
+        || stripos($homeBody, 'Base64Encoding') !== false
+        || stripos($homeBody, 'TL-WR') !== false
+        || stripos($homeBody, 'Wireless N Router') !== false
+    );
+    foreach ($bases as $base) {
+        foreach ($names as $tryUser) {
+            $hit = cpe_tplink_webui_login($base, $tryUser, $pass);
+            if (is_array($hit) && !empty($hit['ok'])) {
+                return $hit;
+            }
+            if ($classic) {
                 continue;
             }
-            $seen[$uk] = 1;
-            $bodies = array(
-                json_encode(array(
-                    'method' => 'do',
-                    'login' => array('username' => $tryUser, 'password' => $pass),
-                )),
-                json_encode(array(
-                    'method' => 'do',
-                    'login' => array('password' => $pass),
-                )),
-            );
-            foreach ($bodies as $body) {
-                $login = devices_http_request($base . '/data/login.json', array(
-                    'method' => 'POST',
-                    'body' => $body,
-                    'headers' => array('Content-Type: application/json'),
-                    'timeout' => 4,
-                ));
-                $cookie = !empty($login['cookie']) ? (string) $login['cookie'] : '';
-                $code = isset($login['code']) ? (int) $login['code'] : 0;
-                $okBody = !empty($login['body']) && (
-                    strpos($login['body'], '"error_code":0') !== false
-                    || strpos($login['body'], '"error_code": 0') !== false
-                );
-                if ($code > 0 && $code < 400 && ($cookie !== '' || $okBody)) {
-                    foreach (array('/data/status.json', '/data/sys.json') as $path) {
-                        $j = cpe_http_json($base, $path, $tryUser, $pass, $cookie);
-                        if (!is_array($j)) {
-                            continue;
-                        }
-                        return array(
-                            'ok' => true,
-                            'eth' => cpe_eth_from_json($j),
-                            'uptime' => cpe_uptime_sec($j),
-                            'error' => '',
-                        );
-                    }
-                    if ($okBody || $cookie !== '') {
-                        return array('ok' => true, 'eth' => 0, 'uptime' => null, 'error' => '');
-                    }
-                }
+            $hit = cpe_tplink_json_login($base, $tryUser, $pass);
+            if (is_array($hit) && !empty($hit['ok'])) {
+                return $hit;
+            }
+            $hit = cpe_tplink_rpm_login($base, $tryUser, $pass);
+            if (is_array($hit) && !empty($hit['ok'])) {
+                return $hit;
+            }
+            $hit = cpe_tplink_form_login($base, $tryUser, $pass);
+            if (is_array($hit) && !empty($hit['ok'])) {
+                return $hit;
             }
         }
     }

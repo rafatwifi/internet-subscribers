@@ -1109,11 +1109,34 @@ function devices_ubiquiti_login($base, $user, $pass)
         }
     }
     $seedCookie = !empty($seed['cookie']) ? (string) $seed['cookie'] : '';
-    // مسار سريع: login.cgi (الأغلب) ثم api/auth مرة واحدة
+    if ($seedCookie !== '' && $seedLoc !== '' && strpos(strtolower($seedLoc), 'cookiechecker') !== false) {
+        $hop = devices_http_request($base . (strpos($seedLoc, '/') === 0 ? $seedLoc : '/' . $seedLoc), array(
+            'timeout' => 3,
+            'follow' => false,
+            'cookie' => $seedCookie,
+        ));
+        if (!empty($hop['cookie'])) {
+            $seedCookie = (string) $hop['cookie'];
+        }
+    }
+    $boundary = '----IspUbnt' . mt_rand(10000, 99999);
+    $multi = '';
+    foreach (array('username' => $user, 'password' => $pass, 'uri' => '/index.cgi') as $fk => $fv) {
+        $multi .= '--' . $boundary . "\r\n";
+        $multi .= 'Content-Disposition: form-data; name="' . $fk . "\"\r\n\r\n";
+        $multi .= $fv . "\r\n";
+    }
+    $multi .= '--' . $boundary . "--\r\n";
+    // AirOS يعرض النموذج multipart و uri=/index.cgi. بعدها المسار القديم ثم api/auth
     $tries = array(
         array(
             'path' => '/login.cgi',
-            'body' => http_build_query(array('username' => $user, 'password' => $pass, 'uri' => '/')),
+            'body' => $multi,
+            'headers' => array('Content-Type: multipart/form-data; boundary=' . $boundary),
+        ),
+        array(
+            'path' => '/login.cgi',
+            'body' => http_build_query(array('username' => $user, 'password' => $pass, 'uri' => '/index.cgi')),
             'headers' => array('Content-Type: application/x-www-form-urlencoded'),
         ),
         array(
@@ -1128,8 +1151,8 @@ function devices_ubiquiti_login($base, $user, $pass)
         $opts = array(
             'method' => 'POST',
             'body' => $try['body'],
-            'headers' => $try['headers'],
-            'timeout' => 3,
+            'headers' => array_merge($try['headers'], array('Referer: ' . $base . '/login.cgi')),
+            'timeout' => 4,
             'follow' => false,
         );
         if ($seedCookie !== '') {
@@ -1150,39 +1173,38 @@ function devices_ubiquiti_login($base, $user, $pass)
         if (!empty($r['headers_raw']) && preg_match('/^Location:\s*([^\r\n]+)/mi', (string) $r['headers_raw'], $lm)) {
             $loc = strtolower(trim($lm[1]));
         }
-        $hasSession = ($cookie !== '' && stripos($cookie, 'AIROS_') !== false);
-        if (!$hasSession || $code < 200 || $code >= 400) {
+        $hasSession = ($cookie !== '' && (stripos($cookie, 'AIROS_') !== false || stripos($cookie, 'session') !== false));
+        if ($code < 200 || $code >= 400) {
             continue;
         }
         $bodyLow = strtolower(isset($r['body']) ? (string) $r['body'] : '');
-        // فشل واضح: رجوع لصفحة الدخول أو HTML فيها فورم لوجين
+        $loginPage = ($bodyLow !== '' && (strpos($bodyLow, '<title>login</title>') !== false
+            || strpos($bodyLow, 'name="password"') !== false
+            || strpos($bodyLow, "name='password'") !== false));
         if ($loc !== '' && strpos($loc, 'login') !== false) {
             $reject = true;
-            break;
+            continue;
         }
-        if ($bodyLow !== '' && (strpos($bodyLow, '<title>login</title>') !== false
-            || strpos($bodyLow, 'name="password"') !== false
-            || strpos($bodyLow, "name='password'") !== false)) {
+        if ($loginPage) {
             $reject = true;
-            break;
+            continue;
         }
-        // login.cgi: النجاح الحقيقي عادة 302 إلى index/status — لا تعتمد على 200 وحده
+        // 302 إلى / أو index.cgi أو status = دخل. cookiechecker مو نجاح
+        if ($code >= 300 && $loc !== '' && strpos($loc, 'cookiechecker') === false) {
+            return array('ok' => true, 'cookie' => $cookie, 'base' => $base);
+        }
         if ($try['path'] === '/login.cgi') {
-            if ($loc !== '' && (strpos($loc, 'index') !== false || strpos($loc, 'status') !== false)) {
+            if ($hasSession && $loc === '' && !$loginPage && $code >= 300) {
                 return array('ok' => true, 'cookie' => $cookie, 'base' => $base);
-            }
-            // كوكي AIROS مع رد بدون تحويل لـ index = غالباً باسورد غلط
-            if ($hasSession && $loc === '') {
-                $reject = true;
-                break;
             }
             continue;
         }
-        // api/auth: 200 JSON أو تحويل لغير cookiechecker/login
-        if ($code === 200 || strpos($loc, 'index') !== false || strpos($loc, 'status') !== false) {
-            if ($loc === '' || strpos($loc, 'cookiechecker') === false) {
-                return array('ok' => true, 'cookie' => $cookie, 'base' => $base);
-            }
+        $apiBody = isset($r['body']) ? (string) $r['body'] : '';
+        if (($code === 200 && $apiBody !== '' && $apiBody[0] === '{')
+            || strpos($loc, 'index') !== false
+            || strpos($loc, 'status') !== false
+        ) {
+            return array('ok' => true, 'cookie' => $cookie, 'base' => $base);
         }
     }
     return array(

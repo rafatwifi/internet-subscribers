@@ -3039,10 +3039,66 @@ function account_plan_money($pdo, $plan)
 /**
  * سعر بيع الباقة للعرض في التقارير/الحركات — من تسعير الوكيل ثم service_plans.
  */
+function report_customer_price_from_rows($rows, $serviceName, $sasProfileId = 0)
+{
+    $want = strtolower(trim((string) $serviceName));
+    $wantSoft = function_exists('card_price_soft_key') ? card_price_soft_key($serviceName) : '';
+    $sasProfileId = (int) $sasProfileId;
+    $exactRetail = 0.0;
+    $exactWhole = 0.0;
+    $bestRetail = 0.0;
+    if (!is_array($rows)) {
+        return 0.0;
+    }
+    foreach ($rows as $row) {
+        if (!is_array($row)) {
+            continue;
+        }
+        $retail = isset($row['retail_price']) ? (float) $row['retail_price'] : 0;
+        $whole = isset($row['wholesale_price']) ? (float) $row['wholesale_price'] : 0;
+        if ($whole <= 0 && isset($row['agent_price'])) {
+            $whole = (float) $row['agent_price'];
+        }
+        $rowName = isset($row['profile_name']) ? (string) $row['profile_name'] : '';
+        $nameHit = ($want !== '' && strtolower(trim($rowName)) === $want);
+        if (!$nameHit && $wantSoft !== '' && function_exists('card_price_soft_key') && card_price_soft_key($rowName) === $wantSoft) {
+            $nameHit = true;
+        }
+        $pidHit = ($sasProfileId > 0 && isset($row['profile_id']) && (int) $row['profile_id'] === $sasProfileId);
+        if ($pidHit && $retail > $bestRetail) {
+            $bestRetail = $retail;
+        }
+        if ($nameHit && $retail > 0 && ($exactRetail <= 0 || $retail > $exactRetail)) {
+            $exactRetail = $retail;
+            $exactWhole = $whole;
+        }
+    }
+    if ($exactRetail > $exactWhole && $exactRetail > 0) {
+        return $exactRetail;
+    }
+    if ($bestRetail > $exactRetail && $bestRetail > 0) {
+        return $bestRetail;
+    }
+    if ($exactRetail > 0) {
+        return $exactRetail;
+    }
+    return $bestRetail;
+}
+
 function report_resolve_sell_price($pdo, $serviceName, $sasProfileId = 0)
 {
     $serviceName = trim((string) $serviceName);
     $sasProfileId = (int) $sasProfileId;
+    if ($pdo && function_exists('agent_card_prices_list') && function_exists('current_admin')) {
+        $me = current_admin();
+        $uid = $me ? (int) $me['id'] : 0;
+        if ($uid > 0) {
+            $picked = report_customer_price_from_rows(agent_card_prices_list($pdo, $uid), $serviceName, $sasProfileId);
+            if ($picked > 0) {
+                return $picked;
+            }
+        }
+    }
     if ($pdo && function_exists('account_customer_sell_price')) {
         $sell = (float) account_customer_sell_price($pdo, $serviceName, $sasProfileId);
         if ($sell > 0) {
@@ -3069,9 +3125,6 @@ function report_resolve_sell_price($pdo, $serviceName, $sasProfileId = 0)
         if ($st) {
             while ($row = $st->fetch(PDO::FETCH_ASSOC)) {
                 $retail = isset($row['retail_price']) ? (float) $row['retail_price'] : 0;
-                if ($retail <= 0 && isset($row['agent_price'])) {
-                    $retail = (float) $row['agent_price'];
-                }
                 if ($retail <= 0) {
                     continue;
                 }

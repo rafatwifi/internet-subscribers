@@ -2379,14 +2379,14 @@ body.top-away .main-top {
 .fab-menu {
   display: none;
   position: fixed;
-  bottom: 22px;
+  bottom: 108px;
   right: 18px;
   left: auto;
   z-index: 1300;
-  width: 56px;
-  height: 56px;
+  width: 66px;
+  height: 66px;
   border: 0;
-  border-radius: 18px;
+  border-radius: 22px;
   cursor: pointer;
   color: #fff;
   background: linear-gradient(145deg, #0ea5e9 0%, #1d4ed8 55%, #0f172a 100%);
@@ -2665,7 +2665,9 @@ body.ltr .toggle input:checked + .toggle-ui::after {
 
 @media (max-width: 900px) {
   .fab-menu {
-    bottom: max(18px, env(safe-area-inset-bottom, 0px));
+    bottom: max(108px, calc(env(safe-area-inset-bottom, 0px) + 92px));
+    width: 66px;
+    height: 66px;
   }
   body.rtl .fab-menu {
     left: max(14px, env(safe-area-inset-left, 0px));

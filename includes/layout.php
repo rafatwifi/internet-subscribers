@@ -2500,6 +2500,45 @@ document.addEventListener('DOMContentLoaded', function () {
   var uid = document.getElementById('loginAsUserId');
   var timer = null;
 
+  var catalog = null;
+  var catalogKind = '';
+  function loginKind() {
+    return qInput ? (qInput.getAttribute('data-kind') || 'system') : 'system';
+  }
+  function applyLoginFilter() {
+    var q = qInput ? (qInput.value || '').replace(/^\s+|\s+$/g, '').toLowerCase() : '';
+    if (!catalog) return;
+    if (q.length < 1) {
+      renderAgents([]);
+      return;
+    }
+    var out = [];
+    for (var i = 0; i < catalog.length; i++) {
+      var a = catalog[i];
+      var blob = ((a.label || '') + ' ' + (a.username || '') + ' ' + (a.display_name || '')).toLowerCase();
+      if (blob.indexOf(q) !== -1) out.push(a);
+      if (out.length >= 20) break;
+    }
+    renderAgents(out);
+  }
+  function loadCatalog(cb) {
+    var kind = loginKind();
+    if (catalog && catalogKind === kind) {
+      if (cb) cb();
+      return;
+    }
+    var xhr = new XMLHttpRequest();
+    xhr.open('GET', 'impersonate.php?action=search&ajax=1&preload=1&kind=' + encodeURIComponent(kind), true);
+    xhr.onload = function () {
+      var data = null;
+      try { data = JSON.parse(xhr.responseText); } catch (e) {}
+      catalog = (data && data.agents) ? data.agents : [];
+      catalogKind = kind;
+      if (cb) cb();
+    };
+    xhr.onerror = function () { if (cb) cb(); };
+    xhr.send();
+  }
   function showModal(on) {
     if (!modal) return;
     if (on && modal.parentNode !== document.body) {
@@ -2509,6 +2548,7 @@ document.addEventListener('DOMContentLoaded', function () {
     if (on && qInput) {
       qInput.value = '';
       if (results) results.innerHTML = '';
+      loadCatalog(function () {});
       setTimeout(function () { qInput.focus(); }, 50);
     }
   }
@@ -2534,10 +2574,11 @@ document.addEventListener('DOMContentLoaded', function () {
       b.className = 'login-as-item';
       b.textContent = a.label || a.display_name || a.username;
       b.addEventListener('click', function () {
+        if (results.getAttribute('data-busy') === '1') return;
+        results.setAttribute('data-busy', '1');
         var picks = results.querySelectorAll('.login-as-item');
         for (var i = 0; i < picks.length; i++) picks[i].classList.remove('is-picked');
         b.classList.add('is-picked');
-        if (window.appBusySet) window.appBusySet({ force: true });
         var csrfEl = form ? form.querySelector('input[name="csrf"]') : null;
         var body = new FormData();
         body.append('csrf', csrfEl ? csrfEl.value : '');
@@ -2548,45 +2589,30 @@ document.addEventListener('DOMContentLoaded', function () {
         fetch('impersonate.php', { method: 'POST', body: body, credentials: 'same-origin' })
           .then(function (r) { return r.json(); })
           .then(function (d) {
-            if (!d || !d.ok) {
-              alert((d && d.message) ? d.message : 'ما صار الدخول');
+            if (d && d.ok) {
+              window.location.href = d.redirect ? d.redirect : 'sas.php';
               return;
             }
-            window.location.href = (d && d.redirect) ? d.redirect : 'sas.php';
+            results.removeAttribute('data-busy');
+            b.classList.remove('is-picked');
           })
-          .catch(function () { alert('ما صار الدخول'); });
+          .catch(function () {
+            results.removeAttribute('data-busy');
+            b.classList.remove('is-picked');
+          });
       });
       results.appendChild(b);
     });
   }
 
-  var searchXhr = null;
   if (qInput) {
     qInput.addEventListener('input', function () {
       clearTimeout(timer);
-      var q = (qInput.value || '').trim();
-      timer = setTimeout(function () {
-        if (searchXhr) { try { searchXhr.abort(); } catch (e) {} searchXhr = null; }
-        if (q.length < 1) {
-          renderAgents([]);
-          if (window.appBusyDone) window.appBusyDone();
-          return;
-        }
-        if (window.appBusySet) window.appBusySet({});
-        var xhr = new XMLHttpRequest();
-        searchXhr = xhr;
-        var kind = qInput.getAttribute('data-kind') || 'system';
-        xhr.open('GET', 'impersonate.php?action=search&ajax=1&kind=' + encodeURIComponent(kind) + '&q=' + encodeURIComponent(q), true);
-        xhr.onload = function () {
-          if (searchXhr !== xhr) return;
-          if (window.appBusyDone) window.appBusyDone();
-          var data = null;
-          try { data = JSON.parse(xhr.responseText); } catch (e) {}
-          renderAgents(data && data.agents ? data.agents : []);
-        };
-        xhr.onerror = function () { if (window.appBusyDone) window.appBusyDone(); };
-        xhr.send();
-      }, 280);
+      if (catalog && catalogKind === loginKind()) {
+        applyLoginFilter();
+        return;
+      }
+      timer = setTimeout(function () { loadCatalog(applyLoginFilter); }, 40);
     });
   }
 })();
@@ -2629,6 +2655,7 @@ document.addEventListener('DOMContentLoaded', function () {
     if (arm) { clearTimeout(arm); arm = null; }
     showWait(false);
     document.body.classList.remove('is-skel');
+    document.body.classList.remove('nav-pending');
     if (!ring) return;
     ring.classList.remove('is-on', 'is-done');
     ring.hidden = true;
@@ -2680,7 +2707,7 @@ document.addEventListener('DOMContentLoaded', function () {
       if (u.pathname === window.location.pathname && u.search === window.location.search) return;
     } catch (err) { return; }
     navHold = Date.now();
-    armRing();
+    document.body.classList.add('nav-pending');
   }, true);
   var navHold = 0;
   document.addEventListener('submit', function (ev) {
@@ -2689,6 +2716,11 @@ document.addEventListener('DOMContentLoaded', function () {
     if (!form || !form.getAttribute) return;
     if (form.getAttribute('data-no-wait') === '1') return;
     navHold = Date.now();
+    var method = (form.getAttribute('method') || 'get').toLowerCase();
+    if (method === 'get') {
+      document.body.classList.add('nav-pending');
+      return;
+    }
     if (form.id === 'cardXferForm') showRing();
     else armRing();
   });

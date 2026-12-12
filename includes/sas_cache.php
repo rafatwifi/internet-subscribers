@@ -2044,19 +2044,30 @@ function sas_uptime_label($dt, $en = false)
         $sec = 0;
     }
     $d = (int) floor($sec / 86400);
-    $h = (int) floor(($sec % 86400) / 3600);
-    $m = (int) floor(($sec % 3600) / 60);
-    $du = $en ? 'd' : 'ي';
-    $hu = $en ? 'h' : 'س';
-    $mu = $en ? 'm' : 'د';
+    $h = (int) floor($sec / 3600);
+    $m = (int) floor($sec / 60);
+    if ($d >= 30) {
+        $months = (int) floor($d / 30);
+        if ($months >= 12) {
+            $years = (int) floor($d / 365);
+            if ($years < 1) {
+                $years = 1;
+            }
+            return $years . ($en ? 'y' : 'سنة');
+        }
+        if ($months < 1) {
+            $months = 1;
+        }
+        return $months . ($en ? 'mo' : 'ش');
+    }
     if ($d > 0) {
-        return $d . $du . ' ' . $h . $hu;
+        return $d . ($en ? 'd' : 'ي');
     }
     if ($h > 0) {
-        return $h . $hu . ' ' . $m . $mu;
+        return $h . ($en ? 'h' : 'س');
     }
     if ($m > 0) {
-        return $m . $mu;
+        return $m . ($en ? 'm' : 'د');
     }
     return max(1, (int) $sec) . ($en ? 's' : 'ث');
 }
@@ -6082,6 +6093,15 @@ function sas_finish_local_activation($pdo, $config, $username, $fields, $okMsg)
     }
     $planId = 0;
     $pid = isset($fields['profile_id']) ? (int) $fields['profile_id'] : 0;
+    if ($pid <= 0 && $cache && !empty($cache['profile_id'])) {
+        $pid = (int) $cache['profile_id'];
+    }
+    $profileName = '';
+    if (!empty($fields['profile_name'])) {
+        $profileName = trim((string) $fields['profile_name']);
+    } elseif ($cache && !empty($cache['profile_name'])) {
+        $profileName = trim((string) $cache['profile_name']);
+    }
     if ($pid > 0) {
         try {
             $pst = $pdo->prepare(
@@ -6092,8 +6112,20 @@ function sas_finish_local_activation($pdo, $config, $username, $fields, $okMsg)
         } catch (Exception $e) {
         }
     }
+    if ($planId <= 0 && $profileName !== '') {
+        try {
+            $pst = $pdo->prepare(
+                'SELECT id FROM service_plans WHERE name = :n AND is_active = 1 ORDER BY id ASC LIMIT 1'
+            );
+            $pst->execute(array(':n' => $profileName));
+            $planId = (int) $pst->fetchColumn();
+        } catch (Exception $e) {
+        }
+    }
     $actOpts = array(
         'plan_id' => $planId,
+        'profile_name' => $profileName,
+        'sas_profile_id' => $pid,
         'pay_mode' => $payMode,
         'send_whatsapp' => $sendWa,
         'send_old_debts' => $sendOld,
@@ -6105,9 +6137,48 @@ function sas_finish_local_activation($pdo, $config, $username, $fields, $okMsg)
     if (isset($fields['amount']) && $fields['amount'] !== '' && is_numeric($fields['amount'])) {
         $actOpts['amount'] = max(0, (float) $fields['amount']);
     }
-    list($lok, $lmsg) = activate_one_subscriber($pdo, $config, $localId, $actOpts);
+    if (!empty($fields['message_note'])) {
+        $actOpts['message_note'] = (string) $fields['message_note'];
+    }
+    list($lok, $lmsg, $ldetail) = activate_one_subscriber($pdo, $config, $localId, $actOpts);
     if (!$lok && $lmsg !== '') {
         return 'تم تفعيل المشترك — محلي: ' . $lmsg;
+    }
+    if ($lok) {
+        $slipFile = __DIR__ . '/invoice_studio.php';
+        if (is_file($slipFile)) {
+            require_once $slipFile;
+        }
+    }
+    if ($lok && function_exists('invoice_slip_issue') && function_exists('invoice_design_load')) {
+        $tidSlip = function_exists('current_tenant_id') ? (int) current_tenant_id() : 1;
+        if ($tidSlip <= 0) {
+            $tidSlip = 1;
+        }
+        $subName = '';
+        if ($cache) {
+            $subName = trim((isset($cache['firstname']) ? $cache['firstname'] : '') . ' ' . (isset($cache['lastname']) ? $cache['lastname'] : ''));
+            if ($subName === '' && !empty($cache['display_name'])) {
+                $subName = trim((string) $cache['display_name']);
+            }
+        }
+        $amountTxt = '';
+        if (is_array($ldetail) && isset($ldetail['charge_total'])) {
+            $amountTxt = function_exists('money_format_iqd')
+                ? money_format_iqd($ldetail['charge_total'], isset($config['currency']) ? $config['currency'] : 'د.ع')
+                : (string) $ldetail['charge_total'];
+        }
+        $phoneSlip = ($cache && !empty($cache['phone'])) ? (string) $cache['phone'] : '';
+        invoice_slip_issue($tidSlip, array(
+            'username' => $username,
+            'name' => $subName !== '' ? $subName : $username,
+            'phone' => $phoneSlip,
+            'package' => $profileName,
+            'amount' => $amountTxt,
+            'start' => (is_array($ldetail) && !empty($ldetail['start_date'])) ? $ldetail['start_date'] : date('Y-m-d'),
+            'end' => (is_array($ldetail) && !empty($ldetail['end_date'])) ? $ldetail['end_date'] : '',
+            'title' => ($payMode === 'credit') ? 'فاتورة آجل' : 'فاتورة',
+        ), invoice_design_load($tidSlip));
     }
     return 'تم تفعيل المشترك';
 }

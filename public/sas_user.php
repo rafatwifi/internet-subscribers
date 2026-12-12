@@ -265,6 +265,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $msg = $aMsg;
             }
         }
+        if (post('ajax') === '1') {
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(array('ok' => (bool) $ok, 'message' => (string) $msg));
+            exit;
+        }
         flash($ok ? 'success' : 'error', $msg);
         redirect(sas_user_url($username));
     }
@@ -473,6 +478,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         redirect('sas_user.php?new=1');
     }
     list($ok, $msg, $extra) = sas_write_user($pdo, $config, 'sas_update_info', $username, $fields);
+    if ($ok && isset($_POST['address']) && function_exists('sas_save_user_local_details')) {
+        sas_save_user_local_details($pdo, $config, $username, (string) post('address', ''), (string) post('notes', ''));
+    }
     flash($ok ? 'success' : 'error', $msg);
     if (!$ok) {
         redirect(sas_user_url($username));
@@ -655,6 +663,41 @@ if (!$isNew && $localId > 0 && function_exists('subscriber_unpaid_total')) {
         $debtRows = array();
     }
 }
+if (!$isNew && $localId > 0 && !empty($enabled) && $username !== '' && function_exists('sas_finish_local_activation')) {
+    $expLive = !empty($cache['expire_at']) ? strtotime((string) $cache['expire_at']) : 0;
+    $invCount = 0;
+    try {
+        $stInvN = $pdo->prepare('SELECT COUNT(*) FROM invoices WHERE subscriber_id = :id');
+        $stInvN->execute(array(':id' => $localId));
+        $invCount = (int) $stInvN->fetchColumn();
+    } catch (Exception $eInvN) {
+        $invCount = -1;
+    }
+    if ($invCount === 0 && $expLive > time()) {
+        sas_finish_local_activation($pdo, $config, $username, array(
+            'pay_mode' => 'credit',
+            'profile_id' => !empty($cache['profile_id']) ? (int) $cache['profile_id'] : 0,
+            'profile_name' => !empty($cache['profile_name']) ? (string) $cache['profile_name'] : '',
+            'send_whatsapp' => 0,
+            'message_note' => 'فاتورة التفعيل',
+        ), '');
+        if (function_exists('subscriber_unpaid_total')) {
+            $debtTotal = (float) subscriber_unpaid_total($pdo, $localId);
+            try {
+                $stDebt = $pdo->prepare(
+                    'SELECT id, month_label, amount, due_date, notes
+                     FROM invoices
+                     WHERE subscriber_id = :id AND status = "unpaid"
+                     ORDER BY due_date ASC, id ASC
+                     LIMIT 8'
+                );
+                $stDebt->execute(array(':id' => $localId));
+                $debtRows = $stDebt->fetchAll();
+            } catch (Exception $eDebt2) {
+            }
+        }
+    }
+}
 $dispName = '';
 if (!empty($isEarthlinkUser) && !empty($cache['display_name'])) {
     $dispName = trim((string) $cache['display_name']);
@@ -670,13 +713,54 @@ if ($dispName === '') {
 }
 $profileLabel = !empty($cache['profile_name']) ? (string) $cache['profile_name'] : '';
 $parentLabel = !empty($cache['parent_name']) ? (string) $cache['parent_name'] : '';
+$showParentPick = false;
+if (isset($pdo) && function_exists('current_admin')) {
+    $meParent = current_admin();
+    if ($meParent) {
+        $mePid = (int) $meParent['id'];
+        $mePtid = isset($meParent['tenant_id']) ? (int) $meParent['tenant_id'] : 1;
+        $childN = function_exists('admin_user_child_count') ? admin_user_child_count($pdo, $mePid, $mePtid) : 0;
+        if ($childN < 1 && function_exists('agency_has_downline') && agency_has_downline($pdo, $mePtid, $mePid)) {
+            $childN = 1;
+        }
+        $showParentPick = $childN > 0;
+    }
+}
+$ipUrl = ($ipShow !== '' && function_exists('sas_cpe_login_url')) ? sas_cpe_login_url($ipShow) : ($ipShow !== '' ? ('http://' . $ipShow . '/') : '');
 $expireRaw = isset($cache['expire_at']) ? (string) $cache['expire_at'] : '';
 $expireShow = function_exists('sas_format_expire_display') ? sas_format_expire_display($expireRaw) : $expireRaw;
 $daysLeft = function_exists('sas_remaining_days') ? sas_remaining_days($expireRaw) : '';
 $isOnlineNow = !empty($cache['is_online']);
 $ipShow = isset($cache['framed_ip']) ? trim((string) $cache['framed_ip']) : '';
+if ($ipShow === '' && $username !== '' && isset($pdo)) {
+    $ipTid = isset($cache['tenant_id']) ? (int) $cache['tenant_id'] : 0;
+    if ($ipTid <= 0 && function_exists('current_tenant_id')) {
+        $ipTid = (int) current_tenant_id();
+    }
+    if ($ipTid <= 0) {
+        $ipTid = 1;
+    }
+    try {
+        $stIp = $pdo->prepare(
+            'SELECT framed_ip FROM sas_user_sessions
+             WHERE tenant_id = :t AND username = :u AND is_open = 1
+               AND framed_ip IS NOT NULL AND framed_ip <> ""
+             ORDER BY synced_at DESC LIMIT 1'
+        );
+        $stIp->execute(array(':t' => $ipTid, ':u' => $username));
+        $ipLive = trim((string) $stIp->fetchColumn());
+        if ($ipLive !== '') {
+            $ipShow = $ipLive;
+            $isOnlineNow = true;
+        }
+    } catch (Exception $eIp) {
+    }
+}
 $macShow = isset($cache['mac_address']) ? trim((string) $cache['mac_address']) : '';
 $phoneShow = function_exists('format_phone_display') ? format_phone_display($phone) : $phone;
+$passShow = function_exists('sas_password_for_subscriber')
+    ? sas_password_for_subscriber(is_array($localSub) ? $localSub : array('sas_username' => $username), $config)
+    : '1234';
 $paidTotal = 0.0;
 $lastMsgRow = null;
 $msgState = $isEn ? 'Not sent' : 'ما انرسلت';
@@ -835,7 +919,7 @@ if (!$isNew && isset($_GET['print']) && (string) $_GET['print'] === '1') {
 render_header($pageTitle, 'sas', $isNew ? '' : $username);
 ?>
 <style>
-.su-page { max-width: 1120px; margin: 0 auto 28px; }
+.su-page { max-width: 1280px; margin: 0 auto 28px; }
 .su-hero {
   display: flex; align-items: flex-start; justify-content: space-between; gap: 16px;
   padding: 18px 20px; border-radius: 18px; color: #f8fafc;
@@ -875,18 +959,20 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
 .su-hero-side { display: flex; flex-direction: column; gap: 8px; align-items: stretch; }
 .su-hero-side .su-back, .su-hero-side button.su-back { justify-content: center; cursor: pointer; font: inherit; }
 .su-hero-acts {
-  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
-  margin: 0 0 14px; padding: 0 0 12px;
+  display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 8px;
+  margin: 0 0 10px; padding: 0 0 8px;
   border-bottom: 1px solid rgba(255,255,255,.16);
 }
-.su-hero-acts .su-quick-form { margin: 0; }
+.su-hero-acts .su-quick-form, .su-ext-side { margin: 0; justify-self: end; display: flex; gap: 6px; }
+.su-hero-act-btn { justify-self: start; }
+.su-hero-pause-btn { justify-self: center; }
 .su-hero-act-btn,
 .su-hero-day-btn {
   position: relative; overflow: hidden;
-  height: 40px; padding: 0 16px; border: 0; border-radius: 12px;
-  font: inherit; font-weight: 800; font-size: 14px; cursor: pointer;
+  height: 34px; padding: 0 14px; border: 0; border-radius: 999px;
+  font: inherit; font-weight: 800; font-size: 13px; cursor: pointer;
   display: inline-flex; align-items: center; justify-content: center;
-  color: #fff; text-decoration: none;
+  color: #fff; text-decoration: none; width: auto;
 }
 .su-hero-act-btn {
   background: linear-gradient(135deg, #16a34a 0%, #22c55e 55%, #4ade80 100%);
@@ -952,17 +1038,22 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
   text-decoration: none; font-weight: 800; font-size: 13px; display: inline-flex; align-items: center;
 }
 .su-nav {
-  display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0;
+  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin: 14px 0 16px;
 }
 .su-nav a, .su-nav button {
-  display: inline-flex; align-items: center; justify-content: center;
-  height: 36px; padding: 0 16px; border-radius: 999px; border: 1px solid #e2e8f0;
-  background: #fff; color: #334155; font: inherit; font-size: 13px; font-weight: 800;
-  line-height: 1; text-align: center; text-decoration: none; cursor: pointer;
+  display: flex; align-items: center; justify-content: center; text-align: center;
+  min-height: 58px; padding: 8px 10px; border-radius: 16px; border: 1px solid #e6edf5;
+  background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+  color: #0f172a; font: inherit; font-size: 13px; font-weight: 800;
+  line-height: 1.25; text-decoration: none; cursor: pointer;
+  box-shadow: 0 8px 18px rgba(15, 23, 42, .05);
 }
 .su-nav a:hover, .su-nav button:hover { border-color: #93c5fd; color: #1d4ed8; }
-.su-nav button.is-on { background: #fff; color: #334155; border-color: #e2e8f0; }
-.su-split { display: grid; grid-template-columns: 1.15fr .85fr; gap: 12px; margin-bottom: 12px; }
+.su-nav button.is-on, .su-nav button.is-open {
+  background: linear-gradient(145deg, #0f172a 0%, #1e3a8a 100%);
+  color: #fff; border-color: transparent;
+}
+.su-split { display: grid; grid-template-columns: 1.55fr .85fr; gap: 12px; margin-bottom: 12px; }
 .su-card {
   background: #fff; border: 1px solid #e6ebf2; border-radius: 18px;
   box-shadow: 0 8px 24px rgba(15, 23, 42, .04); padding: 16px 16px 14px;
@@ -976,8 +1067,8 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
 .su-card h2 { margin: 0; font-size: 16px; font-weight: 800; color: #0f172a; }
 .su-quick-form { margin: 0; }
 @media (max-width: 640px) {
-  .su-hero-acts { flex-direction: column; align-items: stretch; }
-  .su-hero-act-btn, .su-hero-day-btn, .su-hero-acts .su-quick-form { width: 100%; }
+  .su-hero-acts { grid-template-columns: auto auto auto; justify-content: space-between; }
+  .su-hero-act-btn, .su-hero-day-btn, .su-hero-acts .su-quick-form { width: auto; }
 }
 .su-card-h { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
 .su-card .meta { margin: 0; color: #64748b; font-size: 12px; font-weight: 700; }
@@ -1058,15 +1149,78 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
   .su-inv-acts button, .su-inv-acts a { flex: 1; justify-content: center; }
   .su-inv-sheet-card { width: 100%; height: min(92vh, 900px); border-radius: 16px; }
 }
-.su-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.su-info-table { width: 100%; border-collapse: collapse; margin-top: 4px; direction: rtl; }
+.su-info-table th, .su-info-table td {
+  border-bottom: 1px solid #e8eef5; padding: 10px 12px; text-align: right; vertical-align: middle;
+  font-size: 14px; direction: rtl;
+}
+.su-info-table th { width: 34%; color: #64748b; font-weight: 800; white-space: nowrap; }
+.su-info-table td { color: #0f172a; font-weight: 800; }
+.su-info-table .su-cell { direction: ltr; unicode-bidi: isolate; display: inline-block; text-align: right; }
+.su-info-table tr.su-more { display: none; }
+#su-info.is-more .su-info-table tr.su-more { display: table-row; }
+.su-info-table a { color: #1d4ed8; }
+#suGraceForm { display: none; }
+#su-info.is-more #suGraceForm { display: block; }
 .su-fact {
-  padding: 12px 14px; border-radius: 14px;
+  display: inline-flex; flex-direction: row; align-items: center; gap: 6px;
+  width: auto; padding: 8px 12px; white-space: nowrap;
+}
+.su-fact span { display: inline; margin: 0; }
+.su-fact strong { display: inline; font-size: 14px; }
+.su-copy {
+  width: 28px; height: 28px; border: 0; border-radius: 8px; background: #e2e8f0; color: #0f172a;
+  display: inline-flex; align-items: center; justify-content: center; cursor: pointer; padding: 0;
+}
+.su-auto-ico {
+  height: 32px; padding: 0 10px; border-radius: 999px; border: 1px solid #e2e8f0;
+  background: #f8fafc; color: #94a3b8; opacity: .55;
+  display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
+  font: inherit; font-size: 12px; font-weight: 800;
+}
+.su-auto-ico.is-on { opacity: 1; color: #15803d; background: #dcfce7; border-color: #86efac; }
+.su-auto-veil {
+  position: fixed; inset: 0; z-index: 100060; background: rgba(15,23,42,.45);
+  display: flex; align-items: center; justify-content: center; padding: 16px;
+}
+.su-auto-veil[hidden] { display: none !important; }
+.su-auto-pop {
+  position: relative; width: min(320px, 100%); padding: 16px; border-radius: 18px;
+  background: #fff; color: #0f172a; box-shadow: 0 24px 60px rgba(15,23,42,.28);
+}
+.su-auto-pop p { margin: 0 0 10px; font-weight: 800; font-size: 13px; }
+.su-auto-yn { display: flex; gap: 8px; margin-bottom: 10px; }
+.su-auto-yn button {
+  flex: 1; height: 36px; border-radius: 999px; border: 1px solid #e2e8f0; background: #f8fafc;
+  font: inherit; font-weight: 800; cursor: pointer;
+}
+.su-auto-yn button.is-on { background: #0f172a; color: #fff; border-color: #0f172a; }
+.su-auto-acts { display: flex; gap: 8px; }
+.su-auto-pop .su-auto-save, .su-auto-pop .su-auto-cancel {
+  flex: 1; height: 38px; border-radius: 12px; font: inherit; font-weight: 800; cursor: pointer;
+}
+.su-auto-pop .su-auto-save { border: 0; background: #15803d; color: #fff; }
+.su-auto-pop .su-auto-cancel { border: 1px solid #e2e8f0; background: #fff; color: #334155; }
+.su-card-h { position: relative; }
+.cpe-chip {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 12px;
+  border-radius: 999px; font-weight: 800; font-size: 13px;
+}
+.cpe-chip.is-ok { background: #dcfce7; color: #166534; }
+.cpe-chip.is-bad { background: #fee2e2; color: #991b1b; }
+.cpe-fix { margin-inline-start: 4px; height: 28px; padding: 0 10px; border: 0; border-radius: 999px; background: #0f172a; color: #fff; font: inherit; font-weight: 800; cursor: pointer; }
+#cpeFixForm[hidden] { display: none !important; }
+#su-cpe.is-ok { padding: 8px 12px; }
+#su-cpe.is-ok h2 { display: none; }
+#su-cpe.is-ok .su-card-h { margin: 0; }
+.su-fact {
+  padding: 8px 12px; border-radius: 14px;
   background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
   border: 1px solid #e8eef5;
   box-shadow: 0 1px 0 rgba(255,255,255,.8) inset;
 }
-.su-fact span { display: block; font-size: 11px; font-weight: 800; color: #64748b; margin-bottom: 4px; letter-spacing: .01em; }
-.su-fact strong { font-size: 14px; color: #0f172a; font-weight: 800; word-break: break-word; }
+.su-fact span { font-size: 11px; font-weight: 800; color: #64748b; }
+.su-fact strong { color: #0f172a; font-weight: 800; }
 .su-phone { position: relative; }
 .su-phone input {
   width: 100%; box-sizing: border-box; padding-inline-end: 38px;
@@ -1175,22 +1329,24 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
 #sasSessionsPanel .table-wrap { overflow-x: auto; }
 .su-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 22px; }
 @media (max-width: 860px) {
-  .su-split, .su-pair, .sas-grid, .su-facts, .su-stats { grid-template-columns: 1fr 1fr; }
+  .su-split, .su-pair { grid-template-columns: 1fr; }
+  .sas-grid, .su-stats { grid-template-columns: 1fr 1fr; }
+  #su-info, #su-debt { width: 100%; min-width: 0; overflow: visible; }
+  .su-debt-sum { align-items: flex-start; }
+  .su-debt-sum b { white-space: normal; overflow: visible; }
   .su-page { width: 100%; max-width: 100%; margin-inline: 0; box-sizing: border-box; }
   .su-hero {
     flex-direction: column; align-items: center; text-align: center;
     width: 100%; max-width: 100%; box-sizing: border-box; margin-inline: 0;
   }
   .su-hero-main { width: 100%; display: flex; flex-direction: column; align-items: center; }
-  .su-hero-who { flex-direction: column; align-items: center; justify-content: center; text-align: center; width: 100%; }
-  .su-hero .su-user { text-align: center; }
-  .su-pills { justify-content: center; }
-  .su-hero-acts { justify-content: center; width: 100%; }
+  .su-hero-who { flex-direction: row; align-items: center; justify-content: flex-start; text-align: start; width: 100%; }
+  .su-pills { justify-content: flex-start; }
+  .su-hero-acts { width: 100%; }
   .su-stats { width: 100%; text-align: center; }
   .su-hero-side { flex-direction: row; width: 100%; justify-content: center; }
   .su-nav { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  .su-nav a, .su-nav button { width: 100%; }
-  .su-nav a[href="#su-slips"] { grid-column: 1 / -1; }
+  .su-nav a, .su-nav button { width: 100%; min-height: 52px; }
 }
 @media (max-width: 520px) {
   .su-page { margin-bottom: 18px; padding-inline: 0; }
@@ -1231,6 +1387,19 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
 }
 </style>
 
+<div class="su-auto-veil" id="suAutoPop" hidden>
+    <div class="su-auto-pop" role="dialog" aria-modal="true">
+        <p><?php echo e($isEn ? 'Tell the subscriber?' : 'إعلام المشترك؟'); ?></p>
+        <div class="su-auto-yn">
+            <button type="button" data-yn="1" class="is-on"><?php echo e($isEn ? 'Yes' : 'نعم'); ?></button>
+            <button type="button" data-yn="0"><?php echo e($isEn ? 'No' : 'لا'); ?></button>
+        </div>
+        <div class="su-auto-acts">
+            <button type="button" class="su-auto-cancel" id="suAutoCancel"><?php echo e($isEn ? 'Cancel' : 'إلغاء'); ?></button>
+            <button type="button" class="su-auto-save" id="suAutoSave"><?php echo e($isEn ? 'Save' : 'حفظ'); ?></button>
+        </div>
+    </div>
+</div>
 <div class="su-page">
 <div class="su-hero">
   <div class="su-hero-main">
@@ -1259,6 +1428,18 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
            <?php echo $suActBlocked ? ' aria-disabled="true" onclick="return false;"' : ''; ?>><?php
             echo e($isEn ? 'Activate' : 'تفعيل');
         ?></a>
+        <button type="button"
+                class="su-hero-day-btn su-hero-pause-btn<?php echo $enabled ? '' : ' is-off'; ?>"
+                id="suPauseBtn"
+                data-on="<?php echo $enabled ? '1' : '0'; ?>">
+            <span class="su-pause-ico" aria-hidden="true"><?php echo $enabled ? $suPauseIco : $suPlayIco; ?></span>
+            <span class="su-pause-txt"><?php
+                echo e($enabled
+                    ? ($isEn ? 'Pause' : 'إيقاف')
+                    : ($isEn ? 'Enable' : 'تشغيل'));
+            ?></span>
+        </button>
+        <div class="su-ext-side">
         <?php if (empty($isEarthlinkUser)):
             $suExtOpts = function_exists('sas_extensions_for_username')
                 ? sas_extensions_for_username($pdo, $config, $username, $isEn)
@@ -1284,17 +1465,7 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
         </form>
             <?php endforeach; ?>
         <?php endif; ?>
-        <button type="button"
-                class="su-hero-day-btn su-hero-pause-btn<?php echo $enabled ? '' : ' is-off'; ?>"
-                id="suPauseBtn"
-                data-on="<?php echo $enabled ? '1' : '0'; ?>">
-            <span class="su-pause-ico" aria-hidden="true"><?php echo $enabled ? $suPauseIco : $suPlayIco; ?></span>
-            <span class="su-pause-txt"><?php
-                echo e($enabled
-                    ? ($isEn ? 'Pause user' : 'إيقاف مؤقت')
-                    : ($isEn ? 'Enable user' : 'تشغيل اليوزر'));
-            ?></span>
-        </button>
+        </div>
     </div>
     <?php endif; ?>
     <div class="su-hero-who">
@@ -1312,9 +1483,6 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
         <?php endif; ?>
         <div>
         <h1><?php echo e($isNew ? ($isEn ? 'New subscriber' : 'مشترك جديد') : $dispName); ?></h1>
-        <?php if (!$isNew && $username !== ''): ?>
-            <p class="su-user"><?php echo e($username); ?></p>
-        <?php endif; ?>
         <?php if (!$isNew): ?>
         <div class="su-pills">
             <span class="su-pill<?php
@@ -1371,7 +1539,7 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
 </div>
 <?php if (!$isNew): ?>
 <nav class="su-nav">
-    <a href="#su-info"><?php echo e($isEn ? 'Subscriber' : 'بيانات المشترك'); ?></a>
+    <button type="button" id="suInfoToggle"><?php echo e($isEn ? 'Subscriber' : 'بيانات المشترك'); ?></button>
     <a href="#su-slips"><?php echo e($isEn ? 'Invoices' : 'الفواتير'); ?></a>
     <button type="button" data-su-toggle="su-edit"><?php echo e($isEn ? 'Edit' : 'تعديل البيانات'); ?></button>
     <button type="button" id="sasSessionsBtn"><?php echo e($isEn ? 'Sessions' : 'الجلسات'); ?></button>
@@ -1381,20 +1549,28 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
     <section class="su-card" id="su-info">
         <div class="su-card-h">
             <h2><?php echo e($isEn ? 'Subscriber' : 'بيانات المشترك'); ?></h2>
+            <button type="button" class="su-auto-ico<?php echo !empty($autoActivateOn) ? ' is-on' : ''; ?>" id="suAutoIco" title="<?php echo e($isEn ? 'Auto renew' : 'تجديد تلقائي'); ?>" aria-pressed="<?php echo !empty($autoActivateOn) ? 'true' : 'false'; ?>">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.2-5.8"/><path d="M21 3v6h-6"/></svg>
+                <span><?php echo e($isEn ? 'Auto' : 'تلقائي'); ?></span>
+            </button>
         </div>
-        <div class="su-facts">
-            <div class="su-fact"><span><?php echo e($isEn ? 'Name' : 'الاسم'); ?></span><strong><?php echo e($dispName !== '' ? $dispName : '—'); ?></strong></div>
-            <div class="su-fact"><span><?php echo e($isEn ? 'Username' : 'اليوزرنيم'); ?></span><strong dir="ltr"><?php echo e($username !== '' ? $username : '—'); ?></strong></div>
-            <div class="su-fact"><span><?php echo e($isEn ? 'Phone' : 'الهاتف'); ?></span><strong dir="ltr"><?php echo e($phoneShow !== '' ? $phoneShow : '—'); ?></strong></div>
-            <?php if ($isOnlineNow && !empty($cache['online_since'])): ?>
-            <div class="su-fact"><span><?php echo e($isEn ? 'Uptime' : 'مدة الاتصال'); ?></span><strong dir="ltr"><?php echo e(function_exists('sas_uptime_label') ? sas_uptime_label($cache['online_since'], $isEn) : ''); ?></strong></div>
+        <table class="su-info-table">
+            <tr><th><?php echo e($isEn ? 'Name' : 'الاسم'); ?></th><td><?php echo e($dispName !== '' ? $dispName : '—'); ?></td></tr>
+            <tr><th><?php echo e($isEn ? 'Username' : 'اليوزر'); ?></th><td><span class="su-cell" id="suUserCopy"><?php echo e($username !== '' ? $username : '—'); ?></span> <button type="button" class="su-copy" id="suCopyUser"><?php echo e($isEn ? 'Copy' : 'نسخ'); ?></button></td></tr>
+            <tr><th><?php echo e($isEn ? 'Password' : 'الباسورد'); ?></th><td><span class="su-cell"><?php echo e($passShow !== '' ? $passShow : '—'); ?></span></td></tr>
+            <tr><th><?php echo e($isEn ? 'Profile' : 'الباقة'); ?></th><td><?php echo e($profileLabel !== '' ? $profileLabel : '—'); ?></td></tr>
+            <tr><th><?php echo e($isEn ? 'Expires' : 'الانتهاء'); ?></th><td><span class="su-cell"><?php echo e($expireShow !== '' ? $expireShow : '—'); ?></span><?php if ($daysLeft !== ''): ?> · <?php echo e($daysLeft . ($isEn ? ' d' : ' يوم')); ?><?php endif; ?></td></tr>
+            <tr><th><?php echo e($isEn ? 'Phone' : 'الهاتف'); ?></th><td><span class="su-cell"><?php echo e($phoneShow !== '' ? $phoneShow : '—'); ?></span></td></tr>
+            <?php if ($showParentPick): ?>
+            <tr><th><?php echo e($isEn ? 'Belongs to' : 'تابع الى'); ?></th><td><?php echo e($parentLabel !== '' ? $parentLabel : '—'); ?></td></tr>
             <?php endif; ?>
-            <div class="su-fact"><span><?php echo e($isEn ? 'Profile' : 'الباقة'); ?></span><strong><?php echo e($profileLabel !== '' ? $profileLabel : '—'); ?></strong></div>
-            <div class="su-fact"><span><?php echo e($isEn ? 'Belongs to' : 'تابع الى'); ?></span><strong><?php echo e($parentLabel !== '' ? $parentLabel : '—'); ?></strong></div>
-            <div class="su-fact"><span><?php echo e($isEn ? 'Expires' : 'الانتهاء'); ?></span><strong dir="ltr"><?php echo e($expireShow !== '' ? $expireShow : '—'); ?><?php if ($daysLeft !== ''): ?> · <?php echo e($daysLeft . ($isEn ? ' d' : ' يوم')); ?><?php endif; ?></strong></div>
-            <div class="su-fact"><span>IP</span><strong dir="ltr"><?php echo e($ipShow !== '' ? $ipShow : '—'); ?></strong></div>
-            <div class="su-fact"><span>MAC</span><strong dir="ltr"><?php
-                echo e($macShow !== '' ? $macShow : '—');
+            <?php if ($isOnlineNow && $ipShow !== '' && $ipUrl !== ''): ?>
+            <tr><th>IP</th><td><a class="su-cell" href="<?php echo e($ipUrl); ?>" target="_blank" rel="noopener"><?php echo e($ipShow); ?></a></td></tr>
+            <?php endif; ?>
+            <?php if ($isOnlineNow && !empty($cache['online_since'])): ?>
+            <tr class="su-more"><th><?php echo e($isEn ? 'Uptime' : 'الابتائم'); ?></th><td><span class="su-cell"><?php echo e(function_exists('sas_uptime_label') ? sas_uptime_label($cache['online_since'], $isEn) : ''); ?></span></td></tr>
+            <?php endif; ?>
+            <tr class="su-more"><th>MAC</th><td><span class="su-cell"><?php echo e($macShow !== '' ? $macShow : '—'); ?></span><?php
                 $apDev = null;
                 if ($macShow !== '' && function_exists('devices_system_is_on') && devices_system_is_on()
                     && function_exists('devices_find_by_subscriber_mac') && isset($pdo)
@@ -1405,15 +1581,15 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
                 if ($apDev):
                     ?> · <a href="devices.php?id=<?php echo (int) $apDev['id']; ?>"><?php echo e($isEn ? 'AP' : 'المرسلة'); ?>: <?php echo e($apDev['name']); ?></a><?php
                 endif;
-            ?></strong></div>
+            ?></td></tr>
             <?php if ($localAddress !== ''): ?>
-            <div class="su-fact"><span><?php echo e($isEn ? 'Address' : 'العنوان'); ?></span><strong><?php echo e($localAddress); ?></strong></div>
+            <tr class="su-more"><th><?php echo e($isEn ? 'Address' : 'العنوان'); ?></th><td><?php echo e($localAddress); ?></td></tr>
             <?php endif; ?>
             <?php if ($localNotes !== ''): ?>
-            <div class="su-fact"><span><?php echo e($isEn ? 'Notes' : 'ملاحظات'); ?></span><strong><?php echo e($localNotes); ?></strong></div>
+            <tr class="su-more"><th><?php echo e($isEn ? 'Notes' : 'ملاحظات'); ?></th><td><?php echo e($localNotes); ?></td></tr>
             <?php endif; ?>
-            <div class="su-fact"><span><?php echo e($isEn ? 'Grace days' : 'أيام السماح'); ?></span><strong><?php echo e($graceShow); ?></strong></div>
-        </div>
+            <tr class="su-more"><th><?php echo e($isEn ? 'Grace' : 'أيام السماح'); ?></th><td><?php echo e($graceShow); ?></td></tr>
+        </table>
         <form method="post" class="su-grace" id="suGraceForm">
             <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
             <input type="hidden" name="action" value="update_local_details">
@@ -1431,25 +1607,8 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
                 </select>
                 <input type="number" name="grace_days" id="graceDaysInp" min="0" max="90" step="1" value="<?php echo (int) $localGraceNum; ?>">
             </div>
-            <div class="su-auto-box">
-                <div class="su-auto-row">
-                    <span class="su-auto-txt"><?php echo e($isEn ? 'Auto-activate when subscription ends' : 'تفعيل تلقائي عند انتهاء الاشتراك'); ?></span>
-                    <label class="su-tog" title="<?php echo e($isEn ? 'On / Off' : 'تشغيل / إيقاف'); ?>">
-                        <input type="checkbox" name="auto_activate_on_expire" id="suAutoActivate" value="1"<?php echo !empty($autoActivateOn) ? ' checked' : ''; ?>>
-                        <span class="su-tog-ui" aria-hidden="true"></span>
-                    </label>
-                </div>
-                <div class="su-auto-notify" id="suAutoNotifyWrap"<?php echo empty($autoActivateOn) ? ' hidden' : ''; ?>>
-                    <span class="su-auto-txt"><?php echo e($isEn ? 'Notify subscriber about this feature' : 'إشعار المشترك بهذه الخاصية'); ?></span>
-                    <label class="su-tog" title="<?php echo e($isEn ? 'Notify' : 'إشعار'); ?>">
-                        <input type="checkbox" name="auto_activate_notify" id="suAutoNotify" value="1" checked>
-                        <span class="su-tog-ui" aria-hidden="true"></span>
-                    </label>
-                </div>
-            </div>
-            <div class="su-grace-foot">
-                <button class="su-grace-save" type="submit"><?php echo e($isEn ? 'Save' : 'حفظ'); ?></button>
-            </div>
+            <input type="checkbox" name="auto_activate_on_expire" id="suAutoActivate" value="1"<?php echo !empty($autoActivateOn) ? ' checked' : ''; ?> hidden>
+            <input type="checkbox" name="auto_activate_notify" id="suAutoNotify" value="1" checked hidden>
         </form>
     </section>
     <section class="su-card" id="su-debt">
@@ -1742,15 +1901,29 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
     $cpeUser = isset($cpeRow['user_custom']) ? (string) $cpeRow['user_custom'] : '';
     $cpePass = isset($cpeRow['pass_custom']) ? (string) $cpeRow['pass_custom'] : '';
     $cpeEth = isset($cpeRow['eth_mbps']) ? (int) $cpeRow['eth_mbps'] : 0;
+    $cpeChecked = $cpeRow && !empty($cpeRow['last_check_at']);
+    $cpeOk = $cpeChecked && isset($cpeRow['login_ok']) && (int) $cpeRow['login_ok'] === 1;
+    $cpeLabel = $cpeKind === 'tplink' ? 'TP-Link' : ($cpeKind === 'tenda' ? 'Tenda' : 'Ubiquiti');
 ?>
-<section class="su-card su-panel">
-    <div class="su-card-h"><h2><?php echo e($isEn ? 'Subscriber device' : 'جهاز المشترك'); ?></h2></div>
-    <form method="post">
+<section class="su-card su-panel<?php echo $cpeOk ? ' is-ok' : ''; ?>" id="su-cpe">
+    <div class="su-card-h">
+        <h2><?php echo e($isEn ? 'Tower' : 'برج المشترك'); ?></h2>
+        <?php if ($cpeOk): ?>
+            <span class="cpe-chip is-ok"><svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M12 3a9 9 0 0 0-9 9h2a7 7 0 0 1 14 0h2a9 9 0 0 0-9-9zm0 4a5 5 0 0 0-5 5h2a3 3 0 0 1 6 0h2a5 5 0 0 0-5-5zm-1 8h2v6h-2z"/></svg><?php echo e($cpeLabel); ?></span>
+        <?php else: ?>
+            <span class="cpe-chip is-bad">
+                <?php echo e($isEn ? 'Login failed' : 'فشل'); ?>
+                <button type="button" class="cpe-fix" id="cpeFixBtn"><?php echo e($isEn ? 'Fix' : 'إصلاح'); ?></button>
+            </span>
+        <?php endif; ?>
+    </div>
+    <?php if (!$cpeOk): ?>
+    <form method="post" id="cpeFixForm" hidden>
         <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
         <input type="hidden" name="action" value="cpe_save">
         <div class="sas-grid">
             <div>
-                <label><?php echo e($isEn ? 'Device type' : 'نوع جهاز المشترك'); ?></label>
+                <label><?php echo e($isEn ? 'Device type' : 'النوع'); ?></label>
                 <select name="cpe_kind">
                     <option value="ubnt"<?php echo $cpeKind === 'ubnt' ? ' selected' : ''; ?>>Ubiquiti</option>
                     <option value="tplink"<?php echo $cpeKind === 'tplink' ? ' selected' : ''; ?>>TP-LINK</option>
@@ -1758,25 +1931,17 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
                 </select>
             </div>
             <div>
-                <label><?php echo e($isEn ? 'Device username' : 'يوزر جهاز المشترك'); ?></label>
+                <label><?php echo e($isEn ? 'Username' : 'اليوزر'); ?></label>
                 <input class="ltr" name="cpe_user" value="<?php echo e($cpeUser); ?>" placeholder="<?php echo e($isEn ? 'Optional for TP-Link only' : 'اختياري لـ TP-Link فقط'); ?>" autocomplete="off">
             </div>
             <div>
-                <label><?php echo e($isEn ? 'Device password' : 'باسورد جهاز المشترك'); ?></label>
+                <label><?php echo e($isEn ? 'Password' : 'الباسورد'); ?></label>
                 <input class="ltr" name="cpe_pass" value="<?php echo e($cpePass); ?>" placeholder="<?php echo e($isEn ? 'Empty = agency password' : 'فارغ = باسورد الوكالة'); ?>" autocomplete="off">
             </div>
         </div>
-        <?php if ($cpeEth > 0 || !empty($cpeRow['last_check_at'])): ?>
-            <p class="meta">
-                <?php echo e($isEn ? 'Last ethernet' : 'آخر إيثرنت'); ?>:
-                <strong><?php echo $cpeEth === 1000 ? '1G' : ($cpeEth > 0 ? ($cpeEth . 'M') : '—'); ?></strong>
-                <?php if (!empty($cpeRow['link_warn'])): ?> · 10M<?php endif; ?>
-                <?php if (!empty($cpeRow['uptime_warn'])): ?> · <?php echo e($isEn ? 'uptime gap' : 'فرق ابتايم'); ?><?php endif; ?>
-                <?php if (!empty($cpeRow['last_error'])): ?> · <?php echo e($cpeRow['last_error']); ?><?php endif; ?>
-            </p>
-        <?php endif; ?>
-        <button class="btn sm" type="submit"><?php echo e(t('save')); ?></button>
+        <button class="btn sm" type="submit" style="margin-top:10px"><?php echo e(t('save')); ?></button>
     </form>
+    <?php endif; ?>
 </section>
 <?php endif; ?>
 <section class="su-card su-panel" id="su-edit"<?php echo $isNew ? '' : ' hidden'; ?>>
@@ -1816,26 +1981,18 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
                     <input type="hidden" name="company_id" value="<?php echo (int) $companyPickOptions[0]['company_id']; ?>">
                 <?php endif; ?>
                 <div>
+                    <label><?php echo e($isEarthlinkUser
+                        ? ($isEn ? 'Arabic / display name' : 'اسم المشترك')
+                        : ($isEn ? 'Subscriber name' : 'اسم المشترك')); ?></label>
+                    <input name="firstname" value="<?php echo e($fn); ?>">
+                </div>
+                <div>
                     <label><?php echo e($isEn ? 'Username' : 'اليوزرنيم'); ?> <span class="req">*</span></label>
                     <input name="username" value="<?php echo e($username); ?>" required>
                 </div>
                 <div>
-                    <label><?php echo e($isEn ? 'Phone' : 'الهاتف'); ?></label>
-                    <div class="su-phone" id="suPhoneBox">
-                        <input name="phone" type="tel" inputmode="tel" maxlength="24" autocomplete="tel" value="<?php echo e($phoneShow); ?>">
-                        <span class="su-phone-wa" aria-hidden="true">
-                            <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M20.5 11.5A8.5 8.5 0 0 1 7.1 18.6L3.5 20.5l1.9-3.5A8.5 8.5 0 1 1 20.5 11.5zm-8.5 7a6.9 6.9 0 0 0 3.5-.9l.3-.2 2.1.6-.6-2 .2-.3a6.9 6.9 0 1 0-5.5 2.8z"/></svg>
-                        </span>
-                    </div>
-                    <span class="su-phone-note" id="suPhoneNote"></span>
-                </div>
-                <div>
-                    <label><?php echo e($isEn ? 'Password' : 'كلمة السر'); ?><?php echo $isNew ? ' <span class="req">*</span>' : ''; ?></label>
+                    <label><?php echo e($isEn ? 'Password' : 'الباسورد'); ?><?php echo $isNew ? ' <span class="req">*</span>' : ''; ?></label>
                     <input type="password" name="password" id="sasPass" autocomplete="new-password"<?php echo $isNew ? ' required' : ''; ?>>
-                </div>
-                <div>
-                    <label><?php echo e($isEn ? 'Confirm Password' : 'تأكيد كلمة السر'); ?><?php echo $isNew ? ' <span class="req">*</span>' : ''; ?></label>
-                    <input type="password" name="confirm_password" id="sasPass2" autocomplete="new-password"<?php echo $isNew ? ' required' : ''; ?>>
                 </div>
                 <div id="sasProfWrap"<?php echo !empty($needCompanyPick) ? ' hidden' : ''; ?>>
                     <label><?php echo e($isEn ? 'Service Profile' : 'البروفايل'); ?> <span class="req">*</span></label>
@@ -1851,9 +2008,19 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
                         <?php endif; ?>
                     </select>
                 </div>
-                <div id="sasParentWrap"<?php echo !empty($needCompanyPick) ? ' hidden' : ''; ?>>
-                    <label><?php echo e($isEn ? 'Belongs to' : 'تابع الى'); ?><?php echo $isEarthlinkUser ? '' : ' <span class="req">*</span>'; ?></label>
-                    <select name="parent_id" id="sasParentSelect"<?php echo ($isEarthlinkUser || !empty($needCompanyPick)) ? '' : ' required'; ?>>
+                <div>
+                    <label><?php echo e($isEn ? 'Phone' : 'رقم الهاتف'); ?></label>
+                    <div class="su-phone" id="suPhoneBox">
+                        <input name="phone" type="tel" inputmode="tel" maxlength="24" autocomplete="tel" value="<?php echo e($phoneShow); ?>">
+                        <span class="su-phone-wa" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M20.5 11.5A8.5 8.5 0 0 1 7.1 18.6L3.5 20.5l1.9-3.5A8.5 8.5 0 1 1 20.5 11.5zm-8.5 7a6.9 6.9 0 0 0 3.5-.9l.3-.2 2.1.6-.6-2 .2-.3a6.9 6.9 0 1 0-5.5 2.8z"/></svg>
+                        </span>
+                    </div>
+                    <span class="su-phone-note" id="suPhoneNote"></span>
+                </div>
+                <div id="sasParentWrap"<?php echo (!empty($needCompanyPick) || empty($showParentPick)) ? ' hidden' : ''; ?>>
+                    <label><?php echo e($isEn ? 'Belongs to' : 'تابع الى'); ?><?php echo ($isEarthlinkUser || empty($showParentPick)) ? '' : ' <span class="req">*</span>'; ?></label>
+                    <select name="parent_id" id="sasParentSelect"<?php echo ($isEarthlinkUser || !empty($needCompanyPick) || empty($showParentPick)) ? '' : ' required'; ?>>
                         <option value=""><?php echo e(!empty($needCompanyPick)
                             ? ($isEn ? 'Pick a company first' : 'اختار الشركة أولاً')
                             : ($isEn ? 'Select…' : 'اختر…')); ?></option>
@@ -1864,12 +2031,6 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
                         <?php endforeach; ?>
                         <?php endif; ?>
                     </select>
-                </div>
-                <div>
-                    <label><?php echo e($isEarthlinkUser
-                        ? ($isEn ? 'Arabic / display name' : 'الاسم العربي')
-                        : ($isEn ? 'First Name' : 'الاسم الأول')); ?></label>
-                    <input name="firstname" value="<?php echo e($fn); ?>">
                 </div>
             </div>
         </div>
@@ -1893,6 +2054,11 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
                 <div>
                     <label><?php echo e($isEn ? 'Email' : 'الإيميل'); ?></label>
                     <input name="email" value="<?php echo e(isset($cache['email']) ? $cache['email'] : ''); ?>">
+                </div>
+                <div>
+                    <label><?php echo e($isEn ? 'Location' : 'الموقع'); ?></label>
+                    <input name="address" value="<?php echo e($localAddress); ?>">
+                    <input type="hidden" name="notes" value="<?php echo e($localNotes); ?>">
                 </div>
             </div>
         </div>
@@ -2023,6 +2189,110 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
 <?php endif; ?>
 <script>
 (function () {
+  var infoBtn = document.getElementById('suInfoToggle');
+  var infoCard = document.getElementById('su-info');
+  if (infoBtn && infoCard) {
+    infoBtn.addEventListener('click', function () {
+      var on = infoCard.classList.toggle('is-more');
+      infoBtn.classList.toggle('is-open', on);
+    });
+  }
+  var copyBtn = document.getElementById('suCopyUser');
+  var copyVal = document.getElementById('suUserCopy');
+  if (copyBtn && copyVal) {
+    copyBtn.addEventListener('click', function () {
+      var text = (copyVal.textContent || '').replace(/^\s+|\s+$/g, '');
+      if (!text || text === '—') return;
+      function done() {
+        if (window.showCornerToast) window.showCornerToast(<?php echo json_encode($isEn ? 'Copied' : 'تم النسخ'); ?>, 'success');
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done).catch(done);
+      } else {
+        done();
+      }
+    });
+  }
+  var autoIco = document.getElementById('suAutoIco');
+  var autoBox = document.getElementById('suAutoActivate');
+  var graceForm = document.getElementById('suGraceForm');
+  function saveGrace(quiet) {
+    if (!graceForm) return;
+    var fd = new FormData(graceForm);
+    fd.set('ajax', '1');
+    if (autoBox && autoBox.checked) fd.set('auto_activate_on_expire', '1');
+    else fd.delete('auto_activate_on_expire');
+    var notifyEl = document.getElementById('suAutoNotify');
+    if (autoBox && autoBox.checked && notifyEl && notifyEl.checked) fd.set('auto_activate_notify', '1');
+    else fd.delete('auto_activate_notify');
+    fetch('sas_user.php?u=' + encodeURIComponent(<?php echo json_encode($username); ?>), {
+      method: 'POST', body: fd, credentials: 'same-origin'
+    }).then(function (r) { return r.json(); }).then(function (j) {
+      if (!quiet && window.showCornerToast) {
+        window.showCornerToast((j && j.message) ? j.message : (j && j.ok ? <?php echo json_encode($isEn ? 'Saved' : 'تم'); ?> : <?php echo json_encode($isEn ? 'Failed' : 'فشل'); ?>), j && j.ok ? 'success' : 'error');
+      }
+    }).catch(function () {});
+  }
+  var autoPop = document.getElementById('suAutoPop');
+  var autoSave = document.getElementById('suAutoSave');
+  var autoNotify = document.getElementById('suAutoNotify');
+  var autoYn = '1';
+  if (autoPop) {
+    var ynBtns = autoPop.querySelectorAll('[data-yn]');
+    for (var yi = 0; yi < ynBtns.length; yi++) {
+      ynBtns[yi].addEventListener('click', function () {
+        autoYn = this.getAttribute('data-yn') || '0';
+        for (var yj = 0; yj < ynBtns.length; yj++) ynBtns[yj].classList.toggle('is-on', ynBtns[yj] === this);
+      });
+    }
+  }
+  function closeAutoPop() {
+    if (autoPop) autoPop.hidden = true;
+  }
+  if (autoIco && autoBox) {
+    autoIco.addEventListener('click', function () {
+      if (autoPop && !autoPop.hidden) {
+        closeAutoPop();
+        return;
+      }
+      if (autoBox.checked) {
+        autoBox.checked = false;
+        autoIco.classList.remove('is-on');
+        autoIco.setAttribute('aria-pressed', 'false');
+        saveGrace(false);
+        return;
+      }
+      if (autoPop) autoPop.hidden = false;
+    });
+  }
+  var autoCancel = document.getElementById('suAutoCancel');
+  if (autoCancel) autoCancel.addEventListener('click', closeAutoPop);
+  if (autoPop) {
+    autoPop.addEventListener('click', function (ev) {
+      if (ev.target === autoPop) closeAutoPop();
+    });
+  }
+  if (autoSave && autoBox && autoIco) {
+    autoSave.addEventListener('click', function () {
+      autoBox.checked = true;
+      if (autoNotify) autoNotify.checked = autoYn === '1';
+      autoIco.classList.add('is-on');
+      autoIco.setAttribute('aria-pressed', 'true');
+      if (autoPop) autoPop.hidden = true;
+      saveGrace(false);
+    });
+  }
+  var graceMode = document.getElementById('graceModeSel');
+  var graceDays = document.getElementById('graceDaysInp');
+  if (graceMode) graceMode.addEventListener('change', function () { saveGrace(true); });
+  if (graceDays) graceDays.addEventListener('change', function () { saveGrace(true); });
+  var cpeFix = document.getElementById('cpeFixBtn');
+  var cpeForm = document.getElementById('cpeFixForm');
+  if (cpeFix && cpeForm) {
+    cpeFix.addEventListener('click', function () {
+      cpeForm.hidden = !cpeForm.hidden;
+    });
+  }
   var phoneInp = document.querySelector('#su-edit input[name="phone"], #suPhoneBox input[name="phone"]');
   var phoneBox = document.getElementById('suPhoneBox');
   var phoneNote = document.getElementById('suPhoneNote');
@@ -2168,16 +2438,6 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
     });
   }
   var pass = document.getElementById('sasPass');
-  var pass2 = document.getElementById('sasPass2');
-  if (pass && pass2) {
-    pass.addEventListener('input', function () {
-      if (pass2.value === '' || pass2.dataset.auto === '1') {
-        pass2.value = pass.value;
-        pass2.dataset.auto = '1';
-      }
-    });
-    pass2.addEventListener('input', function () { pass2.dataset.auto = '0'; });
-  }
   function fillSelect(sel, items, selected) {
     if (!sel) return;
     var cur = selected || sel.value;

@@ -633,6 +633,56 @@ class SASConnector
         return $this->activateUserCredit($username, $profileId, $units, $userId, 'reward_points');
     }
 
+    /**
+     * تست يوم/أيام بنقاط تشجيعية فقط، بدون مسار تفعيل الكاش أو الآجل.
+     */
+    public function giveRewardTest($username, $profileId, $userId = 0)
+    {
+        if (!$this->token && !$this->login()) {
+            return array('success' => false, 'message' => 'فشل');
+        }
+        $username = (string) $username;
+        $profileId = (int) $profileId;
+        $userId = (int) $userId;
+        if ($userId <= 0) {
+            $userId = $this->connectorUserId($this->findUserByUsername($username));
+        }
+        $beforeTs = $this->liveExpireTs($userId, $username);
+        $payload = array(
+            'id' => $userId,
+            'user_id' => $userId,
+            'username' => $username,
+            'profile_id' => $profileId,
+            'method' => 'reward_points',
+            'activation_method' => 'reward_points',
+            'units' => 1,
+            'from_expiration' => 1,
+        );
+        $routes = array('user/extension', 'user/activate');
+        if ($userId > 0) {
+            $routes[] = 'user/' . $userId . '/extension';
+        }
+        foreach ($routes as $route) {
+            $last = $this->postActivateOnce($route, $payload);
+            if ($this->isRouteMissing($last)) {
+                continue;
+            }
+            if ($this->isHardActivateFail($last)) {
+                $last['success'] = false;
+                $last['message'] = 'فشل';
+                return $last;
+            }
+            $afterTs = $this->liveExpireTs($userId, $username);
+            if ($this->expireMoved($beforeTs, $afterTs) || ($afterTs > time() && abs($afterTs - $beforeTs) >= 3600)) {
+                $last['_verified'] = 1;
+                $last['success'] = true;
+                $last['message'] = '';
+                return $last;
+            }
+        }
+        return array('success' => false, 'message' => 'فشل');
+    }
+
     public function activateUserCredit($username, $profileId, $units = 1, $userId = 0, $payMethod = 'credit')
     {
         if (!$this->token && !$this->login()) {
@@ -673,15 +723,17 @@ class SASConnector
                 'from_expire' => 1,
                 'method' => $payMethod,
             );
-            $payloads[] = array(
-                'id' => $userId,
-                'user_id' => $userId,
-                'username' => $username,
-                'profile_id' => $profileId,
-                'units' => $units,
-                'from_expiration' => 1,
-                'method' => 'manager_balance',
-            );
+            if ($payMethod !== 'reward_points') {
+                $payloads[] = array(
+                    'id' => $userId,
+                    'user_id' => $userId,
+                    'username' => $username,
+                    'profile_id' => $profileId,
+                    'units' => $units,
+                    'from_expiration' => 1,
+                    'method' => 'manager_balance',
+                );
+            }
             $payloads[] = array(
                 'id' => $userId,
                 'user_id' => $userId,
@@ -715,6 +767,7 @@ class SASConnector
 
         if ($payMethod === 'reward_points') {
             $routes = array(
+                'user/activate/test',
                 'user/extension',
                 'user/activate',
                 'user/activate/reward_points',
@@ -750,9 +803,20 @@ class SASConnector
                 }
                 if ($this->isActivateOk($last)) {
                     $afterTs = $this->liveExpireTs($userId, $username);
-                    if ($this->expireMoved($beforeTs, $afterTs)) {
+                    $delta = abs((int) $afterTs - (int) $beforeTs);
+                    if ($this->expireMoved($beforeTs, $afterTs) || ($payMethod === 'reward_points' && $afterTs > time() && $delta >= 60)) {
                         $last['_verified'] = 1;
+                        $last['success'] = true;
                         return $last;
+                    }
+                    if ($payMethod === 'reward_points') {
+                        $explicit = isset($last['success']) && ($last['success'] === true || $last['success'] === 1 || $last['success'] === '1' || $last['success'] === 'true');
+                        $statusOk = isset($last['status']) && (int) $last['status'] === 200;
+                        if (($explicit || $statusOk) && !$this->isHardActivateFail($last)) {
+                            $last['_api_ok'] = 1;
+                            $last['success'] = true;
+                            return $last;
+                        }
                     }
                     continue;
                 }
