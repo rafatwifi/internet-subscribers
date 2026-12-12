@@ -10,6 +10,25 @@ $isNew = isset($_GET['new']) && (string) $_GET['new'] === '1';
 $username = isset($_GET['u']) ? trim((string) $_GET['u']) : '';
 $isEn = ($lang === 'en');
 
+if (isset($_GET['ajax']) && (string) $_GET['ajax'] === 'check_phone') {
+    header('Content-Type: application/json; charset=utf-8');
+    $phoneChk = isset($_GET['phone']) ? (string) $_GET['phone'] : '';
+    $waCfg = array();
+    if (isset($config['whatsapp']) && is_array($config['whatsapp'])) {
+        $waCfg = $config['whatsapp'];
+    } elseif (function_exists('whatsapp_config')) {
+        $waCfg = whatsapp_config($config);
+    }
+    $waChk = function_exists('whatsapp_check_number')
+        ? whatsapp_check_number($waCfg, $phoneChk)
+        : array('success' => false, 'exists' => false);
+    echo json_encode(array(
+        'ok' => !empty($waChk['success']),
+        'exists' => !empty($waChk['exists']),
+    ));
+    exit;
+}
+
 if (!$isNew && $username === '') {
     flash('error', 'مشترك SAS غير محدد');
     redirect('sas.php');
@@ -1039,12 +1058,28 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
   .su-inv-acts button, .su-inv-acts a { flex: 1; justify-content: center; }
   .su-inv-sheet-card { width: 100%; height: min(92vh, 900px); border-radius: 16px; }
 }
-.su-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.su-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .su-fact {
-  padding: 10px 12px; border-radius: 12px; background: #f8fafc; border: 1px solid #eef2f7;
+  padding: 12px 14px; border-radius: 14px;
+  background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+  border: 1px solid #e8eef5;
+  box-shadow: 0 1px 0 rgba(255,255,255,.8) inset;
 }
-.su-fact span { display: block; font-size: 11px; font-weight: 800; color: #64748b; margin-bottom: 3px; }
+.su-fact span { display: block; font-size: 11px; font-weight: 800; color: #64748b; margin-bottom: 4px; letter-spacing: .01em; }
 .su-fact strong { font-size: 14px; color: #0f172a; font-weight: 800; word-break: break-word; }
+.su-phone { position: relative; }
+.su-phone input {
+  width: 100%; box-sizing: border-box; padding-inline-end: 38px;
+  transition: border-color .2s ease, box-shadow .2s ease;
+}
+.su-phone.is-wait input { border-color: #38bdf8; box-shadow: 0 0 0 3px rgba(56,189,248,.16); }
+.su-phone.is-wa input { border-color: #16a34a; box-shadow: 0 0 0 3px rgba(22,163,74,.16); }
+.su-phone-wa {
+  display: none; position: absolute; inset-inline-end: 10px; top: 50%;
+  transform: translateY(-50%); color: #16a34a; align-items: center;
+}
+.su-phone.is-wa .su-phone-wa { display: inline-flex; }
+.su-phone-note { display: block; margin-top: 4px; font-size: 11px; font-weight: 800; color: #64748b; min-height: 1em; }
 .su-grace { margin-top: 12px; padding-top: 12px; border-top: 1px solid #eef2f7; }
 .su-grace > label { display: block; font-size: 12px; font-weight: 800; color: #334155; margin-bottom: 6px; }
 .su-grace-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
@@ -1351,6 +1386,9 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
             <div class="su-fact"><span><?php echo e($isEn ? 'Name' : 'الاسم'); ?></span><strong><?php echo e($dispName !== '' ? $dispName : '—'); ?></strong></div>
             <div class="su-fact"><span><?php echo e($isEn ? 'Username' : 'اليوزرنيم'); ?></span><strong dir="ltr"><?php echo e($username !== '' ? $username : '—'); ?></strong></div>
             <div class="su-fact"><span><?php echo e($isEn ? 'Phone' : 'الهاتف'); ?></span><strong dir="ltr"><?php echo e($phoneShow !== '' ? $phoneShow : '—'); ?></strong></div>
+            <?php if ($isOnlineNow && !empty($cache['online_since'])): ?>
+            <div class="su-fact"><span><?php echo e($isEn ? 'Uptime' : 'مدة الاتصال'); ?></span><strong dir="ltr"><?php echo e(function_exists('sas_uptime_label') ? sas_uptime_label($cache['online_since'], $isEn) : ''); ?></strong></div>
+            <?php endif; ?>
             <div class="su-fact"><span><?php echo e($isEn ? 'Profile' : 'الباقة'); ?></span><strong><?php echo e($profileLabel !== '' ? $profileLabel : '—'); ?></strong></div>
             <div class="su-fact"><span><?php echo e($isEn ? 'Belongs to' : 'تابع الى'); ?></span><strong><?php echo e($parentLabel !== '' ? $parentLabel : '—'); ?></strong></div>
             <div class="su-fact"><span><?php echo e($isEn ? 'Expires' : 'الانتهاء'); ?></span><strong dir="ltr"><?php echo e($expireShow !== '' ? $expireShow : '—'); ?><?php if ($daysLeft !== ''): ?> · <?php echo e($daysLeft . ($isEn ? ' d' : ' يوم')); ?><?php endif; ?></strong></div>
@@ -1783,7 +1821,13 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
                 </div>
                 <div>
                     <label><?php echo e($isEn ? 'Phone' : 'الهاتف'); ?></label>
-                    <input name="phone" type="tel" inputmode="numeric" maxlength="11" pattern="[0-9]{11}" value="<?php echo e($phoneShow); ?>">
+                    <div class="su-phone" id="suPhoneBox">
+                        <input name="phone" type="tel" inputmode="tel" maxlength="24" autocomplete="tel" value="<?php echo e($phoneShow); ?>">
+                        <span class="su-phone-wa" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M20.5 11.5A8.5 8.5 0 0 1 7.1 18.6L3.5 20.5l1.9-3.5A8.5 8.5 0 1 1 20.5 11.5zm-8.5 7a6.9 6.9 0 0 0 3.5-.9l.3-.2 2.1.6-.6-2 .2-.3a6.9 6.9 0 1 0-5.5 2.8z"/></svg>
+                        </span>
+                    </div>
+                    <span class="su-phone-note" id="suPhoneNote"></span>
                 </div>
                 <div>
                     <label><?php echo e($isEn ? 'Password' : 'كلمة السر'); ?><?php echo $isNew ? ' <span class="req">*</span>' : ''; ?></label>
@@ -1979,28 +2023,87 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
 <?php endif; ?>
 <script>
 (function () {
-  var phoneInp = document.querySelector('input[name="phone"]');
+  var phoneInp = document.querySelector('#su-edit input[name="phone"], #suPhoneBox input[name="phone"]');
+  var phoneBox = document.getElementById('suPhoneBox');
+  var phoneNote = document.getElementById('suPhoneNote');
+  var phoneWait = 0;
+  var phoneReq = 0;
   function localPhone11(raw) {
     var d = String(raw || '').replace(/\D/g, '');
+    if (d.indexOf('00964') === 0) d = d.slice(2);
     if (d.indexOf('964') === 0 && d.length >= 12) d = '0' + d.slice(3);
-    return d.replace(/\D/g, '').slice(0, 11);
+    if (d.charAt(0) === '7' && d.length === 10) d = '0' + d;
+    return d.slice(0, 11);
+  }
+  function paintPhoneWait(on) {
+    if (!phoneBox) return;
+    phoneBox.classList.toggle('is-wait', !!on);
+    if (on) phoneBox.classList.remove('is-wa');
+    if (phoneNote && on) phoneNote.textContent = <?php echo json_encode($isEn ? 'Checking WhatsApp…' : 'جاري التأكد من واتساب…'); ?>;
+  }
+  function checkPhoneWa(digits) {
+    if (!phoneBox || digits.length !== 11) {
+      if (phoneBox) phoneBox.classList.remove('is-wa', 'is-wait');
+      if (phoneNote) phoneNote.textContent = '';
+      return;
+    }
+    var ticket = ++phoneReq;
+    paintPhoneWait(true);
+    fetch('sas_user.php?ajax=check_phone&phone=' + encodeURIComponent(digits), { credentials: 'same-origin', cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (ticket !== phoneReq) return;
+        paintPhoneWait(false);
+        var ok = j && j.exists;
+        phoneBox.classList.toggle('is-wa', !!ok);
+        if (phoneNote) {
+          phoneNote.textContent = ok
+            ? <?php echo json_encode($isEn ? 'On WhatsApp' : 'عليه واتساب'); ?>
+            : <?php echo json_encode($isEn ? 'No WhatsApp — number still accepted' : 'ماكو واتساب — الرقم ينحفظ'); ?>;
+        }
+      })
+      .catch(function () {
+        if (ticket !== phoneReq) return;
+        paintPhoneWait(false);
+        if (phoneNote) phoneNote.textContent = '';
+      });
   }
   if (phoneInp) {
     phoneInp.addEventListener('input', function () {
-      var next = localPhone11(phoneInp.value);
-      if (phoneInp.value !== next) phoneInp.value = next;
+      if (phoneWait) clearTimeout(phoneWait);
+      var digits = localPhone11(phoneInp.value);
+      phoneWait = setTimeout(function () { checkPhoneWa(digits); }, 450);
+    });
+    phoneInp.addEventListener('blur', function () {
+      var digits = localPhone11(phoneInp.value);
+      if (digits) phoneInp.value = digits;
+      checkPhoneWa(digits);
     });
     if (phoneInp.form) {
       phoneInp.form.addEventListener('submit', function (ev) {
-        if (String(phoneInp.value || '').replace(/\D/g, '') === '') return;
-        var digits = localPhone11(phoneInp.value);
+        var raw = String(phoneInp.value || '');
+        if (raw.replace(/\D/g, '') === '') {
+          if (window.appBusySet) window.appBusySet({ force: true });
+          var go = phoneInp.form.querySelector('button[type="submit"]');
+          if (go) go.disabled = true;
+          return;
+        }
+        var digits = localPhone11(raw);
         phoneInp.value = digits;
         if (digits.length !== 11) {
           ev.preventDefault();
           alert(<?php echo json_encode($isEn ? 'Phone must be 11 digits' : 'رقم الهاتف لازم يكون 11 رقم'); ?>);
+          return;
+        }
+        if (window.appBusySet) window.appBusySet({ force: true });
+        var btn = phoneInp.form.querySelector('button[type="submit"]');
+        if (btn) {
+          btn.disabled = true;
+          btn.textContent = <?php echo json_encode($isEn ? 'Please wait…' : 'جاري الحفظ…'); ?>;
         }
       });
     }
+    if (localPhone11(phoneInp.value).length === 11) checkPhoneWa(localPhone11(phoneInp.value));
   }
   var mode = document.getElementById('graceModeSel');
   var inp = document.getElementById('graceDaysInp');

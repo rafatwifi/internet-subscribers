@@ -19,6 +19,7 @@ function settings_defaults()
         'whatsapp_local_key' => 'local-secret-change-me',
         'whatsapp_sender_note' => '',
         'tpl_debt_remind' => 'السلام عليكم {name} يرجى تسديد الديون البالغة {debt} لتجنب قطع الخدمة',
+        'tpl_reminder_auto' => "السلام عليكم {name}\nتذكير تلقائي: يرجى تسديد الديون البالغة {debt}\nلتجنب قطع الخدمة",
         'tpl_payment_ok' => "مرحباً {name}\nتم استلام مبلغ {amount}\nعن: {month}\nالمتبقي عليك: {remaining}",
         'tpl_debt_created' => "مرحباً {name}\nتم تسجيل دين بمبلغ {amount}\nعن: {month}\n{notes}",
         'tpl_activation' => "مرحباً {name}\nتم تفعيل خدمة الإنترنت ({package})\nمن {from} إلى {to}\nالمبلغ: {amount}",
@@ -65,7 +66,7 @@ function settings_defaults()
         'wa_case_debt_remind' => 'debt_remind',
         'wa_case_days_left' => 'days_left',
         'wa_case_expiry_soon' => 'expiry_soon',
-        'wa_case_reminder_auto' => 'debt_remind',
+        'wa_case_reminder_auto' => 'reminder_auto',
         'wa_case_schedule_cut' => 'schedule_cut',
         'schedule_cut_enabled' => false,
         'schedule_cut_send_wa' => true,
@@ -376,17 +377,23 @@ function brand_icon_store_upload($fileInfo, &$failReason = null)
 
 function settings_load()
 {
+    if (isset($GLOBALS['isp_settings_memo']) && is_array($GLOBALS['isp_settings_memo'])) {
+        return $GLOBALS['isp_settings_memo'];
+    }
     $defaults = settings_defaults();
     $path = settings_path();
     if (!is_file($path)) {
+        $GLOBALS['isp_settings_memo'] = $defaults;
         return $defaults;
     }
     $raw = file_get_contents($path);
     $data = json_decode($raw, true);
     if (!is_array($data)) {
+        $GLOBALS['isp_settings_memo'] = $defaults;
         return $defaults;
     }
-    return array_merge($defaults, $data);
+    $GLOBALS['isp_settings_memo'] = array_merge($defaults, $data);
+    return $GLOBALS['isp_settings_memo'];
 }
 
 function settings_save($data)
@@ -410,7 +417,11 @@ function settings_save($data)
         $flags |= JSON_PRETTY_PRINT;
     }
     $json = json_encode($merged, $flags);
-    return file_put_contents($path, $json) !== false;
+    $ok = file_put_contents($path, $json) !== false;
+    if ($ok) {
+        $GLOBALS['isp_settings_memo'] = $merged;
+    }
+    return $ok;
 }
 
 /**
@@ -469,6 +480,7 @@ function wa_legacy_tpl_field_map()
         'debt_created' => 'tpl_debt_created',
         'payment_ok' => 'tpl_payment_ok',
         'debt_remind' => 'tpl_debt_remind',
+        'reminder_auto' => 'tpl_reminder_auto',
         'days_left' => 'tpl_days_left',
         'unpaid_overdue' => 'tpl_unpaid_overdue',
         'expiry_soon' => 'tpl_expiry_soon',
@@ -534,6 +546,7 @@ function wa_default_template_labels($lang = 'ar')
         'debt_created' => $en ? 'Debt added' : 'إضافة دين',
         'payment_ok' => $en ? 'Payment confirmed' : 'تأكيد التسديد',
         'debt_remind' => $en ? 'Debt reminder' : 'تذكير بالدين',
+        'reminder_auto' => $en ? 'Debt reminder (automatic)' : 'تذكير دين (تلقائي)',
         'days_left' => $en ? 'Days left (manual)' : 'أيام متبقية (يدوي)',
         'expiry_soon' => $en ? 'Expiry soon (auto)' : 'قرب الانتهاء (تلقائي)',
         'unpaid_overdue' => $en ? 'Late after activation' : 'تأخير الدفع بعد التفعيل',
@@ -781,7 +794,7 @@ function apply_settings_to_config($config, $settings)
         'days_left' => 'days_left',
         'expiry_soon' => 'expiry_soon',
         'unpaid_overdue' => 'unpaid_overdue',
-        'reminder_auto' => 'debt_remind',
+        'reminder_auto' => 'reminder_auto',
         'schedule_cut' => 'schedule_cut',
         'account_created' => 'account_created',
         'phone_added' => 'phone_added',

@@ -2235,8 +2235,10 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'live_online') {
                         || ($pingKnown && $pingMs <= 0)
                     )) ? 1 : 0;
                     $upTxt = '';
-                    if ($on && !empty($lr['online_since']) && function_exists('sas_ago_label')) {
-                        $upTxt = sas_ago_label($lr['online_since'], (isset($lang) && $lang === 'en'));
+                    if ($on && !empty($lr['online_since'])) {
+                        $upTxt = function_exists('sas_uptime_label')
+                            ? sas_uptime_label($lr['online_since'], (isset($lang) && $lang === 'en'))
+                            : (function_exists('sas_ago_label') ? sas_ago_label($lr['online_since'], (isset($lang) && $lang === 'en')) : '');
                     }
                     $liveMap[$un] = array(
                         'on' => $on,

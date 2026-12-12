@@ -4264,7 +4264,7 @@ function wa_case_template_key($config, $case)
         'debt_created' => 'debt_created',
         'payment_ok' => 'payment_ok',
         'debt_remind' => 'debt_remind',
-        'reminder_auto' => 'debt_remind',
+        'reminder_auto' => 'reminder_auto',
         'days_left' => 'days_left',
         'unpaid_overdue' => 'unpaid_overdue',
         'expiry_soon' => 'expiry_soon',

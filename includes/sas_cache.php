@@ -94,6 +94,17 @@ function ensure_sas_users_cache_table($pdo)
         $pdo->exec('ALTER TABLE sas_users_cache ADD INDEX idx_sas_tenant_online (tenant_id, is_online)');
     } catch (Exception $e) {
     }
+    foreach (array(
+        'idx_sas_tenant_user' => '(tenant_id, username)',
+        'idx_sas_tenant_phone' => '(tenant_id, phone)',
+        'idx_sas_tenant_exp' => '(tenant_id, expire_at)',
+        'idx_sas_tenant_parent' => '(tenant_id, parent_id)',
+    ) as $idxName => $idxCols) {
+        try {
+            $pdo->exec('ALTER TABLE sas_users_cache ADD INDEX ' . $idxName . ' ' . $idxCols);
+        } catch (Exception $e) {
+        }
+    }
     if (function_exists('app_schema_fresh') && app_schema_fresh('sas_cache')) {
         return;
     }
@@ -1993,6 +2004,63 @@ function sas_fill_portal_pings($pdo, $rows, $maxAge = 30)
     return $rows;
 }
 
+function sas_online_session_start($row)
+{
+    if (!is_array($row)) {
+        return '';
+    }
+    foreach (array('acctsessiontime', 'acct_session_time', 'session_time', 'uptime') as $k) {
+        if (!isset($row[$k]) || is_array($row[$k]) || !is_numeric($row[$k])) {
+            continue;
+        }
+        $sec = (int) $row[$k];
+        if ($sec > 20 && $sec < 86400 * 800) {
+            return date('Y-m-d H:i:s', time() - $sec);
+        }
+    }
+    foreach (array('acctstarttime', 'acct_start_time', 'started_at', 'start_time') as $k) {
+        if (!isset($row[$k]) || is_array($row[$k]) || $row[$k] === '' || $row[$k] === null) {
+            continue;
+        }
+        $ts = is_numeric($row[$k]) ? (int) $row[$k] : strtotime((string) $row[$k]);
+        if ($ts > 1000000000000) {
+            $ts = (int) floor($ts / 1000);
+        }
+        if ($ts > 946684800 && $ts <= time() + 180) {
+            return date('Y-m-d H:i:s', $ts);
+        }
+    }
+    return '';
+}
+
+function sas_uptime_label($dt, $en = false)
+{
+    $ts = strtotime((string) $dt);
+    if (!$ts) {
+        return '';
+    }
+    $sec = time() - $ts;
+    if ($sec < 0) {
+        $sec = 0;
+    }
+    $d = (int) floor($sec / 86400);
+    $h = (int) floor(($sec % 86400) / 3600);
+    $m = (int) floor(($sec % 3600) / 60);
+    $du = $en ? 'd' : 'ي';
+    $hu = $en ? 'h' : 'س';
+    $mu = $en ? 'm' : 'د';
+    if ($d > 0) {
+        return $d . $du . ' ' . $h . $hu;
+    }
+    if ($h > 0) {
+        return $h . $hu . ' ' . $m . $mu;
+    }
+    if ($m > 0) {
+        return $m . $mu;
+    }
+    return max(1, (int) $sec) . ($en ? 's' : 'ث');
+}
+
 function sas_ago_label($dt, $en)
 {
     $ts = strtotime((string) $dt);
@@ -2120,6 +2188,7 @@ function sas_refresh_online_flags($pdo, $config)
         $names = array();
         $trafMap = array();
         $ipMap = array();
+        $sinceMap = array();
         $macMap = array();
         $pingMap = array();
         $radMap = array();
@@ -2137,6 +2206,7 @@ function sas_refresh_online_flags($pdo, $config)
             continue;
         }
         $ip = sas_cache_framed_ip($row);
+        $sinceAt = function_exists('sas_online_session_start') ? sas_online_session_start($row) : '';
         $mac = function_exists('sas_cache_mac') ? sas_cache_mac($row) : '';
         $tr = sas_cache_daily_traffic($row);
         $ping = sas_cache_online_ping($row);
@@ -2145,6 +2215,9 @@ function sas_refresh_online_flags($pdo, $config)
             $names[$key] = $u;
             if ($ip !== '') {
                 $ipMap[$key] = sas_clip($ip, 45);
+            }
+            if ($sinceAt !== '') {
+                $sinceMap[$key] = $sinceAt;
             }
             if ($mac !== '') {
                 $macMap[$key] = sas_clip($mac, 32);
@@ -2221,10 +2294,12 @@ function sas_refresh_online_flags($pdo, $config)
                 $in = array();
                 $bind = array();
                 $caseIp = 'CASE username';
+                $caseSince = 'CASE username';
                 $caseMac = 'CASE username';
                 $caseTr = 'CASE username';
                 $casePing = 'CASE username';
                 $hasIp = false;
+                $hasSince = false;
                 $hasMac = false;
                 $hasTr = false;
                 $hasPing = false;
@@ -2237,6 +2312,12 @@ function sas_refresh_online_flags($pdo, $config)
                         $bind[':ik' . $i] = $key;
                         $bind[':ip' . $i] = $ipMap[$key];
                         $hasIp = true;
+                    }
+                    if (isset($sinceMap[$key]) && $sinceMap[$key] !== '') {
+                        $caseSince .= ' WHEN :sk' . $i . ' THEN :sv' . $i;
+                        $bind[':sk' . $i] = $key;
+                        $bind[':sv' . $i] = $sinceMap[$key];
+                        $hasSince = true;
                     }
                     if (isset($macMap[$key]) && $macMap[$key] !== '') {
                         $caseMac .= ' WHEN :mk' . $i . ' THEN :mv' . $i;
@@ -2261,6 +2342,9 @@ function sas_refresh_online_flags($pdo, $config)
                 $set = 'is_online = 1, last_online = NOW()';
                 if ($hasIp) {
                     $set .= ', framed_ip = ' . $caseIp . ' ELSE framed_ip END';
+                }
+                if ($hasSince) {
+                    $set .= ', online_since = ' . $caseSince . ' ELSE online_since END';
                 }
                 if ($hasMac) {
                     $set .= ', mac_address = ' . $caseMac . ' ELSE mac_address END';
@@ -8830,7 +8914,9 @@ function sas_render_table_row($row, $n, $config, $lang)
     $html .= '<td class="col-ping">' . $pingHtml . '</td>';
     $upTxt = '—';
     if ($isOnline && !empty($row['online_since'])) {
-        $upTxt = sas_ago_label($row['online_since'], $lang === 'en');
+        $upTxt = function_exists('sas_uptime_label')
+            ? sas_uptime_label($row['online_since'], $lang === 'en')
+            : sas_ago_label($row['online_since'], $lang === 'en');
     }
     $html .= '<td class="col-uptime ltr" dir="ltr">' . e($upTxt) . '</td>';
     $copyTip = $lang === 'en' ? 'Copy username' : 'نسخ اسم الدخول';

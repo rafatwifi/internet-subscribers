@@ -1179,7 +1179,7 @@ function user_apply_wa_pack_to_config(&$config, $pdo = null, $userId = 0)
         'days_left' => 'days_left',
         'expiry_soon' => 'expiry_soon',
         'unpaid_overdue' => 'unpaid_overdue',
-        'reminder_auto' => 'debt_remind',
+        'reminder_auto' => 'reminder_auto',
         'schedule_cut' => 'schedule_cut',
         'card_transfer' => '',
         'card_pull' => '',
@@ -1220,6 +1220,12 @@ function user_apply_wa_pack_to_config(&$config, $pdo = null, $userId = 0)
             $raw = in_array($def, $tplKeys, true) ? $def : (isset($tplKeys[0]) ? $tplKeys[0] : '');
         } elseif (isset($config['templates'][$raw]) && trim((string) $config['templates'][$raw]) === '') {
             $config['wa_case_issues'][$case] = 'empty_body';
+        }
+        if ($case === 'reminder_auto' && ($raw === 'debt_remind' || $raw === '')
+            && isset($config['templates']['reminder_auto'])
+            && trim((string) $config['templates']['reminder_auto']) !== '') {
+            $raw = 'reminder_auto';
+            unset($config['wa_case_issues'][$case]);
         }
         $config['wa_cases'][$case] = $raw;
     }
@@ -1881,17 +1887,25 @@ function portal_setup_text_for_row($text, $row)
     $panShow = $masterOn ? $pan : $blank;
     $holderShow = ($masterOn && $holder !== '') ? $holder : $blank;
     $text = str_replace(array('{master_account}', '{master_name}'), array($panShow, $holderShow), $text);
-    $text = preg_replace_callback('/^.*$/mu', function ($line) use ($panShow, $holderShow, $company, $brand) {
+    $text = preg_replace_callback('/^.*$/mu', function ($line) use ($panShow, $holderShow, $company, $office, $brand, $masterOn) {
         $one = $line[0];
-        if (preg_match('/رقم|حساب|ماستر|بطاقة/u', $one)) {
-            $one = preg_replace_callback('/\(\s*(?:-|\d[\d\s]{8,40})\s*\)/u', function ($n) use ($panShow) {
+        if ($masterOn && $panShow !== '' && $panShow !== '******' && preg_match('/رقم|حساب|ماستر|بطاقة/u', $one)) {
+            $one = preg_replace_callback('/\(\s*(?:-|\*{3,}|\d[\d\s]{8,40})\s*\)/u', function ($n) use ($panShow) {
                 $digits = preg_replace('/\D+/', '', $n[0]);
                 if ($digits !== '' && (strlen($digits) < 10 || strlen($digits) > 32)) {
                     return $n[0];
                 }
                 return '(' . $panShow . ')';
             }, $one);
-            $one = preg_replace('/(اسم\s*\()\s*[^)\r\n]{0,90}(\s*\))/u', '$1' . $holderShow . '$2', $one);
+            $one = preg_replace('/(رقم\s*(?:الماستر|الحساب|البطاقة)\s*[:：]?\s*)\*{3,}/u', '$1' . $panShow, $one);
+            $one = preg_replace('/(اسم\s*\()\s*(?:[^)\r\n]{0,90}|\*{2,})(\s*\))/u', '$1' . $holderShow . '$2', $one);
+            if ($holderShow !== '' && $holderShow !== '******') {
+                $one = preg_replace('/(اسم\s*الماستر\s*[:：]\s*)[^\r\n]{0,80}/u', '$1' . $holderShow, $one);
+            }
+        }
+        if ($brand !== '' && $company !== '' && $company !== '******') {
+            $one = preg_replace('/(الشركة\s*[:：]\s*)[^\r\n]{0,80}/u', '$1' . $company, $one);
+            $one = preg_replace('/(اسم\s*المكتب\s*[:：]\s*)[^\r\n]{0,120}/u', '$1' . $office, $one);
         }
         if (preg_match('/^\s*(?:شركة\s+\S|-\s*لخدمات|-|\*{3,})\s*$/u', $one) && strpos($one, '{') === false && !preg_match('/تم |مرحبا|السلام|مبلغ|كارت|تحويل/u', $one)) {
             return $company;
@@ -1941,6 +1955,34 @@ function portal_setup_sync_pack($pdo, $userId = 0)
     $pack = user_wa_pack_get($pdo, $userId);
     if (!empty($pack['templates']) && is_array($pack['templates'])) {
         $changed = false;
+        if (!isset($pack['templates']['reminder_auto']) || !is_array($pack['templates']['reminder_auto'])
+            || trim((string) (isset($pack['templates']['reminder_auto']['body']) ? $pack['templates']['reminder_auto']['body'] : '')) === '') {
+            $seedBody = "السلام عليكم {name}\nتذكير تلقائي: يرجى تسديد الديون البالغة {debt}\nلتجنب قطع الخدمة";
+            if (!empty($pack['templates']['debt_remind']['body'])) {
+                $seedBody = (string) $pack['templates']['debt_remind']['body'];
+            }
+            $pack['templates']['reminder_auto'] = array(
+                'label' => 'تذكير دين (تلقائي)',
+                'body' => $seedBody,
+                'on' => 1,
+                'builtin' => true,
+            );
+            $changed = true;
+        }
+        if ($pan !== '' && !empty($row['master_on'])) {
+            $payBlock = "اسم المكتب: {office}\nالشركة: {company}\nاسم الماستر: {master_name}\nرقم الماستر: ({master_account})";
+            foreach (array('activation_credit', 'activation_credit_debts') as $pk) {
+                if (empty($pack['templates'][$pk]['body'])) {
+                    continue;
+                }
+                $body = (string) $pack['templates'][$pk]['body'];
+                if (strpos($body, '{master_account}') !== false || ($pan !== '' && strpos($body, $pan) !== false) || strpos($body, '****') !== false) {
+                    continue;
+                }
+                $pack['templates'][$pk]['body'] = rtrim($body) . "\n" . $payBlock;
+                $changed = true;
+            }
+        }
         foreach ($pack['templates'] as $k => $tRow) {
             if (!is_array($tRow) || !isset($tRow['body'])) {
                 continue;

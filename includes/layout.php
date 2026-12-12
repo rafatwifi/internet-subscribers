@@ -2078,6 +2078,7 @@ function render_footer()
 <button class="fab-menu" type="button" id="sidebarToggle" title="<?php echo e(t('menu')); ?>" aria-label="<?php echo e(t('menu')); ?>">
     <span class="fab-menu-bars" aria-hidden="true"><i></i><i></i><i></i></span>
 </button>
+<div class="ptr-spinner" id="ptrSpinner" hidden></div>
 <style>
 .nav-progress {
   position: fixed;
@@ -2618,6 +2619,7 @@ document.addEventListener('DOMContentLoaded', function () {
     ring.style.margin = '';
     ring.style.transform = '';
     showWait(true);
+    document.body.classList.add('is-skel');
     ring.hidden = false;
     ring.classList.remove('is-done');
     void ring.offsetWidth;
@@ -2626,6 +2628,7 @@ document.addEventListener('DOMContentLoaded', function () {
   function hideRing() {
     if (arm) { clearTimeout(arm); arm = null; }
     showWait(false);
+    document.body.classList.remove('is-skel');
     if (!ring) return;
     ring.classList.remove('is-on', 'is-done');
     ring.hidden = true;
@@ -2638,8 +2641,10 @@ document.addEventListener('DOMContentLoaded', function () {
     }
     ring.classList.remove('is-on');
     ring.classList.add('is-done');
+    document.body.classList.remove('is-skel');
     setTimeout(function () {
       showWait(false);
+      document.body.classList.remove('is-skel');
       if (!ring) return;
       ring.hidden = true;
       ring.classList.remove('is-done');
@@ -2692,6 +2697,48 @@ document.addEventListener('DOMContentLoaded', function () {
     finishRing();
   });
   window.addEventListener('pageshow', hideRing);
+
+  (function () {
+    var spinner = document.getElementById('ptrSpinner');
+    var startY = 0;
+    var pulling = false;
+    var armed = false;
+    function scrollTop() {
+      return window.pageYOffset || document.documentElement.scrollTop || document.body.scrollTop || 0;
+    }
+    function setSpin(on) {
+      if (!spinner) return;
+      spinner.hidden = !on;
+      spinner.classList.toggle('is-on', !!on);
+    }
+    document.addEventListener('touchstart', function (e) {
+      if (window.innerWidth > 900) return;
+      if (scrollTop() > 8) return;
+      if (!e.touches || !e.touches.length) return;
+      startY = e.touches[0].clientY;
+      pulling = true;
+      armed = false;
+    }, { passive: true });
+    document.addEventListener('touchmove', function (e) {
+      if (!pulling) return;
+      var y = e.touches && e.touches[0] ? e.touches[0].clientY : 0;
+      var dy = y - startY;
+      if (dy > 28 && scrollTop() <= 8) {
+        setSpin(true);
+        armed = dy > 72;
+      }
+    }, { passive: true });
+    document.addEventListener('touchend', function () {
+      if (!pulling) return;
+      pulling = false;
+      if (armed) {
+        setSpin(true);
+        window.location.reload();
+        return;
+      }
+      setSpin(false);
+    });
+  })();
 
   (function () {
     var top = document.querySelector('.main-top');

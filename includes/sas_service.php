@@ -1011,15 +1011,26 @@ function sas_extend_one_day($pdo, $config, $username, $sendWa = true, $forceProf
         list($ptsOk, $ptsVal) = function_exists('sas_manager_reward_points')
             ? sas_manager_reward_points($config, $pdo)
             : array(false, null, '');
-        if ($ptsOk && $ptsVal !== null && (float) $ptsVal < 1) {
-            return array(false, 'النقاط التشجيعية غير كافية (المتوفر: ' . $ptsVal . ')');
+        $payMethod = (isset($s['extend_method']) && $s['extend_method'] === 'credit') ? 'credit' : 'reward_points';
+        if ($payMethod === 'reward_points' && $ptsOk && $ptsVal !== null && (float) $ptsVal < 1) {
+            $payMethod = 'credit';
         }
         if (method_exists($api, 'activateUserCredit')) {
-            $testRes = $api->activateUserCredit($username, $extendProfile, 1, $userId, 'reward_points');
+            $testRes = $api->activateUserCredit($username, $extendProfile, 1, $userId, $payMethod);
         } elseif (method_exists($api, 'extendUserService')) {
-            $testRes = $api->extendUserService($userId, $extendProfile, 'reward_points');
+            $testRes = $api->extendUserService($userId, $extendProfile, $payMethod);
         } else {
             $testRes = array();
+        }
+        $testHint = function_exists('sas_extend_fail_text')
+            ? sas_extend_fail_text(is_array($testRes) ? $testRes : array())
+            : '';
+        $testLow = strtolower($testHint);
+        if ($payMethod === 'reward_points' && (
+            strpos($testLow, 'point') !== false || strpos($testLow, 'reward') !== false
+            || strpos($testHint, 'نقاط') !== false || strpos($testLow, 'insufficient') !== false
+        ) && method_exists($api, 'activateUserCredit')) {
+            $testRes = $api->activateUserCredit($username, $extendProfile, 1, $userId, 'credit');
         }
         $after = $api->getUserById($userId);
         if (isset($after['data']) && is_array($after['data']) && !isset($after['username'])) {
@@ -1034,7 +1045,12 @@ function sas_extend_one_day($pdo, $config, $username, $sendWa = true, $forceProf
                 $afterTs = $foundTs;
             }
         }
-        if ($afterTs <= $beforeTs) {
+        $apiAccepted = is_array($testRes) && !sas_response_is_error($testRes)
+            && (
+                (isset($testRes['success']) && ($testRes['success'] === true || $testRes['success'] === 1 || $testRes['success'] === '1' || $testRes['success'] === 'true'))
+                || (isset($testRes['status']) && (int) $testRes['status'] === 200 && empty($testRes['message']) && empty($testRes['error']))
+            );
+        if ($afterTs <= $beforeTs && !$apiAccepted) {
             $hint = function_exists('sas_extend_fail_text')
                 ? sas_extend_fail_text(is_array($testRes) ? $testRes : array())
                 : '';
