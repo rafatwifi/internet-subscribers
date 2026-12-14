@@ -191,6 +191,177 @@ function card_outgoing_profit_total($pdo, $userId, $since = '')
     return $sum;
 }
 
+/** سعر الجملة لهذه الصفحة وسعر البيع للمشترك، والفرق. */
+function portal_price_margin($pdo, $userId, $serviceName, $sasId, $sellStored, $costStored)
+{
+    $userId = (int) $userId;
+    $sasId = (int) $sasId;
+    $sell = (float) $sellStored;
+    $cost = 0.0;
+    if ($userId > 0 && function_exists('account_package_rates')) {
+        $rates = account_package_rates($pdo, $userId, (string) $serviceName, $sasId);
+        if (!empty($rates['found']) && (float) $rates['cost'] > 0) {
+            $cost = (float) $rates['cost'];
+        }
+    }
+    if ($cost <= 0) {
+        $cost = (float) $costStored;
+    }
+    $sheetSell = 0.0;
+    if ($userId > 0 && function_exists('account_customer_sell_price')) {
+        $sheetSell = (float) account_customer_sell_price($pdo, (string) $serviceName, $sasId, $userId);
+    }
+    if ($sheetSell > $sell) {
+        $sell = $sheetSell;
+    }
+    $gain = $sell - $cost;
+    if ($gain < 0) {
+        $gain = 0.0;
+    }
+    return array('sell' => $sell, 'cost' => $cost, 'profit' => $gain);
+}
+
+function portal_subscriber_profit_rows($pdo, $since, $until)
+{
+    $out = array('rows' => array(), 'total' => 0.0);
+    if (!$pdo) {
+        return $out;
+    }
+    $me = function_exists('current_admin') ? current_admin() : null;
+    $uid = $me ? (int) $me['id'] : 0;
+    $scope = function_exists('subscriber_agent_scope_sql') ? subscriber_agent_scope_sql('s') : '';
+    $sql = 'SELECT sub.created_at, sub.service_name, sub.monthly_price, sub.cost_price, s.name, s.phone, s.sas_username
+            FROM subscriptions sub
+            JOIN subscribers s ON s.id = sub.subscriber_id
+            WHERE 1=1' . $scope;
+    $bind = array();
+    $since = trim((string) $since);
+    $until = trim((string) $until);
+    if ($since !== '') {
+        $sql .= ' AND sub.created_at >= :a';
+        $bind[':a'] = $since;
+    }
+    if ($until !== '') {
+        $sql .= ' AND sub.created_at < :b';
+        $bind[':b'] = $until;
+    }
+    $sql .= ' ORDER BY sub.id DESC LIMIT 400';
+    try {
+        $st = $pdo->prepare($sql);
+        $st->execute($bind);
+        $raw = $st->fetchAll();
+    } catch (Exception $e) {
+        $raw = array();
+    }
+    foreach ($raw as $ar) {
+        $pkg = isset($ar['service_name']) ? (string) $ar['service_name'] : '';
+        $margin = portal_price_margin(
+            $pdo,
+            $uid,
+            $pkg,
+            0,
+            isset($ar['monthly_price']) ? $ar['monthly_price'] : 0,
+            isset($ar['cost_price']) ? $ar['cost_price'] : 0
+        );
+        $out['total'] += $margin['profit'];
+        $who = isset($ar['name']) ? trim((string) $ar['name']) : '';
+        if ($who === '' && !empty($ar['sas_username'])) {
+            $who = (string) $ar['sas_username'];
+        }
+        $out['rows'][] = array(
+            'when' => isset($ar['created_at']) ? (string) $ar['created_at'] : '',
+            'name' => $who,
+            'phone' => isset($ar['phone']) ? (string) $ar['phone'] : '',
+            'pkg' => $pkg,
+            'sell' => $margin['sell'],
+            'cost' => $margin['cost'],
+            'profit' => $margin['profit'],
+        );
+    }
+    return $out;
+}
+
+function portal_card_profit_rows($pdo, $userId, $since, $until)
+{
+    $out = array('rows' => array(), 'total' => 0.0);
+    $userId = (int) $userId;
+    if ($userId <= 0 || !$pdo) {
+        return $out;
+    }
+    if (function_exists('ensure_card_accounting_tables')) {
+        ensure_card_accounting_tables($pdo);
+    }
+    $sql = 'SELECT t.created_at, t.from_agent_id, t.to_agent_id, t.profile_id, t.profile_name, t.qty,
+                   t.wholesale_price, t.agent_price, t.return_of_id, u.display_name AS to_name, u.username AS to_user
+            FROM agent_card_transfers t
+            LEFT JOIN admin_users u ON u.id = t.to_agent_id
+            WHERE (t.from_agent_id = :a OR t.to_agent_id = :b)
+              AND (t.xfer_state IS NULL OR t.xfer_state = "" OR t.xfer_state = "done")';
+    $bind = array(':a' => $userId, ':b' => $userId);
+    $since = trim((string) $since);
+    $until = trim((string) $until);
+    if ($since !== '') {
+        $sql .= ' AND t.created_at >= :s';
+        $bind[':s'] = $since;
+    }
+    if ($until !== '') {
+        $sql .= ' AND t.created_at < :u';
+        $bind[':u'] = $until;
+    }
+    $sql .= ' ORDER BY t.id DESC LIMIT 400';
+    try {
+        $st = $pdo->prepare($sql);
+        $st->execute($bind);
+        $raw = $st->fetchAll();
+    } catch (Exception $e) {
+        return $out;
+    }
+    foreach ($raw as $row) {
+        $profit = function_exists('card_transfer_show_profit') ? (float) card_transfer_show_profit($pdo, $row) : 0.0;
+        $ret = !empty($row['return_of_id']);
+        $fromId = isset($row['from_agent_id']) ? (int) $row['from_agent_id'] : 0;
+        $toId = isset($row['to_agent_id']) ? (int) $row['to_agent_id'] : 0;
+        $sign = 0;
+        if (!$ret && $fromId === $userId) {
+            $sign = 1;
+        } elseif ($ret && $toId === $userId) {
+            $sign = -1;
+        }
+        if ($sign === 0) {
+            continue;
+        }
+        $gain = $profit * $sign;
+        $out['total'] += $gain;
+        $to = isset($row['to_name']) ? trim((string) $row['to_name']) : '';
+        if ($to === '' && !empty($row['to_user'])) {
+            $to = (string) $row['to_user'];
+        }
+        $cost = 0.0;
+        if (function_exists('card_sender_package_cost')) {
+            $cost = (float) card_sender_package_cost(
+                $pdo,
+                $fromId,
+                isset($row['profile_name']) ? $row['profile_name'] : '',
+                isset($row['profile_id']) ? $row['profile_id'] : 0
+            );
+        }
+        if ($cost <= 0 && isset($row['wholesale_price'])) {
+            $cost = (float) $row['wholesale_price'];
+        }
+        $out['rows'][] = array(
+            'when' => isset($row['created_at']) ? (string) $row['created_at'] : '',
+            'kind' => $ret ? 'return' : 'transfer',
+            'to' => $to,
+            'pkg' => isset($row['profile_name']) ? (string) $row['profile_name'] : '',
+            'qty' => ((isset($row['qty']) ? (int) $row['qty'] : 0) * $sign),
+            'cost' => $cost,
+            'sell' => isset($row['agent_price']) ? (float) $row['agent_price'] : 0.0,
+            'profit' => $gain,
+        );
+    }
+    return $out;
+}
+
 function card_stock_row_key($profileId, $profileName)
 {
     $profileId = (int) $profileId;

@@ -4428,6 +4428,9 @@ html.sas-ln-off .sas-radius-page #subsTable .sas-fn-rest,
   font-weight: 800;
   font-variant-numeric: tabular-nums;
 }
+.sas-radius-page #subsTable .cpe-eth-num { color: #0f172a; }
+.sas-radius-page #subsTable .cpe-eth-num.is-back { color: #ea580c; }
+.sas-radius-page #subsTable .cpe-eth-num.is-10 { color: #b91c1c; }
 .sas-radius-page #subsTable .cpe-eth-cell {
   display: inline-flex;
   align-items: center;

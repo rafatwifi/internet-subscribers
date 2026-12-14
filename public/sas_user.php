@@ -726,7 +726,6 @@ if (isset($pdo) && function_exists('current_admin')) {
         $showParentPick = $childN > 0;
     }
 }
-$ipUrl = ($ipShow !== '' && function_exists('sas_cpe_login_url')) ? sas_cpe_login_url($ipShow) : ($ipShow !== '' ? ('http://' . $ipShow . '/') : '');
 $expireRaw = isset($cache['expire_at']) ? (string) $cache['expire_at'] : '';
 $expireShow = function_exists('sas_format_expire_display') ? sas_format_expire_display($expireRaw) : $expireRaw;
 $daysLeft = function_exists('sas_remaining_days') ? sas_remaining_days($expireRaw) : '';
@@ -754,6 +753,13 @@ if ($ipShow === '' && $username !== '' && isset($pdo)) {
             $isOnlineNow = true;
         }
     } catch (Exception $eIp) {
+    }
+}
+$ipUrl = '';
+if ($ipShow !== '') {
+    $ipUrl = function_exists('sas_cpe_login_url') ? sas_cpe_login_url($ipShow) : '';
+    if ($ipUrl === '') {
+        $ipUrl = 'http://' . $ipShow . '/';
     }
 }
 $macShow = isset($cache['mac_address']) ? trim((string) $cache['mac_address']) : '';
@@ -1901,23 +1907,36 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
     $cpeUser = isset($cpeRow['user_custom']) ? (string) $cpeRow['user_custom'] : '';
     $cpePass = isset($cpeRow['pass_custom']) ? (string) $cpeRow['pass_custom'] : '';
     $cpeEth = isset($cpeRow['eth_mbps']) ? (int) $cpeRow['eth_mbps'] : 0;
+    $cpeHad10 = $cpeRow && !empty($cpeRow['eth_had_10']);
     $cpeChecked = $cpeRow && !empty($cpeRow['last_check_at']);
     $cpeOk = $cpeChecked && isset($cpeRow['login_ok']) && (int) $cpeRow['login_ok'] === 1;
     $cpeLabel = $cpeKind === 'tplink' ? 'TP-Link' : ($cpeKind === 'tenda' ? 'Tenda' : 'Ubiquiti');
+    $cpeEthTxt = $cpeEth === 1000 ? '1G' : ($cpeEth > 0 ? ($cpeEth . 'M') : '');
+    $cpeEthColor = '#0f172a';
+    if ($cpeEth === 10) {
+        $cpeEthColor = '#b91c1c';
+    } elseif ($cpeEth > 0 && $cpeHad10) {
+        $cpeEthColor = '#ea580c';
+    }
 ?>
 <section class="su-card su-panel<?php echo $cpeOk ? ' is-ok' : ''; ?>" id="su-cpe">
     <div class="su-card-h">
         <h2><?php echo e($isEn ? 'Tower' : 'برج المشترك'); ?></h2>
-        <?php if ($cpeOk): ?>
+        <?php if (!$cpeChecked): ?>
+            <span class="cpe-chip"><?php echo e($isEn ? 'Not checked yet' : 'لم يُفحص بعد'); ?></span>
+        <?php elseif ($cpeOk): ?>
             <span class="cpe-chip is-ok"><svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M12 3a9 9 0 0 0-9 9h2a7 7 0 0 1 14 0h2a9 9 0 0 0-9-9zm0 4a5 5 0 0 0-5 5h2a3 3 0 0 1 6 0h2a5 5 0 0 0-5-5zm-1 8h2v6h-2z"/></svg><?php echo e($cpeLabel); ?></span>
         <?php else: ?>
             <span class="cpe-chip is-bad">
-                <?php echo e($isEn ? 'Login failed' : 'فشل'); ?>
+                <?php echo e($isEn ? 'Login failed' : 'فشل الدخول'); ?>
                 <button type="button" class="cpe-fix" id="cpeFixBtn"><?php echo e($isEn ? 'Fix' : 'إصلاح'); ?></button>
             </span>
         <?php endif; ?>
     </div>
-    <?php if (!$cpeOk): ?>
+    <?php if ($cpeEthTxt !== ''): ?>
+    <p class="meta" style="margin:0 0 8px"><?php echo e($isEn ? 'Ethernet' : 'سرعة الإيثرنت'); ?>: <b style="color:<?php echo e($cpeEthColor); ?>"><?php echo e($cpeEthTxt); ?></b></p>
+    <?php endif; ?>
+    <?php if ($cpeChecked && !$cpeOk): ?>
     <form method="post" id="cpeFixForm" hidden>
         <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
         <input type="hidden" name="action" value="cpe_save">

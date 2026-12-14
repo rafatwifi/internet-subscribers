@@ -409,7 +409,8 @@ tr.cpe-row-gap td { background:#ecfeff; color:#0369a1; font-weight:700; }
 tr.cpe-row-gap a { color:#0369a1; font-weight:800; }
 tr.cpe-row-fixed td { background:#fff8dc; }
 .cpe-eth-10 { color:#b91c1c; font-weight:900; }
-.cpe-eth-ok { font-weight:700; }
+.cpe-eth-back { color:#ea580c; font-weight:900; }
+.cpe-eth-ok { color:#0f172a; font-weight:700; }
 .cpe-gap-val { font-variant-numeric: tabular-nums; font-weight:800; }
 tr.cpe-flash td { animation: cpeIn .45s ease; }
 @keyframes cpeIn {
@@ -606,7 +607,7 @@ td.cpe-ip, th.cpe-ip {
                     </td>
                     <td class="cpe-ip" data-label="<?php echo e($isEn ? 'IP' : 'الآيبي'); ?>"><?php if ($v['framed_ip'] !== '' && $v['ip_url'] !== ''): ?><a href="<?php echo e($v['ip_url']); ?>" target="_blank" rel="noopener"><?php echo e($v['framed_ip']); ?></a><?php elseif ($v['framed_ip'] !== ''): ?><?php echo e($v['framed_ip']); ?><?php else: ?>—<?php endif; ?></td>
                     <td data-label="<?php echo e($isEn ? 'Type' : 'النوع'); ?>"><?php echo e($v['kind']); ?></td>
-                    <td class="<?php echo !empty($v['is10']) ? 'cpe-eth-10' : 'cpe-eth-ok'; ?>" data-label="<?php echo e($isEn ? 'Ethernet' : 'الإيثرنت'); ?>"><?php echo e($v['eth_txt']); ?></td>
+                    <td class="<?php echo (isset($v['eth_tone']) && $v['eth_tone'] === '10') ? 'cpe-eth-10' : ((isset($v['eth_tone']) && $v['eth_tone'] === 'back') ? 'cpe-eth-back' : 'cpe-eth-ok'); ?>" data-label="<?php echo e($isEn ? 'Ethernet' : 'الإيثرنت'); ?>"><?php echo e($v['eth_txt']); ?></td>
                     <td class="ltr cpe-gap-val" data-label="<?php echo e($isEn ? 'Uptime gap' : 'فرق الابتائم'); ?>"><?php echo e($v['gap_txt']); ?></td>
                     <td data-label="<?php echo e($isEn ? 'Note' : 'الحالة'); ?>">
                         <div class="cpe-note-wrap">
@@ -990,7 +991,7 @@ td.cpe-ip, th.cpe-ip {
       '<td class="cpe-ip" data-label="' + esc(lblUser) + '"><div class="cpe-user-cell"><span class="cpe-mark">' + stateIcon(state) + '</span><a href="' + esc(row.url) + '">' + esc(row.username) + '</a></div></td>' +
       '<td class="cpe-ip" data-label="' + esc(lblIp) + '">' + ipHtml + '</td>' +
       '<td data-label="' + esc(lblType) + '">' + esc(row.kind || 'Ubiquiti') + '</td>' +
-      '<td class="' + (row.is10 ? 'cpe-eth-10' : 'cpe-eth-ok') + '" data-label="' + esc(lblEth) + '">' + esc(row.eth_txt || '—') + '</td>' +
+      '<td class="' + (row.eth_tone === '10' ? 'cpe-eth-10' : (row.eth_tone === 'back' ? 'cpe-eth-back' : 'cpe-eth-ok')) + '" data-label="' + esc(lblEth) + '">' + esc(row.eth_txt || '—') + '</td>' +
       '<td class="ltr cpe-gap-val" data-label="' + esc(lblGap) + '">' + esc(row.gap_txt || '—') + '</td>' +
       '<td data-label="' + esc(lblNote) + '">' + noteHtml + '</td>';
     if (old) old.parentNode.replaceChild(tr, old);
@@ -1166,7 +1167,7 @@ td.cpe-ip, th.cpe-ip {
 
   var scanQueue = [];
   var scanInFlight = 0;
-  var SCAN_PARALLEL = 4;
+  var SCAN_PARALLEL = 8;
 
   function finishScan() {
     busy = false;

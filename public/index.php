@@ -604,11 +604,16 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'dash_stats') {
              JOIN subscribers s ON s.id = i.subscriber_id
              WHERE i.status = 'paid' AND i.paid_at >= " . $pdo->quote($monthA) . " AND i.paid_at < " . $pdo->quote($monthB) . $scopeStats
         )->fetchColumn();
-        $profitN = (float) $pdo->query(
-            "SELECT COALESCE(SUM(i.profit),0) FROM invoices i
-             JOIN subscribers s ON s.id = i.subscriber_id
-             WHERE i.status = 'paid' AND i.paid_at >= " . $pdo->quote($monthA) . " AND i.paid_at < " . $pdo->quote($monthB) . $scopeStats
-        )->fetchColumn();
+        $profitN = 0.0;
+        if (function_exists('portal_subscriber_profit_rows')) {
+            $subProfitPack = portal_subscriber_profit_rows($pdo, $monthA, $monthB);
+            $profitN = isset($subProfitPack['total']) ? (float) $subProfitPack['total'] : 0.0;
+        }
+        $statsMe = function_exists('current_admin') ? current_admin() : null;
+        $statsMeId = $statsMe ? (int) $statsMe['id'] : 0;
+        if ($statsMeId > 0 && function_exists('card_outgoing_profit_total')) {
+            $profitN += (float) card_outgoing_profit_total($pdo, $statsMeId, $monthA);
+        }
         $salesN = (float) $pdo->query(
             "SELECT COALESCE(SUM(sub.monthly_price),0) FROM subscriptions sub
              JOIN subscribers s ON s.id = sub.subscriber_id
@@ -712,11 +717,11 @@ $receivedMonth = (float) $pdo->query(
      JOIN subscribers s ON s.id = i.subscriber_id
      WHERE i.status = 'paid' AND i.paid_at >= " . $pdo->quote($monthStart) . " AND i.paid_at < " . $pdo->quote($monthEnd) . $agentScope
 )->fetchColumn();
-$profitMonth = (float) $pdo->query(
-    "SELECT COALESCE(SUM(i.profit),0) FROM invoices i
-     JOIN subscribers s ON s.id = i.subscriber_id
-     WHERE i.status = 'paid' AND i.paid_at >= " . $pdo->quote($monthStart) . " AND i.paid_at < " . $pdo->quote($monthEnd) . $agentScope
-)->fetchColumn();
+$profitMonth = 0.0;
+if (function_exists('portal_subscriber_profit_rows')) {
+    $subProfitPage = portal_subscriber_profit_rows($pdo, $monthStart, $monthEnd);
+    $profitMonth = isset($subProfitPage['total']) ? (float) $subProfitPage['total'] : 0.0;
+}
 $dashMe = function_exists('current_admin') ? current_admin() : null;
 $dashMeId = $dashMe ? (int) $dashMe['id'] : 0;
 if ($dashMeId > 0 && function_exists('card_outgoing_profit_total')) {
@@ -1667,7 +1672,7 @@ if ($isAccDash) {
         } elseif ($wid === 'xfers') {
             dash_sas_box('cards.php#card-transfer', 'tone-purple', $en ? 'Transfers' : 'التحويلات', $en ? 'Received cards' : 'كروت مستلمة', (string) (int) $xferQty, 'transfer');
         } elseif ($wid === 'card_profit') {
-            dash_sas_box('cards.php', 'tone-green', $en ? 'Card profit' : 'ربح الكروت', $en ? 'Wholesale vs agent' : 'جملة مقابل وكيل', money_format_iqd($cardProfit, $config['currency']), 'profit');
+            dash_sas_box('profit_report.php?tab=cards', 'tone-green', $en ? 'Card profit' : 'ربح الكروت', $en ? 'Wholesale vs agent' : 'جملة مقابل وكيل', money_format_iqd($cardProfit, $config['currency']), 'profit');
         } elseif ($wid === 'card_paid') {
             dash_sas_box('cards.php', 'tone-teal', $en ? 'Card payments' : 'دفعات الكروت', $en ? 'Payments' : 'دفعات', money_format_iqd($cardPaid, $config['currency']), 'collected');
         } elseif ($wid === 'card_due') {
@@ -1677,7 +1682,7 @@ if ($isAccDash) {
         } elseif ($wid === 'debts') {
             dash_sas_box('debts.php?status=unpaid', 'tone-red', $en ? 'Debts' : 'الديون', '', money_format_iqd($totalDebt, $config['currency']), 'debts', 'dashDebts');
         } elseif ($wid === 'profit') {
-            dash_sas_box('reports.php', 'tone-green', $en ? 'Profit' : 'الربح', '', money_format_iqd($profitMonth, $config['currency']), 'profit', 'dashProfit');
+            dash_sas_box('profit_report.php', 'tone-green', $en ? 'Profit' : 'الربح', '', money_format_iqd($profitMonth, $config['currency']), 'profit', 'dashProfit');
         } elseif ($wid === 'capital') {
             dash_sas_box('reports.php', 'tone-teal', $en ? 'Capital' : 'رأس المال', $en ? 'Profit + debts' : 'الربح + الديون', money_format_iqd($capitalMonth, $config['currency']), 'capital', 'dashCapital');
         } elseif ($wid === 'sales') {
@@ -1739,7 +1744,7 @@ if ($showWid('debts')) {
     dash_sas_box('debts.php?status=unpaid', 'tone-red', $en ? 'Debts' : 'الديون', $en ? 'Unpaid' : 'غير مدفوع', money_format_iqd($totalDebt, $config['currency']), 'debts', 'dashDebts', '', 'debts');
 }
 if ($showWid('profit')) {
-    dash_sas_box('reports.php', 'tone-green', $en ? 'Profit' : 'الربح', $en ? 'This month' : 'هذا الشهر', money_format_iqd($profitMonth, $config['currency']), 'profit', 'dashProfit', '', 'profit');
+    dash_sas_box('profit_report.php', 'tone-green', $en ? 'Profit' : 'الربح', $en ? 'This month' : 'هذا الشهر', money_format_iqd($profitMonth, $config['currency']), 'profit', 'dashProfit', '', 'profit');
     dash_sas_box('reports.php', 'tone-teal', $en ? 'Capital' : 'رأس المال', $en ? 'Profit + debts' : 'الربح + الديون', money_format_iqd($capitalMonth, $config['currency']), 'capital', 'dashCapital', '', 'capital');
 }
 if ($showWid('activations')) {
