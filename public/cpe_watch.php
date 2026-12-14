@@ -23,6 +23,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         redirect('cpe_watch.php');
     }
     $action = post('action');
+    if ($action === 'watch_set') {
+        $tidSave = function_exists('current_tenant_id') ? (int) current_tenant_id() : 1;
+        $on = post('on') === '1';
+        $okSet = function_exists('cpe_watch_set') && cpe_watch_set($pdo, $tidSave, $on);
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode(array('ok' => (bool) $okSet, 'on' => $on ? 1 : 0));
+        exit;
+    }
     if ($action === 'save_pass') {
         $tidSave = function_exists('current_tenant_id') ? (int) current_tenant_id() : 1;
         $okSave = function_exists('cpe_agency_creds_save')
@@ -136,6 +144,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (function_exists('app_session_close')) {
             app_session_close();
         }
+        $tidWatch = $tid > 0 ? $tid : (function_exists('current_tenant_id') ? (int) current_tenant_id() : 1);
+        if (!function_exists('cpe_watch_is_on') || !cpe_watch_is_on($pdo, $tidWatch)) {
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(array('ok' => false, 'error' => 'off'));
+            exit;
+        }
         if ($action === 'scan_arm') {
             @set_time_limit(70);
             cpe_refresh_live_ips($pdo, $config, true, 0);
@@ -172,7 +186,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 $tid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 0;
-if (function_exists('cpe_refresh_live_ips')) {
+$watchTid = $tid > 0 ? $tid : 1;
+$watchOn = function_exists('cpe_watch_flag') && cpe_watch_flag($pdo, $watchTid);
+if ($watchOn && function_exists('cpe_refresh_live_ips')) {
     @set_time_limit(40);
     cpe_refresh_live_ips($pdo, $config, false, 6);
 }
@@ -234,6 +250,19 @@ function cpe_row_class($state, $isOnline = true)
   margin:0 0 10px;
 }
 .cpe-head h2 { margin:0; font-size:1.15rem; }
+.cpe-watch-bar {
+  display:flex; align-items:center; gap:12px; flex-wrap:wrap;
+  margin:0 0 12px; padding:10px 12px; border-radius:14px;
+  background:#f8fafc; border:1px solid #e8eef5;
+}
+.cpe-watch-state { font-weight:800; font-size:13px; color:#64748b; }
+.cpe-watch-bar.is-on .cpe-watch-state { color:#15803d; }
+.cpe-watch-side { display:flex; align-items:center; gap:8px; margin-inline-start:auto; position:relative; }
+.cpe-key-wrap { position:relative; display:inline-flex; }
+.cpe-key-wrap[hidden], #cpeScanBtn[hidden] { display:none !important; }
+.cpe-key-pop { inset-inline-start:0; inset-inline-end:auto; }
+.cpe-key-pop label { display:block; font-size:12px; font-weight:800; color:#64748b; margin:6px 0 4px; }
+.cpe-key-pop input { width:100%; height:36px; border-radius:10px; border:1px solid #e2e8f0; padding:0 10px; font:inherit; font-weight:800; box-sizing:border-box; }
 .cpe-actions {
   display:flex; gap:8px; align-items:center; margin:0; position:relative;
 }
@@ -470,30 +499,37 @@ td.cpe-ip, th.cpe-ip {
 }
 </style>
 <div class="panel" style="max-width:1100px;margin:0 auto">
+    <div class="cpe-watch-bar<?php echo $watchOn ? ' is-on' : ''; ?>" id="cpeWatchBar">
+        <label class="toggle" for="cpeWatchOn">
+            <input type="checkbox" id="cpeWatchOn" <?php echo $watchOn ? 'checked' : ''; ?>>
+            <span class="toggle-ui" aria-hidden="true"></span>
+            <span class="toggle-text"><?php echo e($isEn ? 'Watch subscribers' : 'متابعة المشتركين'); ?></span>
+        </label>
+        <span class="cpe-watch-state" id="cpeWatchState"><?php echo e($watchOn ? ($isEn ? 'On' : 'تشغيل') : ($isEn ? 'Off' : 'إيقاف')); ?></span>
+        <div class="cpe-watch-side">
+            <button type="button" class="btn sm" id="cpeScanBtn" <?php echo $watchOn ? '' : 'hidden'; ?>><?php echo e($isEn ? 'Scan now' : 'افحص الآن'); ?></button>
+            <span class="cpe-key-wrap" id="cpeKeyWrap" <?php echo $watchOn ? '' : 'hidden'; ?>>
+                <button type="button" class="cpe-key-btn" id="cpeKeyBtn" title="<?php echo e($isEn ? 'Shared login' : 'اليوزر والباسورد الموحّد'); ?>" aria-label="<?php echo e($isEn ? 'Shared login' : 'اليوزر والباسورد الموحّد'); ?>">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.78 7.78 5.5 5.5 0 0 1 7.78-7.78zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/>
+                    </svg>
+                </button>
+                <div class="cpe-key-pop" id="cpeKeyPop">
+                    <form method="post" id="cpeCredForm">
+                        <input type="hidden" name="csrf" value="<?php echo e($csrf); ?>">
+                        <input type="hidden" name="action" value="save_pass">
+                        <label><?php echo e($isEn ? 'Shared user' : 'اليوزر الموحّد'); ?></label>
+                        <input class="ltr" name="cpe_http_user" value="<?php echo e($cpeUser); ?>" autocomplete="off">
+                        <label><?php echo e($isEn ? 'Shared password' : 'الباسورد الموحّد'); ?></label>
+                        <input class="ltr" name="cpe_http_pass" type="text" value="<?php echo e($cpePass); ?>" autocomplete="off">
+                        <button class="btn sm" type="submit"><?php echo e(t('save')); ?></button>
+                    </form>
+                </div>
+            </span>
+        </div>
+    </div>
     <div class="cpe-head">
         <h2><?php echo e($isEn ? 'Alerts' : 'التنبيهات'); ?></h2>
-        <div class="cpe-actions">
-            <button type="button" class="btn sm" id="cpeScanBtn"><?php echo e($isEn ? 'Scan now' : 'افحص الآن'); ?></button>
-            <button type="button" class="cpe-key-btn" id="cpeKeyBtn" title="<?php echo e($isEn ? 'Agency CPE password' : 'باسورد أجهزة هذي الوكالة'); ?>" aria-label="<?php echo e($isEn ? 'Agency CPE password' : 'باسورد أجهزة هذي الوكالة'); ?>">
-                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.78 7.78 5.5 5.5 0 0 1 7.78-7.78zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/>
-                </svg>
-            </button>
-            <div class="cpe-key-pop" id="cpeKeyPop">
-                <form method="post" id="cpeCredForm">
-                    <input type="hidden" name="csrf" value="<?php echo e($csrf); ?>">
-                    <input type="hidden" name="action" value="save_pass">
-                    <?php if ($agencyLabel !== ''): ?>
-                    <div style="font-size:12px;font-weight:700;color:#64748b;margin-bottom:6px"><?php echo e($agencyLabel); ?></div>
-                    <?php endif; ?>
-                    <label><?php echo e($isEn ? 'User' : 'يوزر'); ?></label>
-                    <input class="ltr" name="cpe_http_user" value="<?php echo e($cpeUser); ?>" autocomplete="off">
-                    <label><?php echo e($isEn ? 'Agency password' : 'باسورد الوكالة'); ?></label>
-                    <input class="ltr" name="cpe_http_pass" value="<?php echo e($cpePass); ?>" autocomplete="off">
-                    <button class="btn sm" type="submit"><?php echo e(t('save')); ?></button>
-                </form>
-            </div>
-        </div>
     </div>
     <div class="cpe-legend">
         <span><i class="status-sq status-active"></i> <?php echo e($isEn ? 'OK' : 'سليم'); ?></span>
@@ -620,9 +656,10 @@ td.cpe-ip, th.cpe-ip {
   var lblSave = <?php echo json_encode($isEn ? 'Save' : 'حفظ'); ?>;
   var phDevUserTpl = <?php echo json_encode($isEn ? 'Optional for TP-Link only' : 'اختياري لـ TP-Link فقط'); ?>;
   var phDevUserDef = <?php echo json_encode($isEn ? 'ubnt / admin' : 'ubnt / admin'); ?>;
-  var keyBtn = document.getElementById('cpeKeyBtn');
-  var keyPop = document.getElementById('cpeKeyPop');
   var scanBtn = document.getElementById('cpeScanBtn');
+  var watchOn = document.getElementById('cpeWatchOn');
+  var watchBar = document.getElementById('cpeWatchBar');
+  var watchState = document.getElementById('cpeWatchState');
   var body = document.getElementById('cpeBody');
   var busy = false;
   var stop = false;
@@ -652,21 +689,57 @@ td.cpe-ip, th.cpe-ip {
     return cls;
   }
 
+  var keyBtn = document.getElementById('cpeKeyBtn');
+  var keyPop = document.getElementById('cpeKeyPop');
+  var keyWrap = document.getElementById('cpeKeyWrap');
+  var credForm = document.getElementById('cpeCredForm');
+  function paintWatch(on) {
+    if (scanBtn) scanBtn.hidden = !on;
+    if (keyWrap) keyWrap.hidden = !on;
+    if (!on && keyPop) keyPop.classList.remove('is-open');
+    if (watchBar) watchBar.classList.toggle('is-on', !!on);
+    if (watchState) watchState.textContent = on
+      ? <?php echo json_encode($isEn ? 'On' : 'تشغيل'); ?>
+      : <?php echo json_encode($isEn ? 'Off' : 'إيقاف'); ?>;
+  }
   if (keyBtn && keyPop) {
     keyBtn.addEventListener('click', function (e) {
       e.stopPropagation();
-      var open = keyPop.classList.toggle('is-open');
-      keyBtn.classList.toggle('is-open', open);
+      keyPop.classList.toggle('is-open');
     });
     document.addEventListener('click', function (e) {
-      if (!keyPop.contains(e.target) && e.target !== keyBtn) {
-        keyPop.classList.remove('is-open');
-        keyBtn.classList.remove('is-open');
-      }
+      if (!keyPop.contains(e.target) && e.target !== keyBtn) keyPop.classList.remove('is-open');
     });
   }
-
-  var credForm = document.getElementById('cpeCredForm');
+  if (watchOn) {
+    watchOn.addEventListener('change', function () {
+      var on = !!watchOn.checked;
+      paintWatch(on);
+      var fd = new FormData();
+      fd.set('csrf', csrf);
+      fd.set('action', 'watch_set');
+      fd.set('on', on ? '1' : '0');
+      fd.set('ajax', '1');
+      fetch('cpe_watch.php', { method: 'POST', body: fd, credentials: 'same-origin' })
+        .then(function (r) { return r.json(); })
+        .then(function (j) {
+          if (!j || !j.ok) {
+            watchOn.checked = !on;
+            paintWatch(!on);
+          }
+          if (window.showCornerToast) {
+            var msg = on
+              ? <?php echo json_encode($isEn ? 'Enter the shared user and password' : 'أدخل اليوزر والباسورد الموحّد'); ?>
+              : <?php echo json_encode($isEn ? 'Watching stopped' : 'توقفت المتابعة'); ?>;
+            if (j && j.ok) window.showCornerToast(msg, on ? 'info' : 'success');
+          }
+        })
+        .catch(function () {
+          watchOn.checked = !on;
+          paintWatch(!on);
+        });
+    });
+  }
   if (credForm) {
     credForm.addEventListener('submit', function (e) {
       e.preventDefault();
@@ -675,10 +748,9 @@ td.cpe-ip, th.cpe-ip {
       fetch('cpe_watch.php', { method: 'POST', body: fd, credentials: 'same-origin' })
         .then(function (r) { return r.json(); })
         .then(function (j) {
-          keyPop.classList.remove('is-open');
-          keyBtn.classList.remove('is-open');
+          if (j && j.ok && keyPop) keyPop.classList.remove('is-open');
           if (window.showCornerToast) {
-            window.showCornerToast(j && j.ok ? <?php echo json_encode($isEn ? 'Saved' : 'تم الحفظ'); ?> : <?php echo json_encode($isEn ? 'Save failed' : 'فشل الحفظ'); ?>, j && j.ok ? 'success' : 'error');
+            window.showCornerToast(j && j.ok ? <?php echo json_encode($isEn ? 'Saved. Checking starts every hour' : 'تم الحفظ، والفحص يبدأ كل ساعة'); ?> : <?php echo json_encode($isEn ? 'Save failed' : 'فشل الحفظ'); ?>, j && j.ok ? 'success' : 'error');
           }
         })
         .catch(function () {});

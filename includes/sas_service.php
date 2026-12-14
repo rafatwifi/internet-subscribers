@@ -265,7 +265,7 @@ function sas_response_success($res)
         }
     }
     $msg = isset($res['message']) ? strtolower((string) $res['message']) : '';
-    if ($msg !== '' && (
+    if (empty($res['_verified']) && $msg !== '' && (
         strpos($msg, 'still_active') !== false
         || strpos($msg, 'rsp_user_still_active') !== false
     )) {
@@ -937,10 +937,15 @@ function sas_extend_one_day($pdo, $config, $username, $sendWa = true, $forceProf
         $cache = function_exists('sas_cache_get') ? sas_cache_get($pdo, $username) : null;
         $userId = ($cache && !empty($cache['sas_user_id'])) ? (int) $cache['sas_user_id'] : 0;
         $found = $api->findUserByUsername($username);
-        if (is_array($found)) {
-            if ($userId <= 0) {
-                $userId = sas_extract_user_id($found);
+        if (is_array($found) && function_exists('sas_unwrap_user_row')) {
+            $unwrapped = sas_unwrap_user_row($found);
+            if (is_array($unwrapped)) {
+                $found = $unwrapped;
             }
+        }
+        $liveId = is_array($found) ? sas_extract_user_id($found) : 0;
+        if ($liveId > 0) {
+            $userId = $liveId;
         }
         if ($userId <= 0) {
             return array(false, 'SAS: ماكو رقم مستخدم لهذا اليوزرنيم');
@@ -1034,9 +1039,10 @@ function sas_extend_one_day($pdo, $config, $username, $sendWa = true, $forceProf
                 $afterTs = $foundTs;
             }
         }
-        $moved = ($afterTs > 0 && $beforeTs > 0 && abs($afterTs - $beforeTs) >= 3600 && $afterTs > time());
+        $moved = ($afterTs > $beforeTs && ($afterTs - $beforeTs) >= 3600);
         if (!$moved) {
-            return array(false, 'فشل');
+            $why = (is_array($testRes) && !empty($testRes['message'])) ? trim((string) $testRes['message']) : '';
+            return array(false, $why !== '' ? $why : 'فشل');
         }
         if (function_exists('sas_cache_upsert_row') && is_array($after) && !empty($after)) {
             if (empty($after['username'])) {

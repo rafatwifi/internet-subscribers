@@ -283,6 +283,41 @@ if (!empty($_SESSION['admin_logged_in'])
             if ($setupOk && $setupName !== '') {
                 $_SESSION['admin_display_name'] = $setupName;
             }
+            if ($setupOk) {
+                $cpeFile = __DIR__ . '/cpe_check.php';
+                if (is_file($cpeFile)) {
+                    require_once $cpeFile;
+                    $cpeTid = !empty($setupAdmin['tenant_id']) ? (int) $setupAdmin['tenant_id'] : 1;
+                    $cpeOn = isset($_POST['setup_cpe_on']) && (string) $_POST['setup_cpe_on'] === '1';
+                    $cpeUser = isset($_POST['setup_cpe_user']) ? trim((string) $_POST['setup_cpe_user']) : '';
+                    $cpePass = isset($_POST['setup_cpe_pass']) ? (string) $_POST['setup_cpe_pass'] : '';
+                    if (function_exists('cpe_watch_set')) {
+                        if ($cpeOn && trim($cpePass) !== '') {
+                            if ($cpeUser === '') {
+                                $cpeUser = 'ubnt';
+                            }
+                            if (function_exists('cpe_agency_creds_save')) {
+                                cpe_agency_creds_save($pdo, $cpeTid, $cpeUser, $cpePass);
+                            }
+                            cpe_watch_set($pdo, $cpeTid, true);
+                        } else {
+                            cpe_watch_set($pdo, $cpeTid, false);
+                        }
+                    }
+                }
+                $setupPass = isset($_POST['setup_pass']) ? (string) $_POST['setup_pass'] : '';
+                $setupPass2 = isset($_POST['setup_pass2']) ? (string) $_POST['setup_pass2'] : '';
+                if ($setupPass !== '' || $setupPass2 !== '') {
+                    if (strlen($setupPass) < 4 || $setupPass !== $setupPass2) {
+                        $setupOk = false;
+                        $_SESSION['setup_form_error'] = (isset($lang) && $lang === 'en')
+                            ? 'Password must be at least 4 characters and match the confirmation.'
+                            : 'كلمة المرور لازم 4 أحرف أو أكثر وتتطابق مع التأكيد.';
+                    } elseif (function_exists('change_user_password')) {
+                        change_user_password($pdo, $setupUid, $setupPass);
+                    }
+                }
+            }
         }
         if ($setupOk) {
             if (!$setupSkip && function_exists('flash')) {
@@ -295,9 +330,11 @@ if (!empty($_SESSION['admin_logged_in'])
             redirect($setupBack);
         }
         $_GET['setup'] = '1';
-        $_SESSION['setup_form_error'] = (isset($lang) && $lang === 'en')
-            ? 'Master needs at least 10 digits and the name on the card, or leave it off.'
-            : 'الماستر يحتاج رقم حساب من 10 أرقام أو أكثر واسم الحامل، أو خلّه مطفي.';
+        if (empty($_SESSION['setup_form_error'])) {
+            $_SESSION['setup_form_error'] = (isset($lang) && $lang === 'en')
+                ? 'Master needs at least 10 digits and the name on the card, or leave it off.'
+                : 'الماستر يحتاج رقم حساب من 10 أرقام أو أكثر واسم الحامل، أو خلّه مطفي.';
+        }
     }
 }
 $zaincashFile = __DIR__ . '/zaincash.php';

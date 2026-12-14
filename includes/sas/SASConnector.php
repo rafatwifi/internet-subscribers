@@ -639,48 +639,93 @@ class SASConnector
     public function giveRewardTest($username, $profileId, $userId = 0)
     {
         if (!$this->token && !$this->login()) {
-            return array('success' => false, 'message' => 'فشل');
+            return array('success' => false, 'message' => 'فشل تسجيل الدخول للساس');
         }
         $username = (string) $username;
         $profileId = (int) $profileId;
         $userId = (int) $userId;
-        if ($userId <= 0) {
-            $userId = $this->connectorUserId($this->findUserByUsername($username));
+        $looked = $this->findUserByUsername($username);
+        $liveId = $this->connectorUserId($looked);
+        if ($liveId > 0) {
+            $userId = $liveId;
+        } elseif ($userId <= 0) {
+            return array('success' => false, 'message' => 'رقم المستخدم بالساس غير موجود');
+        }
+        if ($userId > 0 && method_exists($this, 'getActivationData')) {
+            $this->getActivationData($userId);
         }
         $beforeTs = $this->liveExpireTs($userId, $username);
-        $payload = array(
-            'id' => $userId,
-            'user_id' => $userId,
-            'username' => $username,
-            'profile_id' => $profileId,
-            'method' => 'reward_points',
-            'activation_method' => 'reward_points',
-            'units' => 1,
-            'from_expiration' => 1,
+        $payloads = array(
+            array(
+                'user_id' => $userId,
+                'id' => $userId,
+                'username' => $username,
+                'profile_id' => $profileId,
+                'method' => 'reward_points',
+                'units' => 1,
+                'user_price' => 0,
+                'transaction_id' => '',
+                'comments' => '',
+            ),
         );
-        $routes = array('user/extension', 'user/activate');
-        if ($userId > 0) {
-            $routes[] = 'user/' . $userId . '/extension';
-        }
+        $routes = array('user/extend');
+        $reason = '';
         foreach ($routes as $route) {
-            $last = $this->postActivateOnce($route, $payload);
-            if ($this->isRouteMissing($last)) {
-                continue;
-            }
-            if ($this->isHardActivateFail($last)) {
-                $last['success'] = false;
-                $last['message'] = 'فشل';
-                return $last;
-            }
-            $afterTs = $this->liveExpireTs($userId, $username);
-            if ($this->expireMoved($beforeTs, $afterTs) || ($afterTs > time() && abs($afterTs - $beforeTs) >= 3600)) {
-                $last['_verified'] = 1;
-                $last['success'] = true;
-                $last['message'] = '';
-                return $last;
+            foreach ($payloads as $payload) {
+                $last = $this->postActivate($route, $payload);
+                if ($this->isRouteMissing($last) || $this->isMethodNotAllowed($last)) {
+                    break;
+                }
+                if ($this->isProfileStillActiveRes($last)) {
+                    continue;
+                }
+                $afterTs = $this->liveExpireTs($userId, $username);
+                if ($afterTs > $beforeTs && ($afterTs - $beforeTs) >= 3600) {
+                    $last['_verified'] = 1;
+                    $last['success'] = true;
+                    $last['message'] = '';
+                    return $last;
+                }
+                $hint = $this->rewardTestReason($last);
+                if ($hint !== '') {
+                    $reason = $hint;
+                }
             }
         }
-        return array('success' => false, 'message' => 'فشل');
+        return array('success' => false, 'message' => $reason !== '' ? $reason : 'فشل');
+    }
+
+    private function rewardTestReason($res)
+    {
+        if (!is_array($res)) {
+            return '';
+        }
+        $msg = isset($res['message']) ? trim((string) $res['message']) : '';
+        $low = strtolower($msg);
+        if ($low === '' || strpos($low, '404') !== false || strpos($low, 'not found') !== false
+            || strpos($msg, 'المسار غير موجود') !== false) {
+            return '';
+        }
+        if (strpos($low, 'still_active') !== false || strpos($low, 'still active') !== false) {
+            return '';
+        }
+        if (strpos($low, 'insufficient') !== false || strpos($low, 'not enough') !== false
+            || (strpos($low, 'reward') !== false && strpos($low, 'point') !== false)) {
+            return 'النقاط التشجيعية غير كافية';
+        }
+        if (strpos($low, 'server error') !== false) {
+            return '';
+        }
+        if (strpos($low, 'invalid_user') !== false || strpos($low, 'invalid user') !== false) {
+            return 'رقم المستخدم بالساس غير صحيح';
+        }
+        if (strpos($low, 'invalid_profile') !== false || strpos($low, 'invalid profile') !== false) {
+            return 'باقة التست غير متاحة';
+        }
+        if (function_exists('mb_strlen') && mb_strlen($msg, 'UTF-8') > 90) {
+            return '';
+        }
+        return $msg;
     }
 
     public function activateUserCredit($username, $profileId, $units = 1, $userId = 0, $payMethod = 'credit')
@@ -702,6 +747,9 @@ class SASConnector
         if ($userId > 0 && method_exists($this, 'getActivationData')) {
             $this->getActivationData($userId);
         }
+        $stillRunning = ($beforeTs > time());
+        $fromNow = $stillRunning ? 1 : 0;
+        $fromNext = $stillRunning ? 0 : 1;
         $payloads = array();
         if ($userId > 0) {
             $payloads[] = array(
@@ -710,7 +758,8 @@ class SASConnector
                 'username' => $username,
                 'profile_id' => $profileId,
                 'units' => $units,
-                'from_expiration' => 0,
+                'from_expiration' => $fromNow,
+                'from_expire' => $fromNow,
                 'method' => $payMethod,
             );
             $payloads[] = array(
@@ -719,8 +768,8 @@ class SASConnector
                 'username' => $username,
                 'profile_id' => $profileId,
                 'units' => $units,
-                'from_expiration' => 1,
-                'from_expire' => 1,
+                'from_expiration' => $fromNext,
+                'from_expire' => $fromNext,
                 'method' => $payMethod,
             );
             if ($payMethod !== 'reward_points') {
@@ -798,15 +847,19 @@ class SASConnector
                 if ($this->isRouteMissing($last) || $this->isMethodNotAllowed($last)) {
                     break;
                 }
+                if ($this->isProfileStillActiveRes($last)) {
+                    continue;
+                }
                 if ($this->isHardActivateFail($last)) {
                     return $last;
                 }
                 if ($this->isActivateOk($last)) {
                     $afterTs = $this->liveExpireTs($userId, $username);
                     $delta = abs((int) $afterTs - (int) $beforeTs);
-                    if ($this->expireMoved($beforeTs, $afterTs) || ($payMethod === 'reward_points' && $afterTs > time() && $delta >= 60)) {
+                    if ($this->expireMoved($beforeTs, $afterTs) || ($afterTs > $beforeTs && ($afterTs - $beforeTs) >= 3600) || ($payMethod === 'reward_points' && $afterTs > time() && $delta >= 60)) {
                         $last['_verified'] = 1;
                         $last['success'] = true;
+                        $last['message'] = '';
                         return $last;
                     }
                     if ($payMethod === 'reward_points') {

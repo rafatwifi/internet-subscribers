@@ -31,6 +31,13 @@ if (function_exists('ensure_sas_users_cache_table')) {
     $pageError = 'ملف includes/sas_cache.php غير مرفوع على السيرفر';
 }
 
+if (function_exists('cpe_check_ensure')) {
+    try {
+        cpe_check_ensure($pdo);
+    } catch (Exception $e) {
+    }
+}
+
 if (!function_exists('subscriber_msg_is_no_whatsapp')) {
     function subscriber_msg_is_no_whatsapp($response)
     {
@@ -1806,7 +1813,7 @@ if (isset($_GET['live']) && $_GET['live'] === '1') {
     if (function_exists('app_session_close')) {
         app_session_close();
     }
-    $html = '<tr><td colspan="19">' . e($lang === 'en' ? 'No matches' : 'ماكو نتيجة') . '</td></tr>';
+    $html = '<tr><td colspan="21">' . e($lang === 'en' ? 'No matches' : 'ماكو نتيجة') . '</td></tr>';
     $liveCount = 0;
     try {
         $fromSql = function_exists('sas_cache_list_from_sql')
@@ -1853,12 +1860,12 @@ if (isset($_GET['live']) && $_GET['live'] === '1') {
         }
         $liveCount = count($liveRows);
         if ($html === '') {
-            $html = '<tr><td colspan="19">' . e($lang === 'en' ? 'No matches' : 'ماكو نتيجة') . '</td></tr>';
+            $html = '<tr><td colspan="21">' . e($lang === 'en' ? 'No matches' : 'ماكو نتيجة') . '</td></tr>';
         }
     } catch (Exception $e) {
-        $html = '<tr><td colspan="19">' . e($e->getMessage()) . '</td></tr>';
+        $html = '<tr><td colspan="21">' . e($e->getMessage()) . '</td></tr>';
     } catch (Error $e) {
-        $html = '<tr><td colspan="19">' . e($e->getMessage()) . '</td></tr>';
+        $html = '<tr><td colspan="21">' . e($e->getMessage()) . '</td></tr>';
     }
     echo json_encode(array(
         'html' => $html,
@@ -1904,6 +1911,7 @@ $sortMap = array(
     'rent' => 's.rental_device_id',
     'ip' => 'c.framed_ip',
     'uptime' => 'c.online_since',
+    'eth' => 'cpe.eth_mbps',
     'msg' => 'last_msg_at',
     'traf' => function_exists('sas_daily_traffic_order_sql')
         ? sas_daily_traffic_order_sql('c')
@@ -1923,6 +1931,9 @@ if ($sortKey === 'traf') {
 if ($sortKey === 'uptime') {
     $sinceDir = ($sortDir === 'desc') ? 'ASC' : 'DESC';
     $orderSql = '(c.is_online = 0 OR c.online_since IS NULL) ASC, c.online_since ' . $sinceDir . ', c.username ASC';
+}
+if ($sortKey === 'eth') {
+    $orderSql = '(cpe.eth_mbps IS NULL OR cpe.eth_mbps = 0) ASC, cpe.eth_mbps ' . strtoupper($sortDir) . ', c.username ASC';
 }
 // افتراضي: الفعّالين أولاً، ثم الأكبر تاريخ انتهاء
 if ($sortKey === 'active_expire' || !$hasSortParam) {
@@ -2299,7 +2310,7 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'live_table') {
             $html .= sas_render_table_row($liveRow, $nLive++, $config, $lang);
         }
         if ($html === '') {
-            $html = '<tr><td colspan="19">' . e($lang === 'en' ? 'No SAS users in cache yet' : 'ماكو مشتركين من الساس بعد') . '</td></tr>';
+            $html = '<tr><td colspan="21">' . e($lang === 'en' ? 'No SAS users in cache yet' : 'ماكو مشتركين من الساس بعد') . '</td></tr>';
         }
         echo json_encode(array('ok' => true, 'html' => $html, 'count' => count($rows)));
     } catch (Exception $e) {
@@ -4406,6 +4417,36 @@ html.sas-ln-off .sas-radius-page #subsTable .sas-fn-rest,
   font-weight: 800;
   font-variant-numeric: tabular-nums;
 }
+.sas-radius-page #subsTable th.col-eth,
+.sas-radius-page #subsTable td.col-eth {
+  white-space: nowrap;
+  text-align: center !important;
+  width: 92px !important;
+  min-width: 92px !important;
+  padding: 4px 4px !important;
+  font-size: 11px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+.sas-radius-page #subsTable .cpe-eth-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+.sas-radius-page #subsTable .cpe-fix-dot {
+  width: 14px;
+  height: 14px;
+  border: 0;
+  border-radius: 50%;
+  padding: 0;
+  cursor: pointer;
+  background: #2563eb;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, .28);
+  flex: 0 0 auto;
+}
+.sas-radius-page #subsTable .cpe-fix-dot:hover { background: #1d4ed8; }
+.sas-radius-page #subsTable .cpe-fix-dot:disabled { opacity: .55; cursor: wait; }
 .sas-radius-page #subsTable .sas-rent-mini {
   position: static;
   flex: 0 0 auto;
@@ -5064,6 +5105,7 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
                 <th class="status-cell col-status" title="<?php echo e($lang === 'en' ? 'Status' : 'الحالة'); ?>"><span class="status-col-ico" aria-hidden="true"><svg viewBox="0 0 16 16" focusable="false"><circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="8" cy="8" r="3.4" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="8" cy="8" r="1.35" fill="currentColor"/></svg></span><span class="sr-only"><?php echo e($lang === 'en' ? 'Status' : 'الحالة'); ?></span></th>
                 <th class="col-ping" title="<?php echo e($lang === 'en' ? 'Ping while online, last connection while offline' : 'البنك للمتصل، وآخر اتصال للفاصل'); ?>">ms</th>
                 <th class="col-uptime" title="<?php echo e($lang === 'en' ? 'Uptime since connect' : 'مدة الاتصال'); ?>"><?php echo sas_sort_link('uptime', $lang === 'en' ? 'Up' : 'ابتايم', $sortKey, $sortDir, $q, $perPageRaw, $subFilter); ?></th>
+                <th class="col-eth" title="<?php echo e($lang === 'en' ? 'Ethernet speed' : 'سرعة الإيثرنت'); ?>"><?php echo sas_sort_link('eth', $lang === 'en' ? 'Ethernet' : 'سرعة الإيثرنت', $sortKey, $sortDir, $q, $perPageRaw, $subFilter); ?></th>
                 <th class="col-user"><?php echo sas_sort_link('username', $lang === 'en' ? 'Username' : 'اسم الدخول', $sortKey, $sortDir, $q, $perPageRaw, $subFilter); ?></th>
                 <th class="col-ip"><?php echo sas_sort_link('ip', 'IP Address', $sortKey, $sortDir, $q, $perPageRaw, $subFilter); ?></th>
                 <th class="col-mac" title="<?php echo e($lang === 'en' ? 'MAC while online, last MAC while offline' : 'الماك للمتصل، وآخر ماك للفاصل'); ?>">MAC</th>
@@ -5095,7 +5137,7 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
                 } else {
                     $emptyMsg = ($lang === 'en') ? 'No SAS users in cache yet' : 'ماكو مشتركين من الساس بعد';
                 }
-                echo '<tr><td colspan="19">' . e($emptyMsg) . '</td></tr>';
+                echo '<tr><td colspan="21">' . e($emptyMsg) . '</td></tr>';
             }
             if (function_exists('phones_known_register_from_rows')) {
                 phones_known_register_from_rows($rows, $pdo);
@@ -5247,6 +5289,12 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
     <div class="cols-check ops-item" data-col-row="uptime">
         <span class="cols-handle" draggable="true" title="<?php echo e($lang === 'en' ? 'Drag to reorder' : 'اسحب للترتيب'); ?>">⋮⋮</span>
         <label><input type="checkbox" data-col="uptime" checked><?php echo e($lang === 'en' ? 'Uptime' : 'ابتايم'); ?></label>
+        <button type="button" class="cols-shift" data-dir="-1" aria-label="up">▲</button>
+        <button type="button" class="cols-shift" data-dir="1" aria-label="down">▼</button>
+    </div>
+    <div class="cols-check ops-item" data-col-row="eth">
+        <span class="cols-handle" draggable="true" title="<?php echo e($lang === 'en' ? 'Drag to reorder' : 'اسحب للترتيب'); ?>">⋮⋮</span>
+        <label><input type="checkbox" data-col="eth" checked><?php echo e($lang === 'en' ? 'Ethernet speed' : 'سرعة الإيثرنت'); ?></label>
         <button type="button" class="cols-shift" data-dir="-1" aria-label="up">▲</button>
         <button type="button" class="cols-shift" data-dir="1" aria-label="down">▼</button>
     </div>
@@ -5844,7 +5892,7 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
   var liveBusy = false;
   var COLS_KEY = 'sas_table_cols_v1';
   var ORDER_KEY = 'sas_table_col_order_v1';
-  var DEFAULT_COL_ORDER = ['num','status','ping','uptime','user','ip','mac','fn','ln','phone','exp','parent','pkg','rent','debt','traf','grace','days','msg'];
+  var DEFAULT_COL_ORDER = ['num','status','ping','uptime','eth','user','ip','mac','fn','ln','phone','exp','parent','pkg','rent','debt','traf','grace','days','msg'];
   function loadLocalCols() {
     try {
       var raw = localStorage.getItem(COLS_KEY);
@@ -5905,6 +5953,45 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
       'per_page' => $perPageRaw,
   )); ?>;
   var csrf = <?php echo json_encode(csrf_token()); ?>;
+  if (tbody) {
+    tbody.addEventListener('click', function (e) {
+      var btn = e.target && e.target.closest ? e.target.closest('.cpe-fix-dot') : null;
+      if (!btn) return;
+      e.preventDefault();
+      e.stopPropagation();
+      var user = btn.getAttribute('data-cpe-fix') || '';
+      if (!user || btn.disabled) return;
+      var keep = btn.getAttribute('data-cpe-10') === '1';
+      btn.disabled = true;
+      var fd = new FormData();
+      fd.set('csrf', csrf);
+      fd.set('action', 'fix_gap');
+      fd.set('ajax', '1');
+      fd.set('username', user);
+      fetch('cpe_watch.php', { method: 'POST', body: fd, credentials: 'same-origin' })
+        .then(function (r) { return r.json(); })
+        .then(function (j) {
+          if (j && j.ok) {
+            if (!keep && btn.parentNode) btn.parentNode.removeChild(btn);
+            else btn.disabled = false;
+            if (window.showCornerToast) {
+              window.showCornerToast(<?php echo json_encode($lang === 'en' ? 'Reboot sent' : 'تم إرسال الريبوت'); ?>, 'success');
+            }
+          } else {
+            btn.disabled = false;
+            if (window.showCornerToast) {
+              window.showCornerToast(<?php echo json_encode($lang === 'en' ? 'Reboot failed' : 'فشل الريبوت'); ?>, 'error');
+            }
+          }
+        })
+        .catch(function () {
+          btn.disabled = false;
+          if (window.showCornerToast) {
+            window.showCornerToast(<?php echo json_encode($lang === 'en' ? 'Request failed' : 'فشل الطلب'); ?>, 'error');
+          }
+        });
+    });
+  }
   var rentalDevices = <?php
     $rentUiOn = !function_exists('rental_system_is_on') || rental_system_is_on();
     echo json_encode(($rentUiOn && function_exists('rental_devices_list')) ? rental_devices_list() : array());
@@ -9251,7 +9338,7 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
         if (d && typeof d.html === 'string') {
           applyLiveRows(d.html, typeof d.count === 'number' ? d.count : null);
         } else if (force) {
-          applyLiveRows('<tr><td colspan="19">' + noMatchLabel + '</td></tr>', 0);
+          applyLiveRows('<tr><td colspan="21">' + noMatchLabel + '</td></tr>', 0);
         }
       })
       .catch(function (err) {

@@ -114,6 +114,40 @@ function render_header($title, $active = '', $subtitle = '', $titleAfter = '', $
             if (!$setupOk) {
                 $setupError = $isEn ? 'Master needs at least 10 digits and the name on the card, or leave it off.' : 'الماستر يحتاج رقم حساب من 10 أرقام أو أكثر واسم الحامل، أو خلّه مطفي.';
                 $_GET['setup'] = '1';
+            } else {
+                $cpeFile = __DIR__ . '/cpe_check.php';
+                if (is_file($cpeFile)) {
+                    require_once $cpeFile;
+                    $cpeTid = !empty($adminNow['tenant_id']) ? (int) $adminNow['tenant_id'] : 1;
+                    $cpeOn = isset($_POST['setup_cpe_on']) && (string) $_POST['setup_cpe_on'] === '1';
+                    $cpeUser = isset($_POST['setup_cpe_user']) ? trim((string) $_POST['setup_cpe_user']) : '';
+                    $cpePass = isset($_POST['setup_cpe_pass']) ? (string) $_POST['setup_cpe_pass'] : '';
+                    if (function_exists('cpe_watch_set')) {
+                        if ($cpeOn && trim($cpePass) !== '') {
+                            if ($cpeUser === '') {
+                                $cpeUser = 'ubnt';
+                            }
+                            if (function_exists('cpe_agency_creds_save')) {
+                                cpe_agency_creds_save($pdo, $cpeTid, $cpeUser, $cpePass);
+                            }
+                            cpe_watch_set($pdo, $cpeTid, true);
+                        } else {
+                            cpe_watch_set($pdo, $cpeTid, false);
+                        }
+                    }
+                }
+                $setupPass = isset($_POST['setup_pass']) ? (string) $_POST['setup_pass'] : '';
+                $setupPass2 = isset($_POST['setup_pass2']) ? (string) $_POST['setup_pass2'] : '';
+                if ($setupError === '' && ($setupPass !== '' || $setupPass2 !== '')) {
+                    if (strlen($setupPass) < 4 || $setupPass !== $setupPass2) {
+                        $setupError = $isEn
+                            ? 'Password must be at least 4 characters and match the confirmation.'
+                            : 'كلمة المرور لازم 4 أحرف أو أكثر وتتطابق مع التأكيد.';
+                        $_GET['setup'] = '1';
+                    } elseif (function_exists('change_user_password')) {
+                        change_user_password($pdo, $setupUid, $setupPass);
+                    }
+                }
             }
         }
         if ($setupError === '' && function_exists('redirect')) {
@@ -1202,6 +1236,7 @@ if ($setupOpen):
             </div>
         </div>
         <?php if ($setupError !== ''): ?><p class="setup-err"><?php echo e($setupError); ?></p><?php endif; ?>
+        <div class="setup-body">
         <section class="setup-step is-on" data-step="0">
             <h3><?php echo e($isEn ? 'Your name' : 'اسمك'); ?></h3>
             <p><?php echo e($isEn ? 'How should the portal greet you?' : 'شلون تحب البوابة تناديك؟'); ?></p>
@@ -1224,7 +1259,44 @@ if ($setupOpen):
             <input name="setup_brand" value="<?php echo e($setupBrand); ?>" placeholder="<?php echo e($isEn ? 'Office or company' : 'مكتب فلان أو اسم الشركة'); ?>">
             <label style="display:block;margin-top:10px"><?php echo e($isEn ? 'Business activity' : 'نشاط المكتب'); ?></label>
             <input name="setup_activity" value="<?php echo e(isset($setupRow['activity_name']) ? $setupRow['activity_name'] : ''); ?>" placeholder="<?php echo e($isEn ? 'What the office does' : 'مثلاً خدمات إنترنت'); ?>">
+            <?php
+            $setupCpeOn = false;
+            $setupCpeUser = 'ubnt';
+            $setupCpePass = '';
+            $setupCpeFile = __DIR__ . '/cpe_check.php';
+            if (is_file($setupCpeFile)) {
+                require_once $setupCpeFile;
+                $setupTid = $adminNow && !empty($adminNow['tenant_id']) ? (int) $adminNow['tenant_id'] : 1;
+                if (isset($pdo) && $pdo && function_exists('cpe_watch_flag')) {
+                    $setupCpeOn = cpe_watch_flag($pdo, $setupTid);
+                    if (function_exists('cpe_agency_creds')) {
+                        list($setupCpeUser, $setupCpePass) = cpe_agency_creds($pdo, $setupTid, isset($config) ? $config : null);
+                    }
+                }
+            }
+            ?>
+            <label class="setup-switch" style="margin-top:14px"><input type="checkbox" id="setupCpeOn" <?php echo $setupCpeOn ? 'checked' : ''; ?>><span><?php echo e($isEn ? 'Watch subscriber devices' : 'تفعيل متابعة المشتركين'); ?></span></label>
+            <input type="hidden" name="setup_cpe_on" id="setupCpeFlag" value="<?php echo $setupCpeOn ? '1' : '0'; ?>">
+            <div id="setupCpeBox" <?php echo $setupCpeOn ? '' : 'hidden'; ?>>
+                <p><?php echo e($isEn ? 'One login for all subscriber radios. The portal checks them every hour.' : 'يوزر وباسورد موحّد لأجهزة المشتركين. البوابة تفحصهم كل ساعة.'); ?></p>
+                <label><?php echo e($isEn ? 'User' : 'اليوزر'); ?></label>
+                <input class="ltr" name="setup_cpe_user" id="setupCpeUser" value="<?php echo e($setupCpeUser); ?>" autocomplete="off">
+                <label><?php echo e($isEn ? 'Password' : 'الباسورد'); ?></label>
+                <input class="ltr" name="setup_cpe_pass" id="setupCpePass" value="<?php echo e($setupCpePass); ?>" autocomplete="off">
+            </div>
         </section>
+        </div>
+        <?php if ($setupEdit): ?>
+        <div class="setup-pass">
+            <button type="button" class="btn ghost" id="setupPassBtn"><?php echo e($isEn ? 'Change password' : 'تغيير كلمة المرور'); ?></button>
+            <div id="setupPassBox" hidden>
+                <label><?php echo e($isEn ? 'New password' : 'كلمة المرور الجديدة'); ?></label>
+                <input type="password" name="setup_pass" id="setupPass" autocomplete="new-password" minlength="4">
+                <label><?php echo e($isEn ? 'Confirm password' : 'تأكيد كلمة المرور'); ?></label>
+                <input type="password" name="setup_pass2" id="setupPass2" autocomplete="new-password" minlength="4">
+            </div>
+        </div>
+        <?php endif; ?>
         <div class="setup-nav">
             <?php if ($setupEdit): ?>
             <a class="btn ghost" href="<?php echo e($page); ?>"><?php echo e($isEn ? 'Close' : 'إغلاق'); ?></a>
@@ -1237,8 +1309,23 @@ if ($setupOpen):
     </form>
 </div>
 <style>
-.setup-veil{position:fixed;inset:0;z-index:100080;background:rgba(15,23,42,.45);display:flex;align-items:center;justify-content:center;padding:16px}
-.setup-card{width:min(460px,100%);background:#fff;border-radius:22px;padding:22px 20px 16px;box-shadow:0 24px 60px rgba(15,23,42,.2);display:flex;flex-direction:column;gap:12px}
+.setup-veil{position:fixed;inset:0;z-index:100080;background:rgba(15,23,42,.45);display:flex;align-items:flex-start;justify-content:center;overflow:auto;padding:18px 12px 28px}
+.setup-card{width:min(480px,100%);margin:auto;background:#fff;border-radius:22px;padding:22px 20px 16px;box-shadow:0 24px 60px rgba(15,23,42,.2);display:flex;flex-direction:column;gap:12px;box-sizing:border-box}
+.setup-card.is-edit{width:min(1140px,calc(100vw - 24px))}
+.setup-card.is-edit .setup-body{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;align-items:start}
+.setup-card.is-edit .setup-step{display:flex;flex-direction:column;gap:8px;margin:0;padding:14px;border:1px solid #e2e8f0;border-radius:16px;background:#f8fafc;min-width:0}
+.setup-pass{display:flex;flex-direction:column;gap:8px}
+.setup-pass #setupPassBox{display:grid;grid-template-columns:1fr 1fr;gap:8px 12px}
+.setup-pass #setupPassBox[hidden]{display:none}
+.setup-step input,.setup-pass input{box-sizing:border-box}
+@media (max-width:900px){
+  .setup-card.is-edit .setup-body{grid-template-columns:1fr 1fr}
+}
+@media (max-width:680px){
+  .setup-veil{padding:10px 8px 18px}
+  .setup-card,.setup-card.is-edit{width:100%;border-radius:16px;padding:14px 12px}
+  .setup-card.is-edit .setup-body,.setup-pass #setupPassBox{grid-template-columns:1fr}
+}
 .setup-top{display:flex;justify-content:space-between;align-items:center;gap:12px}
 .setup-top b{display:block;font-size:18px}
 .setup-top small{color:#64748b;font-weight:700}
@@ -1355,6 +1442,54 @@ if ($infoMissing):
   }
   if (master) master.addEventListener('change', syncMaster);
   syncMaster();
+  var cpeOn = document.getElementById('setupCpeOn');
+  var cpeBox = document.getElementById('setupCpeBox');
+  var cpeFlag = document.getElementById('setupCpeFlag');
+  function syncCpe() {
+    var on = cpeOn && cpeOn.checked;
+    if (cpeBox) cpeBox.hidden = !on;
+    if (cpeFlag) cpeFlag.value = on ? '1' : '0';
+  }
+  if (cpeOn) cpeOn.addEventListener('change', syncCpe);
+  syncCpe();
+  var passBtn = document.getElementById('setupPassBtn');
+  var passBox = document.getElementById('setupPassBox');
+  if (passBtn && passBox) {
+    passBtn.addEventListener('click', function () {
+      passBox.hidden = !passBox.hidden;
+      if (passBox.hidden) {
+        var cleared = passBox.querySelectorAll('input');
+        for (var c = 0; c < cleared.length; c++) cleared[c].value = '';
+      } else {
+        var first = passBox.querySelector('input');
+        if (first) first.focus();
+      }
+    });
+  }
+  function passOk() {
+    if (!passBox || passBox.hidden) return true;
+    var a = document.getElementById('setupPass');
+    var b = document.getElementById('setupPass2');
+    var av = a ? String(a.value || '') : '';
+    var bv = b ? String(b.value || '') : '';
+    if (!av && !bv) return true;
+    if (av.length < 4 || av !== bv) {
+      if (a) a.focus();
+      return false;
+    }
+    return true;
+  }
+  function cpeOk() {
+    if (!cpeOn || !cpeOn.checked) return true;
+    var u = document.getElementById('setupCpeUser');
+    var p = document.getElementById('setupCpePass');
+    if (!p || !String(p.value || '').replace(/\s/g, '')) {
+      if (p) p.focus();
+      return false;
+    }
+    if (u && !String(u.value || '').replace(/\s/g, '')) u.value = 'ubnt';
+    return true;
+  }
   function masterOk() {
     if (!master || !master.checked) return true;
     var pan = document.getElementById('setupPan');
@@ -1369,7 +1504,7 @@ if ($infoMissing):
   }
   if (editing) {
     if (next) next.addEventListener('click', function () {
-      if (!masterOk()) return;
+      if (!masterOk() || !cpeOk() || !passOk()) return;
       form.submit();
     });
     return;
@@ -1377,6 +1512,7 @@ if ($infoMissing):
   if (next) next.addEventListener('click', function () {
     if (i === 1 && !masterOk()) return;
     if (i < steps.length - 1) { i++; paint(); return; }
+    if (!cpeOk() || !passOk()) return;
     form.submit();
   });
   if (prev) prev.addEventListener('click', function () { if (i > 0) { i--; paint(); } });

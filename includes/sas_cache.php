@@ -8661,7 +8661,8 @@ function sas_cache_list_from_sql()
               (s.sas_username IS NULL OR s.sas_username = \'\' OR ' . $selfEq . ')
               AND (s.sas_user_id IS NULL OR s.sas_user_id = 0 OR c.sas_user_id IS NULL OR c.sas_user_id = 0 OR s.sas_user_id = c.sas_user_id)
             )
-          )';
+          )
+     LEFT JOIN subscriber_cpe cpe ON cpe.tenant_id = c.tenant_id AND cpe.username = c.username';
 }
 
 function sas_cache_list_select_sql($light = false)
@@ -8990,6 +8991,10 @@ function sas_render_table_row($row, $n, $config, $lang)
             : sas_ago_label($row['online_since'], $lang === 'en');
     }
     $html .= '<td class="col-uptime ltr" dir="ltr">' . e($upTxt) . '</td>';
+    $ethCell = function_exists('cpe_eth_cell_html')
+        ? cpe_eth_cell_html($username, $lang === 'en')
+        : '—';
+    $html .= '<td class="col-eth" dir="ltr">' . $ethCell . '</td>';
     $copyTip = $lang === 'en' ? 'Copy username' : 'نسخ اسم الدخول';
     $coLogoHtml = '';
     $coIdRow = isset($row['company_id']) ? (int) $row['company_id'] : 0;
@@ -9025,8 +9030,7 @@ function sas_render_table_row($row, $n, $config, $lang)
         . $coLogoHtml
         . '<button type="button" class="sas-user-copy" data-copy="' . e($username) . '" title="' . e($copyTip) . '" aria-label="' . e($copyTip) . '">⧉</button>'
         . '<a class="sas-link sas-user-text" href="' . e($detailUrl) . '" data-full="' . e($username) . '" title="'
-        . e($username) . '">' . e($username) . '</a>'
-        . (function_exists('cpe_warn_html') ? cpe_warn_html($username) : '')
+        . e($username) . '">'         . e($username) . '</a>'
         . '</span></td>';
     if ($ipDisp !== '-' && $framedIp !== '') {
         $ipHref = function_exists('sas_cpe_login_url')

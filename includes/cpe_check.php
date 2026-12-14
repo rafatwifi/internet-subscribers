@@ -50,6 +50,13 @@ function cpe_check_ensure($pdo)
         }
     } catch (Exception $e) {
     }
+    try {
+        $cols = $pdo->query('SHOW COLUMNS FROM subscriber_cpe LIKE "fix_ratio_bp"')->fetchAll();
+        if (!$cols) {
+            $pdo->exec('ALTER TABLE subscriber_cpe ADD COLUMN fix_ratio_bp INT NULL DEFAULT NULL AFTER fix_gap_sec');
+        }
+    } catch (Exception $e) {
+    }
     // باسورد أجهزة المشتركين يخص كل وكالة (tenant) — مو settings عام
     cpe_agency_creds_ensure($pdo);
 }
@@ -80,6 +87,20 @@ function cpe_gap_abs($devUp, $userUp)
     return abs((int) $devUp - (int) $userUp);
 }
 
+/** نسبة جلسة المشترك من ابتائم الجهاز، بوحدة 1/10000. أعلى = أقرب. */
+function cpe_gap_ratio_bp($devUp, $userUp)
+{
+    $devUp = (int) $devUp;
+    $userUp = (int) $userUp;
+    if ($devUp <= 0) {
+        return null;
+    }
+    if ($userUp < 0) {
+        $userUp = 0;
+    }
+    return (int) round(($userUp * 10000) / $devUp);
+}
+
 function cpe_agency_creds_ensure($pdo)
 {
     if (!$pdo) {
@@ -93,6 +114,7 @@ function cpe_agency_creds_ensure($pdo)
     if (function_exists('tenants_ensure_column')) {
         tenants_ensure_column($pdo, 'tenants', 'cpe_http_user', 'VARCHAR(80) NOT NULL DEFAULT ""');
         tenants_ensure_column($pdo, 'tenants', 'cpe_http_pass', 'VARCHAR(120) NOT NULL DEFAULT ""');
+        tenants_ensure_column($pdo, 'tenants', 'cpe_watch_on', 'TINYINT(1) NOT NULL DEFAULT 0');
     } else {
         try {
             $c = $pdo->query("SHOW COLUMNS FROM tenants LIKE 'cpe_http_user'")->fetch();
@@ -105,6 +127,13 @@ function cpe_agency_creds_ensure($pdo)
             $c = $pdo->query("SHOW COLUMNS FROM tenants LIKE 'cpe_http_pass'")->fetch();
             if (!$c) {
                 $pdo->exec('ALTER TABLE tenants ADD COLUMN cpe_http_pass VARCHAR(120) NOT NULL DEFAULT ""');
+            }
+        } catch (Exception $e) {
+        }
+        try {
+            $c = $pdo->query("SHOW COLUMNS FROM tenants LIKE 'cpe_watch_on'")->fetch();
+            if (!$c) {
+                $pdo->exec('ALTER TABLE tenants ADD COLUMN cpe_watch_on TINYINT(1) NOT NULL DEFAULT 0');
             }
         } catch (Exception $e) {
         }
@@ -157,6 +186,58 @@ function cpe_agency_creds($pdo, $tenantId, $config = null)
     }
     $cache[$tid] = array($user, $pass);
     return $cache[$tid];
+}
+
+function cpe_watch_is_on($pdo, $tenantId)
+{
+    $tid = (int) $tenantId;
+    if ($tid <= 0 || !$pdo) {
+        return false;
+    }
+    cpe_agency_creds_ensure($pdo);
+    try {
+        $st = $pdo->prepare('SELECT cpe_watch_on, cpe_http_pass FROM tenants WHERE id = :id LIMIT 1');
+        $st->execute(array(':id' => $tid));
+        $row = $st->fetch(PDO::FETCH_ASSOC);
+        if (!$row) {
+            return false;
+        }
+        return ((int) $row['cpe_watch_on'] === 1) && trim((string) $row['cpe_http_pass']) !== '';
+    } catch (Exception $e) {
+        return false;
+    }
+}
+
+function cpe_watch_flag($pdo, $tenantId)
+{
+    $tid = (int) $tenantId;
+    if ($tid <= 0 || !$pdo) {
+        return false;
+    }
+    cpe_agency_creds_ensure($pdo);
+    try {
+        $st = $pdo->prepare('SELECT cpe_watch_on FROM tenants WHERE id = :id LIMIT 1');
+        $st->execute(array(':id' => $tid));
+        return ((int) $st->fetchColumn()) === 1;
+    } catch (Exception $e) {
+        return false;
+    }
+}
+
+function cpe_watch_set($pdo, $tenantId, $on)
+{
+    $tid = max(1, (int) $tenantId);
+    if (!$pdo) {
+        return false;
+    }
+    cpe_agency_creds_ensure($pdo);
+    try {
+        $st = $pdo->prepare('UPDATE tenants SET cpe_watch_on = :on WHERE id = :id');
+        $st->execute(array(':on' => $on ? 1 : 0, ':id' => $tid));
+        return true;
+    } catch (Exception $e) {
+        return false;
+    }
 }
 
 function cpe_agency_creds_save($pdo, $tenantId, $user, $pass)
@@ -1112,6 +1193,9 @@ function cpe_check_one($pdo, $config, $username, $ip, $onlineSince, $tenantId = 
     if ($onlineSince === '' || $onlineSince === null) {
         $onlineSince = $live['online_since'];
     }
+    if (!cpe_watch_is_on($pdo, $tid)) {
+        return false;
+    }
     $row = cpe_check_get($pdo, $tid, $username);
     if (!$row) {
         $row = array('kind' => 'ubnt', 'user_custom' => '', 'pass_custom' => '', 'tenant_id' => $tid);
@@ -1136,16 +1220,28 @@ function cpe_check_one($pdo, $config, $username, $ip, $onlineSince, $tenantId = 
             $upWarn = 1;
         }
     }
-    // بعد معالجة (ريبوت): إذا الفرق ما تفاقم أو تحسّن → اعتبره طبيعي
+    // بعد معالجة (ريبوت): الساعة الجاية تقارن النسبة مو الثواني.
+    // إذا بقت نفسها أو تحسّنت → اعتبره اتصلح وامسح التنبيه. إذا زادت النسبة يبقى.
     $fixGap = isset($row['fix_gap_sec']) && $row['fix_gap_sec'] !== null && $row['fix_gap_sec'] !== ''
         ? (int) $row['fix_gap_sec'] : null;
-    $hadFix = !empty($row['resolved_at']) && $fixGap !== null;
-    if ($upWarn === 1 && $hadFix && $gap !== null) {
-        if ($gap <= ($fixGap + 120)) {
-            // نفس الوقت أو أفضل → طبيعي
+    $fixRatio = isset($row['fix_ratio_bp']) && $row['fix_ratio_bp'] !== null && $row['fix_ratio_bp'] !== ''
+        ? (int) $row['fix_ratio_bp'] : null;
+    $ratioNow = ($devUp !== null && $userUp !== null) ? cpe_gap_ratio_bp($devUp, $userUp) : null;
+    $measured = ($devUp !== null && $userUp !== null);
+    $hadFix = !empty($row['resolved_at']) && ($fixRatio !== null || $fixGap !== null);
+    if ($upWarn === 1 && $hadFix && $measured) {
+        $sameOrBetter = false;
+        if ($fixRatio !== null && $ratioNow !== null) {
+            // تسامح 3 نقاط مئوية حتى فرق الساعة ما يرجع التنبيه
+            if ($ratioNow + 300 >= $fixRatio) {
+                $sameOrBetter = true;
+            }
+        } elseif ($fixGap !== null && $gap !== null && $gap <= ($fixGap + 120)) {
+            $sameOrBetter = true;
+        }
+        if ($sameOrBetter) {
             $upWarn = 0;
         }
-        // تفاقم → يبقى التحذير ويصفّر المعالجة أدناه
     }
     $eth = !empty($probe['ok']) ? (int) $probe['eth'] : 0;
     $linkWarn = ($eth === 10) ? 1 : 0;
@@ -1159,14 +1255,22 @@ function cpe_check_one($pdo, $config, $username, $ip, $onlineSince, $tenantId = 
         || (isset($row['eth_mbps']) && (int) $row['eth_mbps'] === 10)
     );
     $newBad = ($linkWarn === 1) || ($upWarn === 1) || ($ok !== 1);
-    // بعد الفحص: لا نبقي حالة «تمت معالجته» صفراء — إما تنبيه فعلي أو سليم
+    // بعد الفحص: لا نبقي حالة «تمت معالجته» — إما تنبيه فعلي أو سليم.
+    // إذا ما انقرت القراءة نخلي أساس النسبة للساعة الجاية.
     $resolvedAt = null;
     $keepFixGap = null;
+    $keepRatio = null;
+    if ($hadFix && !$measured) {
+        $resolvedAt = $row['resolved_at'];
+        $keepFixGap = $fixGap;
+        $keepRatio = $fixRatio;
+        $upWarn = !empty($row['uptime_warn']) ? 1 : $upWarn;
+    }
     try {
         $pdo->prepare(
             'INSERT INTO subscriber_cpe
-                (tenant_id, username, kind, user_custom, pass_custom, eth_mbps, dev_uptime, user_uptime, gap_sec, link_warn, uptime_warn, login_ok, last_error, resolved_at, fix_gap_sec, last_check_at, updated_at)
-             VALUES (:t, :u, :k, :cu, :p, :eth, :du, :uu, :gap, :lw, :uw, :ok, :err, :ra, :fg, NOW(), NOW())
+                (tenant_id, username, kind, user_custom, pass_custom, eth_mbps, dev_uptime, user_uptime, gap_sec, link_warn, uptime_warn, login_ok, last_error, resolved_at, fix_gap_sec, fix_ratio_bp, last_check_at, updated_at)
+             VALUES (:t, :u, :k, :cu, :p, :eth, :du, :uu, :gap, :lw, :uw, :ok, :err, :ra, :fg, :rb, NOW(), NOW())
              ON DUPLICATE KEY UPDATE
                 eth_mbps = VALUES(eth_mbps),
                 dev_uptime = VALUES(dev_uptime),
@@ -1178,6 +1282,7 @@ function cpe_check_one($pdo, $config, $username, $ip, $onlineSince, $tenantId = 
                 last_error = VALUES(last_error),
                 resolved_at = VALUES(resolved_at),
                 fix_gap_sec = VALUES(fix_gap_sec),
+                fix_ratio_bp = VALUES(fix_ratio_bp),
                 last_check_at = NOW(),
                 updated_at = NOW()'
         )->execute(array(
@@ -1196,6 +1301,7 @@ function cpe_check_one($pdo, $config, $username, $ip, $onlineSince, $tenantId = 
             ':err' => substr($err, 0, 80),
             ':ra' => $resolvedAt,
             ':fg' => $keepFixGap,
+            ':rb' => $keepRatio,
         ));
     } catch (Exception $e) {
     }
@@ -1225,6 +1331,7 @@ function cpe_check_candidates($pdo, $limit = 1, $force = false, $tenantId = 0, $
         return $pdo->query(
             'SELECT c.tenant_id, c.username, c.framed_ip, c.online_since, p.kind
              FROM sas_users_cache c
+             INNER JOIN tenants t ON t.id = c.tenant_id AND t.cpe_watch_on = 1 AND CHAR_LENGTH(t.cpe_http_pass) > 0
              LEFT JOIN subscriber_cpe p ON p.tenant_id = c.tenant_id AND p.username = c.username
              WHERE c.is_online = 1
                AND c.framed_ip IS NOT NULL AND c.framed_ip <> ""
@@ -1405,7 +1512,7 @@ function cpe_fix_gap_reboot($pdo, $config, $username, $tenantId = 0, $isEn = fal
     }
     try {
         $st = $pdo->prepare(
-            'SELECT c.tenant_id, c.username, c.framed_ip, p.gap_sec, p.kind, p.user_custom, p.pass_custom
+            'SELECT c.tenant_id, c.username, c.framed_ip, p.gap_sec, p.dev_uptime, p.user_uptime, p.kind, p.user_custom, p.pass_custom
              FROM sas_users_cache c
              LEFT JOIN subscriber_cpe p ON p.tenant_id = c.tenant_id AND p.username = c.username
              WHERE c.username = :u
@@ -1444,15 +1551,20 @@ function cpe_fix_gap_reboot($pdo, $config, $username, $tenantId = 0, $isEn = fal
         return array('ok' => false, 'error' => isset($reboot['error']) ? $reboot['error'] : 'reboot');
     }
     $gapNow = isset($row['gap_sec']) ? (int) $row['gap_sec'] : 0;
+    $ratioNow = cpe_gap_ratio_bp(
+        isset($row['dev_uptime']) ? $row['dev_uptime'] : 0,
+        isset($row['user_uptime']) ? $row['user_uptime'] : 0
+    );
     try {
         $pdo->prepare(
             'INSERT INTO subscriber_cpe
-                (tenant_id, username, kind, user_custom, pass_custom, uptime_warn, resolved_at, fix_gap_sec, updated_at)
-             VALUES (:t, :u, :k, :cu, :p, 0, NOW(), :fg, NOW())
+                (tenant_id, username, kind, user_custom, pass_custom, uptime_warn, resolved_at, fix_gap_sec, fix_ratio_bp, updated_at)
+             VALUES (:t, :u, :k, :cu, :p, 0, NOW(), :fg, :rb, NOW())
              ON DUPLICATE KEY UPDATE
                 uptime_warn = 0,
                 resolved_at = NOW(),
                 fix_gap_sec = VALUES(fix_gap_sec),
+                fix_ratio_bp = VALUES(fix_ratio_bp),
                 updated_at = NOW()'
         )->execute(array(
             ':t' => $tid,
@@ -1461,6 +1573,7 @@ function cpe_fix_gap_reboot($pdo, $config, $username, $tenantId = 0, $isEn = fal
             ':cu' => (string) $saved['user_custom'],
             ':p' => (string) $saved['pass_custom'],
             ':fg' => $gapNow,
+            ':rb' => $ratioNow,
         ));
     } catch (Exception $e) {
     }
@@ -1641,10 +1754,11 @@ function cpe_warn_map($pdo)
     cpe_check_ensure($pdo);
     $tid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 0;
     try {
-        $sql = 'SELECT p.username, p.eth_mbps, p.link_warn, p.uptime_warn, p.gap_sec, p.login_ok, p.last_error
+        $sql = 'SELECT p.username, p.eth_mbps, p.link_warn
              FROM subscriber_cpe p
              INNER JOIN sas_users_cache c ON c.tenant_id = p.tenant_id AND c.username = p.username
-             WHERE (p.link_warn = 1 OR p.uptime_warn = 1 OR p.login_ok = 0)';
+             INNER JOIN tenants t ON t.id = p.tenant_id AND t.cpe_watch_on = 1
+             WHERE (p.link_warn = 1 OR p.eth_mbps = 10)';
         if ($tid > 0) {
             $sql .= ' AND p.tenant_id = ' . $tid;
         }
@@ -1669,13 +1783,72 @@ function cpe_warn_html($username)
         return '';
     }
     $row = $map[$username];
-    $html = '';
-    if (!empty($row['link_warn'])) {
-        $html .= '<span title="إيثرنت 10M" style="display:inline-flex;margin-inline-start:6px;padding:1px 6px;border-radius:999px;background:#fee2e2;color:#b91c1c;font-size:11px;font-weight:800;">10M</span>';
+    if (empty($row['link_warn']) && (int) (isset($row['eth_mbps']) ? $row['eth_mbps'] : 0) !== 10) {
+        return '';
     }
-    if (!empty($row['uptime_warn'])) {
-        $html .= '<span title="فرق الأب تايم أكثر من 5 دقائق" style="display:inline-flex;margin-inline-start:6px;padding:1px 6px;border-radius:999px;background:#ffedd5;color:#c2410c;font-size:11px;font-weight:800;">Δ</span>';
+    return '<span title="السلك على 10M" style="display:inline-flex;margin-inline-start:6px;padding:1px 6px;border-radius:999px;background:#fee2e2;color:#b91c1c;font-size:11px;font-weight:800;">10M</span>';
+}
+
+function cpe_link_map($pdo)
+{
+    static $map = null;
+    if ($map !== null) {
+        return $map;
     }
+    $map = array();
+    if (!$pdo) {
+        return $map;
+    }
+    cpe_check_ensure($pdo);
+    $tid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 0;
+    try {
+        $sql = 'SELECT p.username, p.eth_mbps, p.link_warn, p.uptime_warn
+             FROM subscriber_cpe p
+             INNER JOIN sas_users_cache c ON c.tenant_id = p.tenant_id AND c.username = p.username
+             INNER JOIN tenants t ON t.id = p.tenant_id AND t.cpe_watch_on = 1
+             WHERE p.last_check_at IS NOT NULL';
+        if ($tid > 0) {
+            $sql .= ' AND p.tenant_id = ' . $tid;
+        }
+        $sql .= cpe_scope_sql('c');
+        $rows = $pdo->query($sql)->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($rows as $row) {
+            $map[(string) $row['username']] = $row;
+        }
+    } catch (Exception $e) {
+    }
+    return $map;
+}
+
+function cpe_eth_cell_html($username, $isEn = false)
+{
+    $username = (string) $username;
+    if (!isset($GLOBALS['pdo'])) {
+        return '—';
+    }
+    $map = cpe_link_map($GLOBALS['pdo']);
+    if (!isset($map[$username])) {
+        return '—';
+    }
+    $row = $map[$username];
+    $eth = isset($row['eth_mbps']) ? (int) $row['eth_mbps'] : 0;
+    $txt = $eth === 1000 ? '1G' : ($eth > 0 ? ($eth . 'M') : '—');
+    $is10 = ($eth === 10) || !empty($row['link_warn']);
+    $hasGap = !empty($row['uptime_warn']);
+    $html = '<span class="cpe-eth-cell"><span class="cpe-eth-num">' . e($txt) . '</span>';
+    if ($is10 || $hasGap) {
+        if ($is10 && $hasGap) {
+            $tip = $isEn ? '10M and uptime gap. Click to fix' : '10M وفرق ابتائم. اضغط للمعالجة';
+        } elseif ($is10) {
+            $tip = $isEn ? 'Cable at 10M. Click to fix' : 'السلك 10M. اضغط للمعالجة';
+        } else {
+            $tip = $isEn ? 'Uptime gap. Click to fix' : 'فرق الابتائم. اضغط للمعالجة';
+        }
+        $html .= '<button type="button" class="cpe-fix-dot" data-cpe-fix="' . e($username) . '"'
+            . ($is10 ? ' data-cpe-10="1"' : '')
+            . ' title="' . e($tip) . '" aria-label="' . e($tip) . '"></button>';
+    }
+    $html .= '</span>';
     return $html;
 }
 
