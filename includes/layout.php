@@ -2355,7 +2355,7 @@ body.nav-pending .nav-progress { display: block; }
     hideBar();
     var el = document.createElement('div');
     el.id = 'waLinkToast';
-    el.className = 'sas-toast sas-toast-error sas-toast-stay';
+    el.className = 'sas-toast sas-toast-error sas-toast-stay sas-toast-mid';
     el.setAttribute('role', 'status');
     var span = document.createElement('span');
     span.className = 'sas-toast-text';
@@ -2371,15 +2371,7 @@ body.nav-pending .nav-progress { display: block; }
     el.appendChild(span);
     el.appendChild(btn);
     document.body.appendChild(el);
-    el.style.setProperty('position', 'fixed', 'important');
-    el.style.setProperty('z-index', '100050', 'important');
-    el.style.setProperty('top', '50%', 'important');
-    el.style.setProperty('left', '50%', 'important');
-    el.style.setProperty('right', 'auto', 'important');
-    el.style.setProperty('bottom', 'auto', 'important');
-    el.style.setProperty('transform', 'translate(-50%, -50%)', 'important');
-    el.style.setProperty('width', 'min(420px, calc(100vw - 24px))', 'important');
-    el.style.setProperty('text-align', 'center', 'important');
+    if (window.placeCornerToast) window.placeCornerToast(el);
   }
   function clearWaToast() {
     var old = document.getElementById('waLinkToast');

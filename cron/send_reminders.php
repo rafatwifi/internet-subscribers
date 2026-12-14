@@ -127,7 +127,7 @@ try {
         device_watch_cron_slice($pdo, $config);
         require_once __DIR__ . '/../includes/cpe_check.php';
         require_once __DIR__ . '/../includes/devices.php';
-        cpe_check_slice($pdo, $config, 40);
+        cpe_check_slice($pdo, $config, 80);
         if (!defined('AUTO_ACTIVATE_EMBED')) {
             define('AUTO_ACTIVATE_EMBED', 1);
         }

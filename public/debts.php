@@ -69,6 +69,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $returnSid = isset($_POST['return_subscriber']) ? (int) $_POST['return_subscriber'] : 0;
 
     if ($action === 'pay' || $action === 'pay_all') {
+        ignore_user_abort(true);
+        if (function_exists('app_session_close')) {
+            app_session_close();
+        }
         $wantAjax = post('ajax') === '1'
             || (isset($_SERVER['HTTP_X_REQUESTED_WITH'])
                 && strtolower((string) $_SERVER['HTTP_X_REQUESTED_WITH']) === 'xmlhttprequest');
@@ -517,6 +521,15 @@ render_header(t('debts'), 'debts');
   font-weight: 800; cursor: pointer; box-shadow: none;
 }
 .debts-page .debts-acts { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.debt-pay-ring {
+  width: 16px; height: 16px; border-radius: 50%; flex: 0 0 auto;
+  background: conic-gradient(#2563eb, #93c5fd 40%, #e2e8f0 41%);
+  -webkit-mask: radial-gradient(farthest-side, transparent 58%, #000 59%);
+  mask: radial-gradient(farthest-side, transparent 58%, #000 59%);
+  animation: debtPaySpin .8s linear infinite;
+}
+@keyframes debtPaySpin { to { transform: rotate(360deg); } }
+tr.is-paying td { background: #f8fafc !important; }
 .debts-page .debts-payone,
 .debts-page .debts-payall-sm {
   height: 32px; padding: 0 12px; border-radius: 999px; font-weight: 800; font-size: 13px;
@@ -1161,7 +1174,7 @@ render_header(t('debts'), 'debts');
   var cancelBtn = document.getElementById('payFloatCancel');
   if (okBtn) {
     okBtn.addEventListener('click', function () {
-      if (!pending || !form || okBtn.getAttribute('data-busy') === '1') return;
+      if (!pending || !form) return;
       var payNow = pending.amount;
       if (partTog && partTog.checked) {
         payNow = parseFloat(partAmt && partAmt.value ? partAmt.value : '0') || 0;
@@ -1179,20 +1192,29 @@ render_header(t('debts'), 'debts');
       subEl.value = sub;
       amtIn.value = String(Math.round(payNow));
       waEl.value = (tog && tog.checked) ? '1' : '0';
-      okBtn.setAttribute('data-busy', '1');
-      // أغلق فوراً — بدون سبنر/انتظار؛ التسديد يمشي بالخلفية
       closePay();
+      var row = null;
+      if (mode === 'pay' && inv) {
+        row = document.querySelector('tbody tr[data-invoice="' + inv + '"]');
+      }
+      if (row && !row.querySelector('.debt-pay-ring')) {
+        row.classList.add('is-paying');
+        var ring = document.createElement('span');
+        ring.className = 'debt-pay-ring';
+        var host = row.querySelector('.debts-acts') || row.lastElementChild;
+        if (host) host.appendChild(ring);
+      }
       var body = new FormData(form);
       body.set('ajax', '1');
       fetch('debts.php', {
         method: 'POST',
         credentials: 'same-origin',
+        keepalive: true,
         headers: { 'X-Requested-With': 'XMLHttpRequest' },
         body: body
       }).then(function (r) {
         return r.json().catch(function () { return { ok: false, message: 'فشل التسديد' }; });
       }).then(function (d) {
-        okBtn.removeAttribute('data-busy');
         var msg = (d && d.message) ? d.message : (d && d.ok ? 'تم التسديد' : 'فشل التسديد');
         if (window.showCornerToast) {
           window.showCornerToast(msg, (d && d.ok) ? 'ok' : 'error');
@@ -1217,7 +1239,6 @@ render_header(t('debts'), 'debts');
           } catch (eRm) {}
         }
       }).catch(function () {
-        okBtn.removeAttribute('data-busy');
         if (window.showCornerToast) {
           window.showCornerToast(<?php echo json_encode($lang === 'en' ? 'Network error' : 'فشل الاتصال'); ?>, 'error');
         }

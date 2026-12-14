@@ -1846,10 +1846,9 @@ function cpe_link_map($pdo)
     cpe_check_ensure($pdo);
     $tid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 0;
     try {
-        $sql = 'SELECT p.username, p.eth_mbps, p.eth_had_10, p.link_warn, p.uptime_warn
+        $sql = 'SELECT p.username, p.eth_mbps, p.eth_had_10, p.link_warn, p.uptime_warn, p.login_ok, p.last_error
              FROM subscriber_cpe p
              INNER JOIN sas_users_cache c ON c.tenant_id = p.tenant_id AND c.username = p.username
-             INNER JOIN tenants t ON t.id = p.tenant_id AND t.cpe_watch_on = 1
              WHERE p.last_check_at IS NOT NULL';
         if ($tid > 0) {
             $sql .= ' AND p.tenant_id = ' . $tid;
@@ -1879,10 +1878,14 @@ function cpe_eth_cell_html($username, $isEn = false)
     $txt = $eth === 1000 ? '1G' : ($eth > 0 ? ($eth . 'M') : '—');
     $recovered = ($eth > 0 && $eth !== 10 && !empty($row['eth_had_10']));
     $tone = ($eth === 10) ? ' is-10' : ($recovered ? ' is-back' : '');
+    $authFail = ($eth <= 0 && isset($row['login_ok']) && (string) $row['login_ok'] === '0'
+        && isset($row['last_error']) && (string) $row['last_error'] === 'auth');
     $is10 = ($eth === 10) || !empty($row['link_warn']);
     $hasGap = !empty($row['uptime_warn']);
     $tipSpeed = '';
-    if ($recovered) {
+    if ($authFail) {
+        $tipSpeed = $isEn ? 'Radio rejected the shared password' : 'الراديو رفض الباسورد الموحد';
+    } elseif ($recovered) {
         $tipSpeed = $isEn ? 'Was 10M, then returned to normal' : 'كانت 10 ورجعت طبيعي';
     }
     $html = '<span class="cpe-eth-cell"><span class="cpe-eth-num' . $tone . '"'

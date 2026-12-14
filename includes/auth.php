@@ -1317,6 +1317,40 @@ function impersonation_real_admin_id()
  * فلترة كاش الساس حسب وكيل SAS المرتبط بالمستخدم الحالي.
  * الأدمن/المشرف يشوف الكل. الوكيل يشوف يوزرات parent_id = sas_manager_id.
  */
+/**
+ * وكالة جديدة قد تنطابق بالاسم مع وكيل آخر (مثلاً Saif مع wifi@saif).
+ * إذا أب ذلك الوكيل ما عنده مشتركين بهالكاش، لا نخفي يوزرات حساب الساس تبع الوكالة.
+ * parent = القيد صحيح، tenant = اعرض كاش الوكالة، none = لا يوزرات.
+ */
+function sas_leaf_scope_fit($pdo, $mid)
+{
+    $mid = (int) $mid;
+    if ($mid <= 0 || !$pdo) {
+        return 'none';
+    }
+    $tid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 1;
+    try {
+        $st = $pdo->prepare(
+            'SELECT SUM(parent_id = :p) AS hit, COUNT(*) AS n
+             FROM sas_users_cache
+             WHERE tenant_id = :t AND (sas_missing = 0 OR sas_missing IS NULL)'
+        );
+        $st->execute(array(':p' => $mid, ':t' => $tid));
+        $row = $st->fetch(PDO::FETCH_ASSOC);
+        $hit = ($row && isset($row['hit'])) ? (int) $row['hit'] : 0;
+        $n = ($row && isset($row['n'])) ? (int) $row['n'] : 0;
+        if ($hit > 0) {
+            return 'parent';
+        }
+        if ($n > 0) {
+            return 'tenant';
+        }
+    } catch (Exception $e) {
+        return 'parent';
+    }
+    return 'none';
+}
+
 function sas_agent_scope_sql($alias = 'c', $forSearch = false)
 {
     $a = preg_replace('/[^a-zA-Z0-9_]/', '', (string) $alias);
@@ -1354,8 +1388,12 @@ function sas_agent_scope_sql($alias = 'c', $forSearch = false)
         global $pdo;
         if ($pdo && function_exists('account_viewer_is_leaf_child') && account_viewer_is_leaf_child($pdo)) {
             $mid = function_exists('account_viewer_sas_scope_id') ? (int) account_viewer_sas_scope_id($pdo) : 0;
-            if ($mid > 0) {
-                return $tenantSql . ' AND ' . $a . '.parent_id = ' . $mid;
+            $fit = function_exists('sas_leaf_scope_fit') ? sas_leaf_scope_fit($pdo, $mid) : ($mid > 0 ? 'parent' : 'none');
+            if ($fit === 'parent') {
+                return $tenantSql . ' AND ' . $a . '.parent_id = ' . (int) $mid;
+            }
+            if ($fit === 'tenant') {
+                return $tenantSql;
             }
             return $tenantSql . ' AND 1=0';
         }

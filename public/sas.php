@@ -4421,8 +4421,9 @@ html.sas-ln-off .sas-radius-page #subsTable .sas-fn-rest,
 .sas-radius-page #subsTable td.col-eth {
   white-space: nowrap;
   text-align: center !important;
-  width: 92px !important;
-  min-width: 92px !important;
+  width: 52px !important;
+  min-width: 52px !important;
+  max-width: 64px !important;
   padding: 4px 4px !important;
   font-size: 11px;
   font-weight: 800;
@@ -4483,14 +4484,16 @@ html.sas-ln-off .sas-radius-page #subsTable .sas-fn-rest,
   vertical-align: middle;
 }
 .sas-radius-page #subsTable .sub-act-spin {
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   box-sizing: border-box;
   border-radius: 50%;
-  border: 2px solid #dbe4ee;
-  border-top-color: #0f766e;
-  animation: subActSpin .7s linear infinite;
+  background: conic-gradient(from 20deg, #38bdf8, #22c55e 55%, #e2e8f0 56% 100%);
+  -webkit-mask: radial-gradient(farthest-side, transparent 58%, #000 59%);
+  mask: radial-gradient(farthest-side, transparent 58%, #000 59%);
+  animation: subActSpin .85s linear infinite;
   flex: 0 0 auto;
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, .12);
 }
 .sas-radius-page #subsTable .sub-act-check {
   width: 18px;
@@ -5108,7 +5111,7 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
                 <th class="status-cell col-status" title="<?php echo e($lang === 'en' ? 'Status' : 'الحالة'); ?>"><span class="status-col-ico" aria-hidden="true"><svg viewBox="0 0 16 16" focusable="false"><circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="8" cy="8" r="3.4" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="8" cy="8" r="1.35" fill="currentColor"/></svg></span><span class="sr-only"><?php echo e($lang === 'en' ? 'Status' : 'الحالة'); ?></span></th>
                 <th class="col-ping" title="<?php echo e($lang === 'en' ? 'Ping while online, last connection while offline' : 'البنك للمتصل، وآخر اتصال للفاصل'); ?>">ms</th>
                 <th class="col-uptime" title="<?php echo e($lang === 'en' ? 'Uptime since connect' : 'مدة الاتصال'); ?>"><?php echo sas_sort_link('uptime', $lang === 'en' ? 'Up' : 'ابتايم', $sortKey, $sortDir, $q, $perPageRaw, $subFilter); ?></th>
-                <th class="col-eth" title="<?php echo e($lang === 'en' ? 'Ethernet speed' : 'سرعة الإيثرنت'); ?>"><?php echo sas_sort_link('eth', $lang === 'en' ? 'Ethernet' : 'سرعة الإيثرنت', $sortKey, $sortDir, $q, $perPageRaw, $subFilter); ?></th>
+                <th class="col-eth" title="<?php echo e($lang === 'en' ? 'Ethernet speed' : 'سرعة الإيثرنت'); ?>"><?php echo sas_sort_link('eth', 'Eth', $sortKey, $sortDir, $q, $perPageRaw, $subFilter); ?></th>
                 <th class="col-user"><?php echo sas_sort_link('username', $lang === 'en' ? 'Username' : 'اسم الدخول', $sortKey, $sortDir, $q, $perPageRaw, $subFilter); ?></th>
                 <th class="col-ip"><?php echo sas_sort_link('ip', 'IP Address', $sortKey, $sortDir, $q, $perPageRaw, $subFilter); ?></th>
                 <th class="col-mac" title="<?php echo e($lang === 'en' ? 'MAC while online, last MAC while offline' : 'الماك للمتصل، وآخر ماك للفاصل'); ?>">MAC</th>
@@ -5297,7 +5300,7 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
     </div>
     <div class="cols-check ops-item" data-col-row="eth">
         <span class="cols-handle" draggable="true" title="<?php echo e($lang === 'en' ? 'Drag to reorder' : 'اسحب للترتيب'); ?>">⋮⋮</span>
-        <label><input type="checkbox" data-col="eth" checked><?php echo e($lang === 'en' ? 'Ethernet speed' : 'سرعة الإيثرنت'); ?></label>
+        <label><input type="checkbox" data-col="eth" checked>Eth</label>
         <button type="button" class="cols-shift" data-dir="-1" aria-label="up">▲</button>
         <button type="button" class="cols-shift" data-dir="1" aria-label="down">▼</button>
     </div>
@@ -8491,21 +8494,42 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
         return;
       }
       if (err) err.textContent = '';
+      var idleLabel = profSubmit.textContent;
       profSubmit.disabled = true;
+      profSubmit.setAttribute('aria-busy', 'true');
+      profSubmit.textContent = <?php echo json_encode($lang === 'en' ? 'Saving…' : 'جاري التغيير…'); ?>;
       postSas('sas_change_profile', {
         id: actUser.id,
         profile_id: sel.value,
         profile_name: sel.selectedOptions[0] ? sel.selectedOptions[0].textContent : ''
       }).then(function (d) {
-        profSubmit.disabled = false;
         if (!d || !d.ok) {
+          profSubmit.disabled = false;
+          profSubmit.removeAttribute('aria-busy');
+          profSubmit.textContent = idleLabel;
           if (err) err.textContent = (d && d.message) || <?php echo json_encode($lang === 'en' ? 'Update failed' : 'فشل التغيير'); ?>;
+          if (window.showCornerToast) {
+            window.showCornerToast((d && d.message) || <?php echo json_encode($lang === 'en' ? 'Update failed' : 'فشل التغيير'); ?>, 'error');
+          }
           return;
         }
-        window.location.reload();
+        if (window.showCornerToast) {
+          window.showCornerToast(<?php echo json_encode($lang === 'en' ? 'Package changed' : 'تم تغيير الباقة'); ?>, 'success');
+        }
+        var pkgName = sel.selectedOptions[0] ? sel.selectedOptions[0].textContent : '';
+        var row = actUser && actUser.id ? document.querySelector('tr[data-id="' + String(actUser.id).replace(/"/g, '') + '"] .sas-pkg-open') : null;
+        if (row && pkgName) row.textContent = pkgName;
+        var closeBtn = document.getElementById('sasProfClose');
+        if (closeBtn) closeBtn.click();
+        setTimeout(function () { window.location.reload(); }, 700);
       }).catch(function () {
         profSubmit.disabled = false;
+        profSubmit.removeAttribute('aria-busy');
+        profSubmit.textContent = idleLabel;
         if (err) err.textContent = <?php echo json_encode($lang === 'en' ? 'Network error' : 'فشل الاتصال'); ?>;
+        if (window.showCornerToast) {
+          window.showCornerToast(<?php echo json_encode($lang === 'en' ? 'Network error' : 'فشل الاتصال'); ?>, 'error');
+        }
       });
     });
   }
@@ -10084,6 +10108,50 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
     }
   })();
 
+  function paintEthCell(tr, row) {
+    var cell = tr ? tr.querySelector('.col-eth') : null;
+    if (!cell || !row) return;
+    var txt = row.eth_txt || '';
+    if (!txt || txt === '—' || txt === '-') return;
+    var tone = row.eth_tone === '10' ? ' is-10' : (row.eth_tone === 'back' ? ' is-back' : '');
+    cell.innerHTML = '<span class="cpe-eth-cell"><span class="cpe-eth-num' + tone + '">' + txt + '</span></span>';
+  }
+  function fillMissingEth() {
+    if (!tbody) return;
+    var rows = tbody.querySelectorAll('tr[data-online="1"]');
+    var queue = [];
+    for (var i = 0; i < rows.length; i++) {
+      var cell = rows[i].querySelector('.col-eth');
+      if (!cell) continue;
+      var t = String(cell.textContent || '').replace(/\s/g, '');
+      if (t !== '—' && t !== '-' && t !== '') continue;
+      var u = rows[i].getAttribute('data-username') || '';
+      if (u) queue.push(u);
+    }
+    var flying = 0;
+    function pump() {
+      while (flying < 3 && queue.length) {
+        (function (user) {
+          flying++;
+          var fd = new FormData();
+          fd.set('csrf', csrf);
+          fd.set('action', 'scan_one');
+          fd.set('ajax', '1');
+          fd.set('username', user);
+          fetch('cpe_watch.php', { method: 'POST', body: fd, credentials: 'same-origin' })
+            .then(function (r) { return r.json(); })
+            .then(function (j) {
+              flying--;
+              if (j && j.row) paintEthCell(rowByUser(user), j.row);
+              pump();
+            })
+            .catch(function () { flying--; pump(); });
+        })(queue.shift());
+      }
+    }
+    pump();
+  }
+  setTimeout(fillMissingEth, 800);
   setTimeout(function () { loadProfiles(); }, 8000);
   setInterval(function () {
     softRefreshCards(true).then(function () { refreshActCardsIfOpen(); });

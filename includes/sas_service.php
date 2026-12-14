@@ -337,12 +337,15 @@ function sas_ensure_user($api, $config, $subscriberRow, $profileId)
         return array(false, 'SAS: اربط بروفايل الباقة من الإعدادات أولاً', null, $username);
     }
 
+    $createParent = function_exists('sas_resolve_create_parent')
+        ? sas_resolve_create_parent($api, $config, 0)
+        : (int) $s['parent_id'];
     $createPayload = array(
         'username' => $username,
         'password' => $password,
         'confirm_password' => $password,
         'profile_id' => $profileId,
-        'parent_id' => $s['parent_id'],
+        'parent_id' => $createParent,
         'firstname' => $first,
         'lastname' => $last,
         'phone' => format_phone_display(isset($subscriberRow['phone']) ? $subscriberRow['phone'] : ''),
@@ -1704,6 +1707,61 @@ function sas_manager_reward_points($config, $pdo = null)
  * محاولة جلب Parent ID من حساب دخول الساس الحالي
  * @return int 0 إذا تعذّر
  */
+function sas_resolve_create_parent($api, $config, $requested)
+{
+    $requested = (int) $requested;
+    if ($requested > 1) {
+        return $requested;
+    }
+    if ($api && method_exists($api, 'loggedManagerId')) {
+        $own = (int) $api->loggedManagerId();
+        if ($own > 1) {
+            return $own;
+        }
+    }
+    if (function_exists('sas_config')) {
+        $sc = sas_config($config);
+        $saved = isset($sc['parent_id']) ? (int) $sc['parent_id'] : 0;
+        if ($saved > 1) {
+            return $saved;
+        }
+    }
+    return $requested > 0 ? $requested : 0;
+}
+
+function sas_store_parent_if_blank($pdo, $config, $parentId)
+{
+    $parentId = (int) $parentId;
+    if ($parentId <= 1 || !$pdo) {
+        return;
+    }
+    $tid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 0;
+    if ($tid <= 0) {
+        return;
+    }
+    $user = '';
+    if (function_exists('sas_config')) {
+        $sc = sas_config($config);
+        $user = isset($sc['username']) ? trim((string) $sc['username']) : '';
+    }
+    try {
+        if ($user !== '') {
+            $pdo->prepare(
+                'UPDATE tenant_sas_accounts
+                 SET sas_parent_id = :p
+                 WHERE tenant_id = :t AND sas_username = :u
+                   AND (sas_parent_id IS NULL OR sas_parent_id <= 1)'
+            )->execute(array(':p' => $parentId, ':t' => $tid, ':u' => $user));
+        }
+        $pdo->prepare(
+            'UPDATE tenants
+             SET sas_parent_id = :p
+             WHERE id = :t AND (sas_parent_id IS NULL OR sas_parent_id <= 1)'
+        )->execute(array(':p' => $parentId, ':t' => $tid));
+    } catch (Exception $e) {
+    }
+}
+
 function sas_detect_parent_id($config)
 {
     if (!function_exists('sas_is_ready') || !sas_is_ready($config) || !class_exists('SASConnector')) {
@@ -1713,6 +1771,12 @@ function sas_detect_parent_id($config)
         $api = function_exists('sas_make_connector') ? sas_make_connector($config) : null;
         if (!$api || !$api->login()) {
             return 0;
+        }
+        if (method_exists($api, 'loggedManagerId')) {
+            $own = (int) $api->loggedManagerId();
+            if ($own > 1) {
+                return $own;
+            }
         }
         $login = method_exists($api, 'getLoginUser') ? $api->getLoginUser() : null;
         if (is_array($login)) {

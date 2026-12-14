@@ -470,11 +470,48 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     }
     if ($isNew || $action === 'sas_create') {
-        list($ok, $msg, $extra) = sas_write_user($pdo, $config, 'sas_create', '', $fields);
-        flash($ok ? 'success' : 'error', $msg);
-        if ($ok && !empty($extra['username'])) {
-            redirect(sas_user_url($extra['username']));
+        if (trim((string) $fields['confirm_password']) === '') {
+            $fields['confirm_password'] = $fields['password'];
         }
+        list($ok, $msg, $extra) = sas_write_user($pdo, $config, 'sas_create', '', $fields);
+        if ($ok && !empty($extra['username'])) {
+            $made = (string) $extra['username'];
+            $madeTid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 1;
+            if ($madeTid <= 0) {
+                $madeTid = 1;
+            }
+            if (function_exists('cpe_check_save_setup')) {
+                $linkKind = function_exists('cpe_check_kind') ? cpe_check_kind(post('link_kind', 'ubnt')) : 'ubnt';
+                cpe_check_save_setup($pdo, $madeTid, $made, $linkKind, (string) post('cpe_pass', ''), (string) post('cpe_user', ''));
+            }
+            if (function_exists('rental_system_is_on') && rental_system_is_on()
+                && post('rental_on') === '1' && function_exists('sas_save_user_rental')
+            ) {
+                sas_save_user_rental($pdo, $config, $made, true, (string) post('rental_device_id', ''));
+            }
+            flash('success', $msg !== '' ? $msg : ($isEn ? 'Account created' : 'تم إنشاء الحساب'));
+            redirect(sas_user_url($made));
+        }
+        $failStep = 'user';
+        $failMsg = (string) $msg;
+        if (preg_match('/هاتف|phone/i', $failMsg)) {
+            $failStep = 'phone';
+        } elseif (preg_match('/بروفايل|profile|اشتراك/i', $failMsg)) {
+            $failStep = 'pkg';
+        } elseif (preg_match('/باسورد|password/i', $failMsg) && !preg_match('/يوزر|username|مكرر|exist|already/i', $failMsg)) {
+            $failStep = 'pass';
+        } elseif (preg_match('/^اسم|الاسم مطلوب/u', $failMsg)) {
+            $failStep = 'name';
+        }
+        $_SESSION['su_new_step'] = $failStep;
+        $_SESSION['su_new_keep'] = array(
+            'firstname' => (string) $fields['firstname'],
+            'phone' => (string) $fields['phone'],
+            'username' => (string) $fields['username'],
+            'profile_id' => (string) $fields['profile_id'],
+            'parent_id' => (string) $fields['parent_id'],
+        );
+        flash('error', $msg);
         redirect('sas_user.php?new=1');
     }
     list($ok, $msg, $extra) = sas_write_user($pdo, $config, 'sas_update_info', $username, $fields);
@@ -1326,6 +1363,30 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
 .sas-switch input:checked + span { background: #16a34a; }
 .sas-switch input:checked + span:before { transform: translateX(22px); }
 .sas-form-actions { margin-top: 14px; display: flex; gap: 8px; flex-wrap: wrap; }
+.su-wiz { position: relative; overflow: hidden; }
+.su-wiz-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 12px; }
+.su-wiz-dots { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.su-wiz-dots i { width: 9px; height: 9px; border-radius: 50%; background: #e2e8f0; display: block; }
+.su-wiz-dots i.is-on { background: #2563eb; transform: scale(1.25); }
+.su-wiz-dots i.is-done { background: #86efac; }
+.su-wiz-step { display: none; }
+.su-wiz-step.is-on { display: block; animation: suWizIn .28s ease; }
+.su-wiz-step h3 { margin: 0 0 6px; }
+.su-wiz-step p { margin: 0 0 10px; color: #64748b; font-weight: 700; font-size: 13px; }
+.su-wiz-step input, .su-wiz-step select { width: 100%; box-sizing: border-box; min-height: 46px; }
+.su-wiz-step.is-bad input, .su-wiz-step.is-bad select { border-color: #dc2626; box-shadow: 0 0 0 3px rgba(220,38,38,.15); }
+.su-wiz .setup-switch { display: flex; align-items: center; gap: 8px; font-weight: 800; margin: 8px 0; }
+.su-wiz-nav { display: flex; gap: 8px; margin-top: 14px; }
+.su-wiz-nav .btn { flex: 1; min-height: 44px; }
+.su-wiz-busy {
+  position: absolute; inset: 0; z-index: 3; background: rgba(255,255,255,.92);
+  display: flex; align-items: center; justify-content: center; font-weight: 800;
+}
+.su-wiz-busy[hidden] { display: none !important; }
+@keyframes suWizIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@media (max-width: 640px) {
+  .su-wiz-nav { flex-direction: column-reverse; }
+}
 .sas-more-btn { background: none; border: 0; color: #1d4ed8; font: inherit; font-weight: 800; cursor: pointer; padding: 0; margin: 0 0 10px; }
 .sas-more-box.hidden { display: none; }
 #sasSessionsNote { font-size: 13px; color: #475569; font-weight: 700; margin: 0 0 8px; }
@@ -1963,7 +2024,232 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
     <?php endif; ?>
 </section>
 <?php endif; ?>
-<section class="su-card su-panel" id="su-edit"<?php echo $isNew ? '' : ' hidden'; ?>>
+<?php if ($isNew):
+    $wizKeep = (!empty($_SESSION['su_new_keep']) && is_array($_SESSION['su_new_keep'])) ? $_SESSION['su_new_keep'] : array();
+    $wizOpen = !empty($_SESSION['su_new_step']) ? (string) $_SESSION['su_new_step'] : '';
+    unset($_SESSION['su_new_keep'], $_SESSION['su_new_step']);
+    $wizName = isset($wizKeep['firstname']) ? (string) $wizKeep['firstname'] : '';
+    $wizPhone = isset($wizKeep['phone']) ? (string) $wizKeep['phone'] : '';
+    $wizUser = isset($wizKeep['username']) ? (string) $wizKeep['username'] : '';
+    $wizProf = isset($wizKeep['profile_id']) ? (string) $wizKeep['profile_id'] : '';
+    $wizParent = isset($wizKeep['parent_id']) ? (string) $wizKeep['parent_id'] : '';
+    $wizRentOn = function_exists('rental_system_is_on') && rental_system_is_on(isset($settingsRental) ? $settingsRental : null);
+    $wizCpeUser = 'ubnt';
+    $wizCpePass = '';
+    $wizTid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 1;
+    if ($wizTid <= 0) {
+        $wizTid = 1;
+    }
+    if (function_exists('cpe_agency_creds')) {
+        list($wizCpeUser, $wizCpePass) = cpe_agency_creds($pdo, $wizTid, isset($config) ? $config : null);
+    }
+?>
+<section class="su-card su-panel" id="su-edit">
+    <form class="su-wiz" id="suNewForm" method="post" data-open="<?php echo e($wizOpen); ?>">
+        <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
+        <input type="hidden" name="action" value="sas_create">
+        <input type="hidden" name="enabled" value="1">
+        <input type="hidden" name="confirm_password" id="suWizConfirm" value="">
+        <div class="su-wiz-top">
+            <b><?php echo e($isEn ? 'New subscriber' : 'مشترك جديد'); ?></b>
+            <div class="su-wiz-dots" id="suWizDots"></div>
+        </div>
+        <?php if (!empty($needCompanyPick)): ?>
+        <section class="su-wiz-step" data-step="co">
+            <h3><?php echo e($isEn ? 'Company' : 'الشركة'); ?></h3>
+            <select name="account_id" id="sasCompanySelect" required>
+                <option value=""><?php echo e($isEn ? 'Select company…' : 'اختار الشركة…'); ?></option>
+                <?php foreach ($companyPickOptions as $coOpt): ?>
+                    <option value="<?php echo (int) $coOpt['account_id']; ?>" data-company="<?php echo (int) $coOpt['company_id']; ?>"><?php echo e($coOpt['name']); ?></option>
+                <?php endforeach; ?>
+            </select>
+            <input type="hidden" name="company_id" id="sasCompanyIdHidden" value="">
+        </section>
+        <?php elseif (count($companyPickOptions) === 1): ?>
+            <input type="hidden" name="account_id" value="<?php echo (int) $companyPickOptions[0]['account_id']; ?>">
+            <input type="hidden" name="company_id" value="<?php echo (int) $companyPickOptions[0]['company_id']; ?>">
+        <?php endif; ?>
+        <section class="su-wiz-step" data-step="name">
+            <h3><?php echo e($isEn ? 'Subscriber name' : 'اسم المشترك'); ?></h3>
+            <p><?php echo e($isEn ? 'How should we call them?' : 'شلون ننادي المشترك؟'); ?></p>
+            <input name="firstname" id="suWizName" value="<?php echo e($wizName); ?>" autocomplete="name">
+        </section>
+        <section class="su-wiz-step" data-step="phone">
+            <h3><?php echo e($isEn ? 'Phone' : 'رقم الهاتف'); ?></h3>
+            <p><?php echo e($isEn ? 'We check WhatsApp after 11 digits.' : 'بعد 11 رقم نتحقق من واتساب، وإذا موجود يصير أخضر.'); ?></p>
+            <div class="su-phone" id="suPhoneBox">
+                <input name="phone" type="tel" inputmode="tel" maxlength="24" autocomplete="tel" value="<?php echo e($wizPhone); ?>">
+                <span class="su-phone-wa" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M20.5 11.5A8.5 8.5 0 0 1 7.1 18.6L3.5 20.5l1.9-3.5A8.5 8.5 0 1 1 20.5 11.5zm-8.5 7a6.9 6.9 0 0 0 3.5-.9l.3-.2 2.1.6-.6-2 .2-.3a6.9 6.9 0 1 0-5.5 2.8z"/></svg></span>
+            </div>
+            <span class="su-phone-note" id="suPhoneNote"></span>
+        </section>
+        <section class="su-wiz-step" data-step="user">
+            <h3><?php echo e($isEn ? 'Username' : 'اسم الدخول'); ?></h3>
+            <input class="ltr" name="username" id="suWizUser" value="<?php echo e($wizUser); ?>" autocomplete="off" dir="ltr">
+        </section>
+        <section class="su-wiz-step" data-step="pass">
+            <h3><?php echo e($isEn ? 'Password' : 'باسورد الدخول'); ?></h3>
+            <input class="ltr" type="password" name="password" id="suWizPass" autocomplete="new-password" dir="ltr">
+        </section>
+        <section class="su-wiz-step" data-step="pkg">
+            <h3><?php echo e($isEn ? 'Package' : 'نوع الاشتراك'); ?></h3>
+            <select name="profile_id" id="sasProfileSelect">
+                <option value=""><?php echo e($isEn ? 'Select…' : 'اختر…'); ?></option>
+                <?php foreach ($profiles as $pr): ?>
+                    <?php $prVal = isset($pr['id']) ? (string) $pr['id'] : ''; ?>
+                    <option value="<?php echo e($prVal); ?>"<?php echo ($prVal !== '' && $prVal === $wizProf) ? ' selected' : ''; ?>><?php echo e($pr['name']); ?></option>
+                <?php endforeach; ?>
+            </select>
+            <?php if (!empty($showParentPick)): ?>
+            <label style="display:block;margin-top:10px"><?php echo e($isEn ? 'Belongs to' : 'تابع الى'); ?></label>
+            <select name="parent_id" id="sasParentSelect">
+                <option value=""><?php echo e($isEn ? 'Select…' : 'اختر…'); ?></option>
+                <?php foreach ($managers as $mn): ?>
+                    <?php $mnVal = isset($mn['id']) ? (string) $mn['id'] : ''; ?>
+                    <option value="<?php echo e($mnVal); ?>"<?php echo ($mnVal !== '' && $mnVal === $wizParent) ? ' selected' : ''; ?>><?php echo e($mn['name']); ?></option>
+                <?php endforeach; ?>
+            </select>
+            <?php endif; ?>
+        </section>
+        <?php if ($wizRentOn): ?>
+        <section class="su-wiz-step" data-step="rent">
+            <h3><?php echo e($isEn ? 'Rental' : 'الإيجار'); ?></h3>
+            <p><?php echo e($isEn ? 'Optional. Turn it on if this subscriber rents a device.' : 'اختياري. فعّله إذا المشترك عنده جهاز إيجار.'); ?></p>
+            <label class="setup-switch"><input type="checkbox" name="rental_on" value="1" id="suWizRent"><span><?php echo e($isEn ? 'Enable rental' : 'تفعيل الإيجار'); ?></span></label>
+            <div id="suWizRentBox" hidden>
+                <select name="rental_device_id">
+                    <option value=""><?php echo e($isEn ? 'Choose device…' : 'اختر الجهاز…'); ?></option>
+                    <?php foreach ($rentalDevices as $d): ?>
+                        <option value="<?php echo e($d['id']); ?>"><?php echo e($d['name']); ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+        </section>
+        <?php endif; ?>
+        <section class="su-wiz-step" data-step="link">
+            <h3><?php echo e($isEn ? 'Connection' : 'نوع الاتصال'); ?></h3>
+            <p><?php echo e($isEn ? 'Default is a Nano radio.' : 'الافتراضي برج نانو.'); ?></p>
+            <select name="link_kind" id="suWizKind">
+                <option value="ubnt" selected><?php echo e($isEn ? 'Nano tower' : 'برج نانو'); ?></option>
+                <option value="tplink">TP-Link</option>
+                <option value="tenda">Tenda</option>
+            </select>
+        </section>
+        <section class="su-wiz-step" data-step="radio">
+            <h3><?php echo e($isEn ? 'Radio login' : 'يوزر وباسورد النانو'); ?></h3>
+            <p><?php echo e($isEn ? 'Filled from the saved agency login.' : 'ينزل من بيانات الدخول المحفوظة للوكالة.'); ?></p>
+            <label><?php echo e($isEn ? 'User' : 'اليوزر'); ?></label>
+            <input class="ltr" name="cpe_user" value="<?php echo e($wizCpeUser); ?>" autocomplete="off" dir="ltr">
+            <label style="display:block;margin-top:10px"><?php echo e($isEn ? 'Password' : 'الباسورد'); ?></label>
+            <input class="ltr" name="cpe_pass" value="<?php echo e($wizCpePass); ?>" autocomplete="off" dir="ltr">
+        </section>
+        <div class="su-wiz-nav">
+            <button type="button" class="btn ghost" id="suWizPrev" hidden><?php echo e($isEn ? 'Back' : 'رجوع'); ?></button>
+            <button type="button" class="btn" id="suWizNext"><?php echo e($isEn ? 'Next' : 'التالي'); ?></button>
+        </div>
+        <div class="su-wiz-busy" id="suWizBusy" hidden><?php echo e($isEn ? 'Creating the subscriber…' : 'جاري إنشاء المشترك…'); ?></div>
+    </form>
+</section>
+<script>
+(function () {
+  var form = document.getElementById('suNewForm');
+  if (!form) return;
+  var steps = Array.prototype.slice.call(form.querySelectorAll('.su-wiz-step'));
+  var dotsBox = document.getElementById('suWizDots');
+  var prev = document.getElementById('suWizPrev');
+  var next = document.getElementById('suWizNext');
+  var busy = document.getElementById('suWizBusy');
+  var i = 0;
+  var open = form.getAttribute('data-open') || '';
+  steps.forEach(function (st, idx) {
+    var dot = document.createElement('i');
+    dotsBox.appendChild(dot);
+    if (open && st.getAttribute('data-step') === open) i = idx;
+  });
+  var rent = document.getElementById('suWizRent');
+  var rentBox = document.getElementById('suWizRentBox');
+  if (rent && rentBox) {
+    rent.addEventListener('change', function () { rentBox.hidden = !rent.checked; });
+  }
+  function paint() {
+    steps.forEach(function (st, idx) { st.classList.toggle('is-on', idx === i); });
+    var dots = dotsBox.querySelectorAll('i');
+    for (var d = 0; d < dots.length; d++) {
+      dots[d].className = d < i ? 'is-done' : (d === i ? 'is-on' : '');
+    }
+    if (prev) prev.hidden = i === 0;
+    if (next) next.textContent = i === steps.length - 1
+      ? <?php echo json_encode($isEn ? 'Create' : 'إنشاء'); ?>
+      : <?php echo json_encode($isEn ? 'Next' : 'التالي'); ?>;
+  }
+  function phone11(raw) {
+    var d = String(raw || '').replace(/\D/g, '');
+    if (d.indexOf('00964') === 0) d = d.slice(2);
+    if (d.indexOf('964') === 0 && d.length >= 12) d = '0' + d.slice(3);
+    if (d.charAt(0) === '7' && d.length === 10) d = '0' + d;
+    return d.slice(0, 11);
+  }
+  function stepOk() {
+    var st = steps[i];
+    if (!st) return true;
+    st.classList.remove('is-bad');
+    var key = st.getAttribute('data-step');
+    var bad = false;
+    if (key === 'name') {
+      var n = document.getElementById('suWizName');
+      bad = !n || !String(n.value || '').replace(/\s/g, '');
+      if (bad && n) n.focus();
+    } else if (key === 'phone') {
+      var p = st.querySelector('input[name="phone"]');
+      bad = phone11(p ? p.value : '').length !== 11;
+      if (bad && p) p.focus();
+    } else if (key === 'user') {
+      var u = document.getElementById('suWizUser');
+      bad = !u || !String(u.value || '').replace(/\s/g, '');
+      if (bad && u) u.focus();
+    } else if (key === 'pass') {
+      var pw = document.getElementById('suWizPass');
+      bad = !pw || String(pw.value || '').length < 4;
+      if (bad && pw) pw.focus();
+    } else if (key === 'pkg') {
+      var sel = document.getElementById('sasProfileSelect');
+      bad = !sel || !sel.value;
+      if (bad && sel) sel.focus();
+    } else if (key === 'co') {
+      var co = document.getElementById('sasCompanySelect');
+      bad = !co || !co.value;
+      if (bad && co) co.focus();
+    } else if (key === 'rent' && rent && rent.checked) {
+      var dev = st.querySelector('select[name="rental_device_id"]');
+      bad = !dev || !dev.value;
+      if (bad && dev) dev.focus();
+    }
+    if (bad) st.classList.add('is-bad');
+    return !bad;
+  }
+  if (prev) prev.addEventListener('click', function () {
+    if (i > 0) { i--; paint(); }
+  });
+  if (next) next.addEventListener('click', function () {
+    if (!stepOk()) return;
+    if (i < steps.length - 1) { i++; paint(); return; }
+    var pw = document.getElementById('suWizPass');
+    var conf = document.getElementById('suWizConfirm');
+    if (conf && pw) conf.value = pw.value;
+    if (busy) busy.hidden = false;
+    next.disabled = true;
+    if (prev) prev.disabled = true;
+    form.submit();
+  });
+  if (open) {
+    var opened = steps[i];
+    if (opened) opened.classList.add('is-bad');
+  }
+  paint();
+})();
+</script>
+<?php else: ?>
+<section class="su-card su-panel" id="su-edit" hidden>
     <div class="su-card-h">
         <h2><?php echo e($isNew ? ($isEn ? 'New' : 'مشترك جديد') : ($isEn ? 'Edit' : 'تعديل البيانات')); ?></h2>
     </div>
@@ -2088,6 +2374,7 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
         </div>
     </form>
 </section>
+<?php endif; ?>
 <?php if (!$isNew): ?>
 <section class="su-card su-panel" id="su-sessions" hidden>
     <div class="su-card-h">

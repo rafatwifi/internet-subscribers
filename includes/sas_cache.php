@@ -6489,15 +6489,21 @@ function sas_write_user($pdo, $config, $action, $username, $fields)
         $confirm = isset($fields['confirm_password']) ? (string) $fields['confirm_password'] : $pass;
         $profileId = isset($fields['profile_id']) ? (int) $fields['profile_id'] : 0;
         $parentId = isset($fields['parent_id']) ? (int) $fields['parent_id'] : 0;
+        $parentAsked = $parentId;
         if ($newUser === '' || $pass === '' || $profileId <= 0) {
             return array(false, 'اليوزرنيم وكلمة السر والبروفايل مطلوبة', array());
         }
         if ($pass !== $confirm) {
             return array(false, 'تأكيد كلمة السر غير مطابق', array());
         }
-        if ($parentId <= 0 && function_exists('sas_config')) {
+        if (function_exists('sas_resolve_create_parent')) {
+            $parentId = sas_resolve_create_parent($api, $config, $parentId);
+        } elseif ($parentId <= 0 && function_exists('sas_config')) {
             $sc = sas_config($config);
             $parentId = isset($sc['parent_id']) ? (int) $sc['parent_id'] : 0;
+        }
+        if ($parentAsked <= 1 && $parentId > 1 && function_exists('sas_store_parent_if_blank')) {
+            sas_store_parent_if_blank($pdo, $config, $parentId);
         }
         $createPhone = isset($fields['phone']) ? trim((string) $fields['phone']) : '';
         if ($createPhone !== '') {

@@ -205,6 +205,15 @@ function createWaSession(sessionId) {
   }
 
   let sock = null;
+  const recentMsgs = new Map();
+  function cacheSentMessage(result) {
+    if (!result || !result.key || !result.key.id || !result.message) return;
+    recentMsgs.set(String(result.key.id), result.message);
+    if (recentMsgs.size > 400) {
+      const first = recentMsgs.keys().next().value;
+      recentMsgs.delete(first);
+    }
+  }
   let ready = false;
   let lastQr = null;
   let lastQrDataUrl = null;
@@ -289,6 +298,10 @@ function createWaSession(sessionId) {
         syncFullHistory: false,
         markOnlineOnConnect: false,
         generateHighQualityLinkPreview: false,
+        getMessage: async function (key) {
+          if (!key || !key.id) return undefined;
+          return recentMsgs.get(String(key.id));
+        },
         connectTimeoutMs: 60000,
         keepAliveIntervalMs: 20000,
         // اسم الجهاز الظاهر بالموبايل — Desktop أوضح من Chrome عشوائي
@@ -624,7 +637,13 @@ function createWaSession(sessionId) {
         payload = { text: String(payload) };
       }
       const waitMs = payload.image ? 45000 : 20000;
+      try {
+        if (typeof sock.presenceSubscribe === 'function') {
+          await sock.presenceSubscribe(jid);
+        }
+      } catch (eSub) {}
       const result = await sock.sendMessage(jid, payload, { timeoutMs: waitMs });
+      cacheSentMessage(result);
       return await confirmSend(result);
     } finally {
       detach();

@@ -1215,6 +1215,81 @@ function devices_ubiquiti_login($base, $user, $pass)
     );
 }
 
+function devices_ubiquiti_host_uptime($j)
+{
+    if (!is_array($j)) {
+        return null;
+    }
+    if (function_exists('cpe_uptime_sec')) {
+        $sec = cpe_uptime_sec($j);
+        if ($sec !== null) {
+            return (int) $sec;
+        }
+    }
+    if (isset($j['host']) && is_array($j['host']) && isset($j['host']['uptime']) && is_numeric($j['host']['uptime'])) {
+        return (int) $j['host']['uptime'];
+    }
+    if (isset($j['uptime']) && is_numeric($j['uptime'])) {
+        return (int) $j['uptime'];
+    }
+    return null;
+}
+
+function devices_ubiquiti_reply_is_login($r)
+{
+    $loc = '';
+    if (!empty($r['headers_raw']) && preg_match('/^Location:\s*([^\r\n]+)/mi', (string) $r['headers_raw'], $lm)) {
+        $loc = strtolower(trim($lm[1]));
+    }
+    if ($loc !== '' && strpos($loc, 'login') !== false) {
+        return true;
+    }
+    $body = strtolower(isset($r['body']) ? (string) $r['body'] : '');
+    if ($body === '') {
+        return false;
+    }
+    if (strpos($body, '<title>login</title>') !== false) {
+        return true;
+    }
+    if (strpos($body, 'name="password"') !== false || strpos($body, "name='password'") !== false) {
+        return true;
+    }
+    return false;
+}
+
+function devices_ubiquiti_reboot_accepted($r)
+{
+    if (devices_ubiquiti_reply_is_login($r)) {
+        return false;
+    }
+    $code = isset($r['code']) ? (int) $r['code'] : 0;
+    if ($code === 401 || $code === 403 || $code === 404) {
+        return false;
+    }
+    $err = strtolower(isset($r['error']) ? (string) $r['error'] : '');
+    if ($code === 0 && $err !== '' && (
+        strpos($err, 'reset') !== false
+        || strpos($err, 'empty reply') !== false
+        || strpos($err, 'timed out') !== false
+        || strpos($err, 'timeout') !== false
+        || strpos($err, 'closed') !== false
+    )) {
+        return true;
+    }
+    if ($code === 204 || $code === 202) {
+        return true;
+    }
+    $body = strtolower(isset($r['body']) ? (string) $r['body'] : '');
+    if ($body !== '' && (
+        strpos($body, 'rebooting') !== false
+        || strpos($body, 'going down') !== false
+        || strpos($body, 'system is rebooting') !== false
+    )) {
+        return true;
+    }
+    return false;
+}
+
 function devices_ubiquiti_reboot($base, $user, $pass, $cookie = '')
 {
     $base = rtrim((string) $base, '/');
@@ -1232,17 +1307,20 @@ function devices_ubiquiti_reboot($base, $user, $pass, $cookie = '')
             $base = rtrim((string) $auth['base'], '/');
         }
     }
+    $before = devices_ubiquiti_status($base, $user, $pass, $cookie);
+    $beforeUp = devices_ubiquiti_host_uptime($before);
     $tries = array(
-        array('path' => '/reboot.cgi', 'body' => 'reboot=reboot', 'headers' => array('Content-Type: application/x-www-form-urlencoded')),
-        array('path' => '/reboot.cgi', 'body' => '', 'headers' => array()),
+        array('path' => '/reboot.cgi', 'body' => 'reboot=Reboot', 'headers' => array('Content-Type: application/x-www-form-urlencoded')),
+        array('path' => '/reboot.cgi', 'body' => http_build_query(array('reboot' => 'yes')), 'headers' => array('Content-Type: application/x-www-form-urlencoded')),
+        array('path' => '/api/system/reboot', 'body' => '{}', 'headers' => array('Content-Type: application/json', 'Accept: application/json')),
         array('path' => '/api/system.reboot', 'body' => '{}', 'headers' => array('Content-Type: application/json', 'Accept: application/json')),
     );
     foreach ($tries as $try) {
         $opts = array(
             'method' => 'POST',
             'body' => $try['body'],
-            'headers' => $try['headers'],
-            'timeout' => 4,
+            'headers' => array_merge($try['headers'], array('Referer: ' . $base . '/index.cgi')),
+            'timeout' => 5,
             'follow' => false,
         );
         if ($cookie !== '') {
@@ -1250,15 +1328,32 @@ function devices_ubiquiti_reboot($base, $user, $pass, $cookie = '')
         }
         $r = devices_http_request($base . $try['path'], $opts);
         $code = isset($r['code']) ? (int) $r['code'] : 0;
-        // بعد أوامر الريبوت الجهاز غالباً يقطع الاتصال — نعدّه نجاحاً إذا رد أو انقطع
-        if ($code >= 200 && $code < 500) {
-            return array('ok' => true, 'base' => $base, 'code' => $code);
+        $body = trim(isset($r['body']) ? (string) $r['body'] : '');
+        $worthCheck = devices_ubiquiti_reboot_accepted($r) || ($code === 200 && $body === '');
+        if (!$worthCheck) {
+            continue;
         }
-        if ($code === 0 && empty($r['error'])) {
-            return array('ok' => true, 'base' => $base, 'code' => 0);
+        $gone = false;
+        $i = 0;
+        while ($i < 2) {
+            sleep(3);
+            $after = devices_ubiquiti_status($base, $user, $pass, $cookie);
+            $afterUp = devices_ubiquiti_host_uptime($after);
+            if (!is_array($after) || $afterUp === null) {
+                $gone = true;
+                break;
+            }
+            if ($beforeUp !== null && ($afterUp + 20) < $beforeUp) {
+                $gone = true;
+                break;
+            }
+            $i++;
+        }
+        if ($gone) {
+            return array('ok' => true, 'base' => $base);
         }
     }
-    return array('ok' => false, 'error' => 'reboot');
+    return array('ok' => false, 'error' => 'still_up');
 }
 
 function devices_ubiquiti_status($base, $user, $pass, $cookie)
