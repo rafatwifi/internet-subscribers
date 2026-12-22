@@ -22,7 +22,7 @@ function lang_all()
             'reports' => 'التقارير',
             'plans' => 'الباقات',
             'settings' => 'الإعدادات',
-            'backup' => 'نسخ احتياطي',
+            'backup' => 'نسخة احتياطية',
             'logout' => 'خروج',
             'menu' => 'القائمة',
             'save' => 'حفظ',

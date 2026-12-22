@@ -135,6 +135,9 @@ try {
         if (function_exists('auto_activate_cron_run')) {
             $summary['auto_activate'] = auto_activate_cron_run($pdo, $config);
         }
+        if (function_exists('portal_backup_auto_tick')) {
+            portal_backup_auto_tick($pdo);
+        }
     }
 } catch (Exception $eDw) {
 }

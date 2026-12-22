@@ -1542,6 +1542,19 @@ if ($infoMissing):
             <a class="<?php echo $active === 'dashboard' ? 'active' : ''; ?>" href="index.php"><?php echo nav_side_ico('dashboard'); ?><?php echo e(t('dashboard')); ?></a>
             <a class="<?php echo $active === 'companies' ? 'active' : ''; ?>" href="companies.php"><?php echo nav_side_ico('companies'); ?><?php echo e($isEn ? 'Companies' : 'الشركات'); ?></a>
             <a class="<?php echo $active === 'saas_agents' ? 'active' : ''; ?>" href="saas_agents.php"><?php echo nav_side_ico('agents'); ?><?php echo e($isEn ? 'Agents' : 'وكلاء'); ?></a>
+            <?php
+            $msgNavModePlat = isset($_GET['mode']) ? (string) $_GET['mode'] : 'log';
+            $msgHerePlat = ($active === 'messages');
+            ?>
+            <details class="side-drop<?php echo $msgHerePlat ? ' is-on' : ''; ?>"<?php echo $msgHerePlat ? ' open' : ''; ?>>
+                <summary><a class="side-drop-go" href="messages.php"><?php echo nav_side_ico('messages'); ?><span><?php echo e(t('messages')); ?></span><i class="nav-caret" aria-hidden="true"></i></a></summary>
+                <div class="side-sub">
+                    <a class="<?php echo ($msgHerePlat && ($msgNavModePlat === '' || $msgNavModePlat === 'log')) ? 'active' : ''; ?>" href="messages.php"><?php echo nav_side_ico('messages'); ?><?php echo e($isEn ? 'Log' : 'السجل'); ?></a>
+                    <a class="<?php echo ($msgHerePlat && $msgNavModePlat === 'templates') ? 'active' : ''; ?>" href="messages.php?mode=templates"><?php echo nav_side_ico('messages'); ?><?php echo e($isEn ? 'Templates' : 'القوالب'); ?></a>
+                </div>
+            </details>
+            <a class="<?php echo $active === 'saas_plans' ? 'active' : ''; ?>" href="saas_plans.php"><?php echo nav_side_ico('plans'); ?><?php echo e($isEn ? 'Packages' : 'الباقات'); ?></a>
+            <a class="<?php echo $active === 'backup' ? 'active' : ''; ?>" href="backup.php"><?php echo nav_side_ico('import_export'); ?><?php echo e($isEn ? 'Backup' : 'نسخة احتياطية'); ?></a>
             <?php if ($can('subscribers')): ?>
             <a class="<?php echo $active === 'import_export' ? 'active' : ''; ?>" href="import_export.php"><?php echo nav_side_ico('import_export'); ?><?php echo e($isEn ? 'Import & Export' : 'استيراد وتصدير'); ?></a>
             <?php endif; ?>

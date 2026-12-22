@@ -909,6 +909,7 @@ function message_type_title($type)
         'bulk_debt' => $en ? 'debt notice' : 'إشعار بالدين',
         'debt_created' => $en ? 'new debt notice' : 'إشعار إضافة دين',
         'activation' => $en ? 'activation notice' : 'إشعار تفعيل',
+        'plus_day' => $en ? 'trial days added' : 'اضافة ايام تجريبية',
         'rental_fee' => $en ? 'rental fee notice' : 'إشعار إيجار جهاز',
         'rental_return' => $en ? 'device return request' : 'طلب استرجاع جهاز',
         'bulk_filter' => $en ? 'expiry notice' : 'تنبيه قرب الانتهاء',
@@ -923,6 +924,9 @@ function message_type_title($type)
         'card_payment' => $en ? 'card payment' : 'تسديد كروت',
         'card_debt_remind' => $en ? 'card debt reminder' : 'تذكير دين كروت',
         'card_return' => $en ? 'card return' : 'استرجاع كروت',
+        'agent_welcome' => $en ? 'portal welcome' : 'ترحيب مستخدم البوابة',
+        'agent_approved' => $en ? 'portal approval' : 'موافقة مستخدم البوابة',
+        'agent_renew' => $en ? 'portal renewal' : 'تجديد اشتراك البوابة',
     );
     $type = message_type_base($type);
     return isset($map[$type]) ? $map[$type] : ($en ? 'message' : 'رسالة');

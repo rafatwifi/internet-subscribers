@@ -710,7 +710,34 @@ if (!$isNew && $localId > 0 && !empty($enabled) && $username !== '' && function_
     } catch (Exception $eInvN) {
         $invCount = -1;
     }
-    if ($invCount === 0 && $expLive > time()) {
+    // التمديد/التست يخلّي الانتهاء بالمستقبل لأيام قليلة — هذا مو تفعيل باقة، فلا ينضاف سعر الاشتراك
+    $leftSec = ($expLive > time()) ? ($expLive - time()) : 0;
+    $fullPeriod = ($leftSec >= (7 * 86400));
+    $profLive = !empty($cache['profile_name']) ? trim((string) $cache['profile_name']) : '';
+    $profLow = strtolower($profLive);
+    $looksTest = ($profLive !== '' && (
+        strpos($profLow, 'test') !== false
+        || strpos($profLow, 'extend') !== false
+        || strpos($profLow, 'trial') !== false
+        || strpos($profLive, 'تست') !== false
+        || strpos($profLive, 'تمديد') !== false
+    ));
+    $recentExtend = false;
+    if ($localId > 0) {
+        try {
+            $stPx = $pdo->prepare(
+                "SELECT id FROM message_logs
+                 WHERE subscriber_id = :id AND message_type = 'plus_day'
+                   AND created_at >= DATE_SUB(NOW(), INTERVAL 15 MINUTE)
+                 LIMIT 1"
+            );
+            $stPx->execute(array(':id' => $localId));
+            $recentExtend = ((int) $stPx->fetchColumn() > 0);
+        } catch (Exception $ePx) {
+            $recentExtend = false;
+        }
+    }
+    if ($invCount === 0 && $expLive > time() && $fullPeriod && !$looksTest && !$recentExtend) {
         sas_finish_local_activation($pdo, $config, $username, array(
             'pay_mode' => 'credit',
             'profile_id' => !empty($cache['profile_id']) ? (int) $cache['profile_id'] : 0,

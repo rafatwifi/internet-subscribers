@@ -33,6 +33,12 @@ if (function_exists('maybe_run_auto_schedule_jobs')) {
         $ok = false;
     }
 }
+if (function_exists('portal_backup_auto_tick')) {
+    try {
+        @portal_backup_auto_tick($pdo);
+    } catch (Exception $e) {
+    }
+}
 if (function_exists('backup_auto_tick')) {
     try {
         @backup_auto_tick($pdo);

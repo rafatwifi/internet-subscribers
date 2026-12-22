@@ -836,7 +836,13 @@ function backup_restore_sql($pdo, $sql, $isSuper, $allowFull)
 
 function backup_auto_tick($pdo)
 {
+    if (function_exists('portal_backup_auto_tick')) {
+        portal_backup_auto_tick($pdo);
+    }
     list(, , , $key) = backup_current_scope();
+    if ($key === 'system') {
+        return;
+    }
     $prefs = backup_prefs_get($key);
     $hours = (int) $prefs['hours'];
     if ($hours <= 0) {
@@ -847,4 +853,443 @@ function backup_auto_tick($pdo)
         return;
     }
     backup_write_now($pdo, 'auto');
+}
+
+function portal_backup_root()
+{
+    return dirname(__DIR__);
+}
+
+function portal_backup_dir()
+{
+    $dir = portal_backup_root() . '/storage/backups';
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0755, true);
+    }
+    $ht = $dir . '/.htaccess';
+    if (!is_file($ht)) {
+        @file_put_contents($ht, "Deny from all\n");
+    }
+    return $dir;
+}
+
+function portal_backup_skip_tables()
+{
+    return array(
+        'sas_user_sessions' => 1,
+    );
+}
+
+function portal_backup_tables($pdo)
+{
+    $skip = portal_backup_skip_tables();
+    $out = array();
+    try {
+        $rows = $pdo->query('SHOW TABLES')->fetchAll(PDO::FETCH_NUM);
+    } catch (Exception $e) {
+        return $out;
+    }
+    foreach ($rows as $row) {
+        $name = isset($row[0]) ? (string) $row[0] : '';
+        if ($name === '' || isset($skip[$name])) {
+            continue;
+        }
+        if (!preg_match('/^[A-Za-z0-9_]+$/', $name)) {
+            continue;
+        }
+        $out[] = $name;
+    }
+    return $out;
+}
+
+function portal_backup_sql_quote($pdo, $value)
+{
+    if ($value === null) {
+        return 'NULL';
+    }
+    return $pdo->quote($value);
+}
+
+function portal_backup_write_sql($pdo, $path)
+{
+    $fh = @fopen($path, 'wb');
+    if (!$fh) {
+        return array(false, 'تعذر كتابة ملف القاعدة');
+    }
+    fwrite($fh, "-- portal full backup " . date('Y-m-d H:i:s') . "\n");
+    fwrite($fh, "-- scope system\n");
+    fwrite($fh, "SET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS=0;\n");
+    $tables = portal_backup_tables($pdo);
+    $counts = array();
+    foreach ($tables as $table) {
+        try {
+            $create = $pdo->query('SHOW CREATE TABLE `' . $table . '`')->fetch(PDO::FETCH_NUM);
+        } catch (Exception $e) {
+            continue;
+        }
+        if (!$create || empty($create[1])) {
+            continue;
+        }
+        fwrite($fh, "\nDROP TABLE IF EXISTS `" . $table . "`;\n");
+        fwrite($fh, $create[1] . ";\n");
+        $offset = 0;
+        $limit = 150;
+        $n = 0;
+        while (true) {
+            try {
+                $rows = $pdo->query('SELECT * FROM `' . $table . '` LIMIT ' . (int) $limit . ' OFFSET ' . (int) $offset)->fetchAll(PDO::FETCH_ASSOC);
+            } catch (Exception $e) {
+                break;
+            }
+            if (!$rows) {
+                break;
+            }
+            foreach ($rows as $row) {
+                $cols = array();
+                $vals = array();
+                foreach ($row as $k => $v) {
+                    $cols[] = '`' . str_replace('`', '``', $k) . '`';
+                    $vals[] = portal_backup_sql_quote($pdo, $v);
+                }
+                fwrite($fh, 'INSERT INTO `' . $table . '` (' . implode(',', $cols) . ') VALUES (' . implode(',', $vals) . ");\n");
+                $n++;
+            }
+            $offset += $limit;
+            if (count($rows) < $limit) {
+                break;
+            }
+        }
+        $counts[$table] = $n;
+    }
+    fwrite($fh, "SET FOREIGN_KEY_CHECKS=1;\n");
+    fclose($fh);
+    return array(true, $counts);
+}
+
+function portal_backup_add_dir($zip, $absDir, $zipPrefix)
+{
+    if (!is_dir($absDir)) {
+        return 0;
+    }
+    $added = 0;
+    $it = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($absDir, FilesystemIterator::SKIP_DOTS),
+        RecursiveIteratorIterator::SELF_FIRST
+    );
+    foreach ($it as $file) {
+        if (!$file->isFile()) {
+            continue;
+        }
+        $full = $file->getPathname();
+        $rel = substr($full, strlen($absDir) + 1);
+        $rel = str_replace('\\', '/', $rel);
+        if ($rel === '' || strpos($rel, '..') !== false) {
+            continue;
+        }
+        $zip->addFile($full, $zipPrefix . '/' . $rel);
+        $added++;
+    }
+    return $added;
+}
+
+function portal_backup_make($pdo, $prefix = 'manual')
+{
+    if (!class_exists('ZipArchive')) {
+        return array(false, '', 'ZipArchive غير متوفر على السيرفر');
+    }
+    $dir = portal_backup_dir();
+    $safe = preg_replace('/[^a-z0-9_-]/i', '', (string) $prefix);
+    if ($safe === '') {
+        $safe = 'manual';
+    }
+    $stamp = date('Ymd-His');
+    $base = 'portal-backup-' . $safe . '-' . $stamp;
+    $sqlPath = $dir . '/' . $base . '.sql';
+    list($okSql, $counts) = portal_backup_write_sql($pdo, $sqlPath);
+    if (!$okSql) {
+        return array(false, '', is_string($counts) ? $counts : 'تعذر تجهيز القاعدة');
+    }
+    $zipPath = $dir . '/' . $base . '.zip';
+    $zip = new ZipArchive();
+    if ($zip->open($zipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
+        @unlink($sqlPath);
+        return array(false, '', 'تعذر إنشاء ملف النسخة');
+    }
+    $root = portal_backup_root();
+    $settings = $root . '/config/settings.json';
+    $config = $root . '/config/config.php';
+    $uploads = 0;
+    if (is_file($settings)) {
+        $zip->addFile($settings, 'config/settings.json');
+    }
+    if (is_file($config)) {
+        $zip->addFile($config, 'config/config.php');
+    }
+    $uploads = portal_backup_add_dir($zip, $root . '/public/uploads', 'public/uploads');
+    $invoices = portal_backup_add_dir($zip, $root . '/storage/invoices', 'storage/invoices');
+    $trees = 0;
+    foreach (glob($root . '/storage/sas_manager_tree*.json') as $treeFile) {
+        if (is_file($treeFile)) {
+            $zip->addFile($treeFile, 'storage/' . basename($treeFile));
+            $trees++;
+        }
+    }
+    $zip->addFile($sqlPath, 'database.sql');
+    $manifest = array(
+        'kind' => 'portal-full',
+        'created_at' => date('Y-m-d H:i:s'),
+        'tables' => $counts,
+        'uploads' => $uploads,
+        'invoices' => $invoices,
+        'sas_trees' => $trees,
+        'excluded' => array('whatsapp-gateway/auth', 'storage/sessions', 'storage/cache', 'sas_user_sessions'),
+    );
+    $zip->addFromString('manifest.json', json_encode($manifest));
+    $zip->close();
+    @unlink($sqlPath);
+    if (!is_file($zipPath)) {
+        return array(false, '', 'ملف النسخة ما انكتب');
+    }
+    $prefs = backup_prefs_get('system');
+    $max = $prefs['max'] > 0 ? $prefs['max'] : 7;
+    portal_backup_prune($max);
+    $all = backup_prefs_all();
+    if (!isset($all['system']) || !is_array($all['system'])) {
+        $all['system'] = array('hours' => 0, 'max' => $max, 'last' => '');
+    }
+    $all['system']['last'] = date('Y-m-d H:i:s');
+    @file_put_contents(backup_prefs_path(), json_encode($all));
+    return array(true, $zipPath, 'تم إنشاء النسخة الاحتياطية');
+}
+
+function portal_backup_prune($max)
+{
+    $max = max(1, (int) $max);
+    $files = glob(portal_backup_dir() . '/portal-backup-*.zip');
+    if (!$files) {
+        return;
+    }
+    usort($files, function ($a, $b) {
+        return filemtime($b) - filemtime($a);
+    });
+    foreach (array_slice($files, $max) as $f) {
+        @unlink($f);
+    }
+}
+
+function portal_backup_list()
+{
+    $files = glob(portal_backup_dir() . '/portal-backup-*.zip');
+    if (!$files) {
+        return array();
+    }
+    usort($files, function ($a, $b) {
+        return filemtime($b) - filemtime($a);
+    });
+    return $files;
+}
+
+function portal_backup_file($name)
+{
+    $name = basename((string) $name);
+    if (!preg_match('/^portal-backup-[A-Za-z0-9._-]+\.zip$/', $name)) {
+        return '';
+    }
+    $path = portal_backup_dir() . '/' . $name;
+    return is_file($path) ? $path : '';
+}
+
+function portal_backup_store_and_drive($pdo, $prefix = 'manual')
+{
+    list($ok, $path, $msg) = portal_backup_make($pdo, $prefix);
+    if (!$ok) {
+        return array(false, '', $msg);
+    }
+    if (function_exists('gdrive_is_ready') && gdrive_is_ready() && function_exists('gdrive_upload_file')) {
+        list($upOk, $upMsg) = gdrive_upload_file($path, basename($path));
+        $msg .= $upOk ? ' — انرفعت على كوكل درايف' : (' — كوكل درايف: ' . $upMsg);
+    } else {
+        $msg .= ' — محفوظة على السيرفر، وكوكل درايف بعده مو مربوط';
+    }
+    if (function_exists('activity_log')) {
+        activity_log($pdo, null, 'system', 0, 'backup', 'نسخة احتياطية', $msg);
+    }
+    return array(true, $path, $msg);
+}
+
+function portal_backup_split_sql($sql)
+{
+    $stmts = array();
+    $buf = '';
+    $len = strlen($sql);
+    $quote = '';
+    for ($i = 0; $i < $len; $i++) {
+        $ch = $sql[$i];
+        if ($quote !== '') {
+            $buf .= $ch;
+            if ($ch === '\\' && $i + 1 < $len) {
+                $buf .= $sql[$i + 1];
+                $i++;
+                continue;
+            }
+            if ($ch === $quote) {
+                if ($quote === "'" && $i + 1 < $len && $sql[$i + 1] === "'") {
+                    $buf .= $sql[$i + 1];
+                    $i++;
+                    continue;
+                }
+                $quote = '';
+            }
+            continue;
+        }
+        if ($ch === "'" || $ch === '"' || $ch === '`') {
+            $quote = $ch;
+            $buf .= $ch;
+            continue;
+        }
+        if ($ch === '-' && $i + 1 < $len && $sql[$i + 1] === '-' && ($i === 0 || $sql[$i - 1] === "\n" || $sql[$i - 1] === "\r")) {
+            while ($i < $len && $sql[$i] !== "\n") {
+                $i++;
+            }
+            continue;
+        }
+        if ($ch === ';') {
+            $stmt = trim($buf);
+            if ($stmt !== '') {
+                $stmts[] = $stmt;
+            }
+            $buf = '';
+            continue;
+        }
+        $buf .= $ch;
+    }
+    $tail = trim($buf);
+    if ($tail !== '') {
+        $stmts[] = $tail;
+    }
+    return $stmts;
+}
+
+function portal_backup_exec_sql($pdo, $sql)
+{
+    $pdo->exec('SET FOREIGN_KEY_CHECKS=0');
+    $stmts = portal_backup_split_sql($sql);
+    foreach ($stmts as $stmt) {
+        $head = strtoupper(substr(ltrim($stmt), 0, 16));
+        $ok = (strpos($head, 'INSERT ') === 0 || strpos($head, 'REPLACE ') === 0 || strpos($head, 'SET ') === 0
+            || strpos($head, 'DROP ') === 0 || strpos($head, 'CREATE ') === 0 || strpos($head, 'TRUNCATE ') === 0
+            || strpos($head, 'ALTER ') === 0);
+        if (!$ok) {
+            continue;
+        }
+        $pdo->exec($stmt);
+    }
+    $pdo->exec('SET FOREIGN_KEY_CHECKS=1');
+}
+
+function portal_backup_keep_db_config($currentPath, $incomingPath)
+{
+    if (!is_file($currentPath) || !is_file($incomingPath)) {
+        return false;
+    }
+    $current = include $currentPath;
+    $incoming = include $incomingPath;
+    if (!is_array($current) || !is_array($incoming)) {
+        return false;
+    }
+    if (isset($current['db']) && is_array($current['db'])) {
+        $incoming['db'] = $current['db'];
+    }
+    $export = "<?php\nreturn " . var_export($incoming, true) . ";\n";
+    return @file_put_contents($currentPath, $export) !== false;
+}
+
+function portal_backup_restore_zip($pdo, $zipPath)
+{
+    if (!class_exists('ZipArchive') || !is_file($zipPath)) {
+        return array(false, 'ملف النسخة غير موجود');
+    }
+    $zip = new ZipArchive();
+    if ($zip->open($zipPath) !== true) {
+        return array(false, 'تعذر فتح ملف النسخة');
+    }
+    $manifestRaw = $zip->getFromName('manifest.json');
+    $manifest = json_decode((string) $manifestRaw, true);
+    if (!is_array($manifest) || empty($manifest['kind']) || $manifest['kind'] !== 'portal-full') {
+        $zip->close();
+        return array(false, 'هذا الملف مو نسخة احتياطية كاملة للبوابة');
+    }
+    $sql = $zip->getFromName('database.sql');
+    if (!is_string($sql) || trim($sql) === '') {
+        $zip->close();
+        return array(false, 'النسخة ما بيها قاعدة البيانات');
+    }
+    list($preOk, $prePath, $preMsg) = portal_backup_make($pdo, 'pre-restore');
+    if (!$preOk) {
+        $zip->close();
+        return array(false, 'توقف الاسترجاع لأن نسخة الأمان فشلت: ' . $preMsg);
+    }
+    $tmp = portal_backup_dir() . '/restore-' . date('Ymd-His');
+    @mkdir($tmp, 0755, true);
+    try {
+        portal_backup_exec_sql($pdo, $sql);
+    } catch (Exception $e) {
+        try {
+            $pdo->exec('SET FOREIGN_KEY_CHECKS=1');
+        } catch (Exception $e2) {
+        }
+        $zip->close();
+        return array(false, 'فشل استرجاع القاعدة: ' . $e->getMessage());
+    }
+    $root = portal_backup_root();
+    $settings = $zip->getFromName('config/settings.json');
+    if (is_string($settings) && $settings !== '') {
+        @file_put_contents($root . '/config/settings.json', $settings);
+    }
+    $cfg = $zip->getFromName('config/config.php');
+    if (is_string($cfg) && $cfg !== '') {
+        $incoming = $tmp . '/config.php';
+        @file_put_contents($incoming, $cfg);
+        portal_backup_keep_db_config($root . '/config/config.php', $incoming);
+    }
+    for ($i = 0; $i < $zip->numFiles; $i++) {
+        $name = str_replace('\\', '/', (string) $zip->getNameIndex($i));
+        $isUpload = (strpos($name, 'public/uploads/') === 0);
+        $isInvoice = (strpos($name, 'storage/invoices/') === 0);
+        $isTree = (bool) preg_match('#^storage/sas_manager_tree[A-Za-z0-9_]*\.json$#', $name);
+        if ((!$isUpload && !$isInvoice && !$isTree) || substr($name, -1) === '/') {
+            continue;
+        }
+        if (strpos($name, '..') !== false) {
+            continue;
+        }
+        $dest = $root . '/' . $name;
+        $destDir = dirname($dest);
+        if (!is_dir($destDir)) {
+            @mkdir($destDir, 0755, true);
+        }
+        $data = $zip->getFromIndex($i);
+        if (is_string($data)) {
+            @file_put_contents($dest, $data);
+        }
+    }
+    $zip->close();
+    if (function_exists('activity_log')) {
+        activity_log($pdo, null, 'system', 0, 'backup', 'استرجاع نسخة احتياطية', basename($zipPath));
+    }
+    return array(true, 'تم استرجاع النسخة. البيانات رجعت كما هي، وجلسة واتساب تحتاج ربط من جديد.');
+}
+
+function portal_backup_auto_tick($pdo)
+{
+    $prefs = backup_prefs_get('system');
+    $hours = (int) $prefs['hours'];
+    if ($hours <= 0) {
+        return;
+    }
+    $last = $prefs['last'] !== '' ? strtotime($prefs['last']) : 0;
+    if ($last && (time() - $last) < ($hours * 3600)) {
+        return;
+    }
+    portal_backup_store_and_drive($pdo, 'auto');
 }

@@ -88,7 +88,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && post('section') === 'invoice_send')
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && post('section') === 'invoice_seq') {
     $tab = 'invoices';
 }
-if (!in_array($tab, array('general', 'behavior', 'whatsapp', 'templates', 'rental', 'devices', 'users', 'plans', 'sas', 'saas', 'schedule', 'sensitive', 'update', 'maintenance', 'widgets', 'theme', 'invoices', 'printers'), true)) {
+if (!in_array($tab, array('general', 'behavior', 'whatsapp', 'templates', 'rental', 'devices', 'users', 'plans', 'sas', 'saas', 'saas_plans', 'schedule', 'sensitive', 'update', 'maintenance', 'widgets', 'theme', 'invoices', 'printers'), true)) {
     $tab = 'general';
 }
 // تبويبات محذوفة من إعدادات أدمن البوابة
@@ -119,6 +119,8 @@ if ($tab === 'users') {
         flash('error', $lang === 'en' ? 'Platform admin only' : 'للمدير العام فقط');
         redirect('settings.php?tab=sas');
     }
+} elseif ($tab === 'saas_plans') {
+    redirect('saas_plans.php');
 } elseif ($tab === 'saas' || $tab === 'maintenance') {
     require_perm('settings');
     if (!function_exists('is_super_admin_user') || !is_super_admin_user()) {
@@ -547,10 +549,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $keepCover[] = $pid;
             }
         }
-        $aud = isset($_POST['wa_audience']) ? strtolower(trim((string) $_POST['wa_audience'])) : '';
-        if ($aud !== 'subscribers' && $aud !== 'agents' && $aud !== 'both') {
-            flash('error', $lang === 'en' ? 'Choose who this number notifies' : 'اختَر من ينشعر: الوكلاء أو المشتركين أو كلاهما');
-            redirect('settings.php?tab=whatsapp');
+        $portalCover = function_exists('is_super_admin_user') && is_super_admin_user()
+            && !(function_exists('is_impersonating') && is_impersonating());
+        if ($portalCover) {
+            $aud = 'agents';
+            $keepCover = array();
+            if (function_exists('whatsapp_portal_member_rows')) {
+                foreach (whatsapp_portal_member_rows($pdo, $meCoverId) as $tgt) {
+                    if (!empty($tgt['id']) && (!isset($tgt['is_active']) || (int) $tgt['is_active'] === 1)) {
+                        $keepCover[] = (int) $tgt['id'];
+                    }
+                }
+            }
+        } else {
+            $aud = isset($_POST['wa_audience']) ? strtolower(trim((string) $_POST['wa_audience'])) : '';
+            if ($aud !== 'subscribers' && $aud !== 'agents' && $aud !== 'both') {
+                flash('error', $lang === 'en' ? 'Choose who this number notifies' : 'اختَر من ينشعر: الوكلاء أو المشتركين أو كلاهما');
+                redirect('settings.php?tab=whatsapp');
+            }
         }
         try {
             $pdo->prepare('UPDATE admin_users SET wa_cover_ids = :c, wa_audience = :a, wa_aud_set = 1 WHERE id = :id')
@@ -1595,8 +1611,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $secret = (string) post('zaincash_secret', '');
         $data = array(
             'saas_registration_enabled' => post('saas_registration_enabled') === '1',
-            'saas_trial_days' => max(0, (int) post('saas_trial_days', '7')),
-            'saas_plans' => $plans,
             'zaincash_merchant_id' => trim((string) post('zaincash_merchant_id', '')),
             'zaincash_msisdn' => trim((string) post('zaincash_msisdn', '')),
             'zaincash_production' => post('zaincash_production') === '1',
@@ -1606,6 +1620,53 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $data['zaincash_secret'] = $secret;
         }
         $tab = 'saas';
+    } elseif ($section === 'saas_plan_save' || $section === 'saas_plan_delete') {
+        if (!function_exists('is_super_admin_user') || !is_super_admin_user()) {
+            flash('error', $lang === 'en' ? 'Super admin only' : 'للمدير العام فقط');
+            redirect('settings.php');
+        }
+        $curPlans = (isset($settings['saas_plans']) && is_array($settings['saas_plans']))
+            ? $settings['saas_plans']
+            : (function_exists('settings_defaults') ? settings_defaults()['saas_plans'] : array());
+        if (!is_array($curPlans)) {
+            $curPlans = array();
+        }
+        $code = strtolower(trim((string) post('plan_code', '')));
+        $code = preg_replace('/[^a-z0-9_]+/', '_', $code);
+        $code = trim((string) $code, '_');
+        if ($section === 'saas_plan_delete') {
+            if ($code === '' || !isset($curPlans[$code])) {
+                flash('error', $lang === 'en' ? 'Package not found' : 'الباقة مو موجودة');
+            } else {
+                unset($curPlans[$code]);
+                settings_save(array('saas_plans' => $curPlans));
+                flash('success', $lang === 'en' ? 'Package deleted' : 'تم حذف الباقة');
+            }
+            redirect('settings.php?tab=saas_plans');
+        }
+        $label = trim((string) post('plan_label', ''));
+        $days = max(1, (int) post('plan_days', '30'));
+        $price = max(0, (float) post('plan_amount', '0'));
+        $discount = max(0, (float) post('plan_discount', '0'));
+        if ($discount > $price) {
+            $discount = $price;
+        }
+        if ($label === '') {
+            flash('error', $lang === 'en' ? 'Package name is required' : 'اسم الباقة مطلوب');
+            redirect('settings.php?tab=saas_plans');
+        }
+        if ($code === '') {
+            $code = 'plan_' . substr(md5($label . '|' . microtime(true)), 0, 8);
+        }
+        $curPlans[$code] = array(
+            'label' => $label,
+            'days' => $days,
+            'amount' => $price,
+            'discount' => $discount,
+        );
+        settings_save(array('saas_plans' => $curPlans));
+        flash('success', $lang === 'en' ? 'Package saved' : 'تم حفظ الباقة');
+        redirect('settings.php?tab=saas_plans');
     } elseif ($section === 'schedule') {
         $data = array(
             'schedule_cut_enabled' => post('schedule_cut_enabled') === '1',
@@ -3236,6 +3297,12 @@ $waMe = function_exists('current_admin') ? current_admin() : null;
 $waMeId = $waMe ? (int) $waMe['id'] : 0;
 $waCoverOn = ($waMeId > 0 && function_exists('whatsapp_cover_selected')) ? whatsapp_cover_selected($pdo, $waMeId) : array();
 $waAud = ($waMeId > 0 && function_exists('whatsapp_audience_mode')) ? whatsapp_audience_mode($pdo, $waMeId) : '';
+$waPortalMembersOnly = !empty($isPlatformAdmin);
+if ($waPortalMembersOnly && $waMeId > 0 && function_exists('whatsapp_portal_admin_sync_cover')) {
+    whatsapp_portal_admin_sync_cover($pdo, $waMeId);
+    $waAud = 'agents';
+    $waCoverOn = function_exists('whatsapp_cover_selected') ? whatsapp_cover_selected($pdo, $waMeId) : array();
+}
 if ($waNotifyOn):
     usort($waCoverTargets, function ($a, $b) {
         $an = isset($a['display_name']) && trim((string) $a['display_name']) !== '' ? (string) $a['display_name'] : (string) $a['username'];
@@ -3254,19 +3321,24 @@ foreach ($waCoverTargets as $tgt) {
     }
 }
 $waCoverGroups = array(
-    array('title' => ($lang === 'en' ? 'Active agents' : 'وكلاء شغالين'), 'rows' => $waCoverLive, 'stopped' => false),
-    array('title' => ($lang === 'en' ? 'Stopped agents' : 'وكلاء موقوفين'), 'rows' => $waCoverStopped, 'stopped' => true),
+    array('title' => (!empty($waPortalMembersOnly) ? ($lang === 'en' ? 'Portal members' : 'أعضاء البوابة') : ($lang === 'en' ? 'Active agents' : 'وكلاء شغالين')), 'rows' => $waCoverLive, 'stopped' => false),
+    array('title' => (!empty($waPortalMembersOnly) ? ($lang === 'en' ? 'Stopped members' : 'أعضاء موقوفين') : ($lang === 'en' ? 'Stopped agents' : 'وكلاء موقوفين')), 'rows' => $waCoverStopped, 'stopped' => true),
 );
 ?>
 <div class="wa-card">
     <h2><?php echo e($lang === 'en' ? 'Who this number covers' : 'من يشملهم هذا الرقم'); ?></h2>
-    <?php if ($waAud === ''): ?><p class="wa-lead" style="color:#be123c;font-weight:800"><?php echo e($lang === 'en' ? 'Choose one before notices go out.' : 'لازم تختار: الوكلاء، أو المشتركين، أو كلاهما. بدون اختيار ما ينرسل إشعار.'); ?></p><?php endif; ?>
-    <p class="wa-lead"><?php echo e($lang === 'en'
-        ? 'Pick who this linked number notifies. Agent boxes are for a card-transfer message and a short statement. Subscriber notices go out a few at a time.'
-        : 'اختر من يوصلهم هذا الرقم بعد الربط. مربعات الوكلاء لإشعار تحويل الكروت وكشف حساب قصير. إشعار المشتركين ينرسل على دفعات صغيرة حتى ما يثقل الصفحة.'); ?></p>
+    <?php if (empty($waPortalMembersOnly) && $waAud === ''): ?><p class="wa-lead" style="color:#be123c;font-weight:800"><?php echo e($lang === 'en' ? 'Choose one before notices go out.' : 'لازم تختار: الوكلاء، أو المشتركين، أو كلاهما. بدون اختيار ما ينرسل إشعار.'); ?></p><?php endif; ?>
+    <p class="wa-lead"><?php echo e(!empty($waPortalMembersOnly)
+        ? ($lang === 'en'
+            ? 'This number notifies portal members. They are included automatically.'
+            : 'هذا الرقم يوصل أعضاء البوابة، ويتحددون تلقائياً.')
+        : ($lang === 'en'
+            ? 'Pick who this linked number notifies. Agent boxes are for a card-transfer message and a short statement. Subscriber notices go out a few at a time.'
+            : 'اختر من يوصلهم هذا الرقم بعد الربط. مربعات الوكلاء لإشعار تحويل الكروت وكشف حساب قصير. إشعار المشتركين ينرسل على دفعات صغيرة حتى ما يثقل الصفحة.')); ?></p>
     <form method="post" id="waCoverForm">
         <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
         <input type="hidden" name="section" value="wa_cover">
+        <?php if (empty($waPortalMembersOnly)): ?>
         <div class="wa-aud">
             <label><input type="radio" name="wa_audience" value="subscribers" required <?php echo $waAud === 'subscribers' ? 'checked' : ''; ?>><?php echo e($lang === 'en' ? 'Subscriber notices' : 'إشعار المشتركين'); ?></label>
             <label><input type="radio" name="wa_audience" value="agents" required <?php echo $waAud === 'agents' ? 'checked' : ''; ?>><?php echo e($lang === 'en' ? 'Agent notices' : 'إشعار الوكلاء'); ?></label>
@@ -3277,6 +3349,9 @@ $waCoverGroups = array(
             <button type="button" id="waCoverAll"><?php echo e($lang === 'en' ? 'Select all' : 'تحديد الكل'); ?></button>
             <button type="button" id="waCoverNone"><?php echo e($lang === 'en' ? 'Clear all' : 'إلغاء تحديد الكل'); ?></button>
         </div>
+        <?php endif; ?>
+        <?php else: ?>
+        <input type="hidden" name="wa_audience" value="agents">
         <?php endif; ?>
         <?php foreach ($waCoverGroups as $grp):
             if (!$grp['rows']) {
@@ -3293,16 +3368,20 @@ $waCoverGroups = array(
                 $coverCls = 'wa-cover-item' . ($grp['stopped'] ? ' stopped' : '') . ($hasWa ? ' has-wa' : ' no-wa');
                 ?>
                 <label class="<?php echo e($coverCls); ?>">
+                    <?php if (empty($waPortalMembersOnly)): ?>
                     <input type="checkbox" name="wa_cover[]" value="<?php echo $tidOpt; ?>" <?php echo !empty($waCoverOn[$tidOpt]) ? 'checked' : ''; ?>>
+                    <?php endif; ?>
                     <span><?php echo e($tlabel); ?><?php echo $grp['stopped'] ? e($lang === 'en' ? ' · stopped' : ' · موقوف') : ''; ?></span>
                     <span class="wa-mark"><?php echo e($hasWa ? ($lang === 'en' ? 'WhatsApp' : 'واتساب') : ($lang === 'en' ? 'No WhatsApp' : 'بدون واتساب')); ?></span>
                 </label>
             <?php endforeach; ?>
             </div>
         <?php endforeach; ?>
+        <?php if (empty($waPortalMembersOnly)): ?>
         <div class="actions" style="margin-top:12px">
             <button class="btn" type="submit"><?php echo e(t('save')); ?></button>
         </div>
+        <?php endif; ?>
     </form>
 </div>
 <?php endif; ?>
@@ -4491,36 +4570,10 @@ $zcConfigured = function_exists('zaincash_is_configured') && zaincash_is_configu
         </label>
         <div class="form-grid cols-2">
             <div>
-                <label><?php echo e($isEn ? 'Trial days after approval' : 'أيام التجريبي بعد الموافقة'); ?></label>
-                <input class="ltr" type="number" min="0" name="saas_trial_days" value="<?php echo e(isset($s['saas_trial_days']) ? (int) $s['saas_trial_days'] : 7); ?>">
-            </div>
-            <div>
                 <label><?php echo e($isEn ? 'Public site base URL' : 'رابط الموقع العام'); ?></label>
                 <input class="ltr" name="zaincash_redirect_base" placeholder="https://example.com/public" value="<?php echo e(isset($s['zaincash_redirect_base']) ? $s['zaincash_redirect_base'] : ''); ?>">
             </div>
         </div>
-        <h3 style="font-size:15px;margin:18px 0 8px"><?php echo e($isEn ? 'Membership plans' : 'خطط عضوية البوابة'); ?></h3>
-        <p class="meta" style="margin:0 0 8px"><?php echo e($isEn ? 'Price and discount are for portal membership only.' : 'السعر والخصم لعضوية البوابة فقط، مو لباقات الساس.'); ?></p>
-        <?php foreach ($planForm as $code => $prow): ?>
-        <div class="form-grid cols-4" style="margin-bottom:8px">
-            <div>
-                <label><?php echo e($isEn ? 'Name' : 'الاسم'); ?></label>
-                <input name="plan_<?php echo e($code); ?>_label" value="<?php echo e($prow['label']); ?>">
-            </div>
-            <div>
-                <label><?php echo e($isEn ? 'Days' : 'الأيام'); ?></label>
-                <input class="ltr" type="number" min="1" name="plan_<?php echo e($code); ?>_days" value="<?php echo (int) $prow['days']; ?>">
-            </div>
-            <div>
-                <label><?php echo e($isEn ? 'Price' : 'السعر'); ?></label>
-                <input class="ltr" type="number" min="0" step="1" name="plan_<?php echo e($code); ?>_amount" value="<?php echo (int) $prow['amount']; ?>">
-            </div>
-            <div>
-                <label><?php echo e($isEn ? 'Discount' : 'الخصم'); ?></label>
-                <input class="ltr" type="number" min="0" step="1" name="plan_<?php echo e($code); ?>_discount" value="<?php echo isset($prow['discount']) ? (int) $prow['discount'] : 0; ?>">
-            </div>
-        </div>
-        <?php endforeach; ?>
         <h3 style="font-size:15px;margin:18px 0 8px"><?php echo e($isEn ? 'ZainCash keys' : 'مفاتيح زين كاش'); ?></h3>
         <div class="form-grid cols-2">
             <div>
@@ -4544,6 +4597,92 @@ $zcConfigured = function_exists('zaincash_is_configured') && zaincash_is_configu
         </div>
         <div class="actions" style="margin-top:14px">
             <button class="btn" type="submit"><?php echo e(t('save')); ?></button>
+        </div>
+    </form>
+</div>
+<?php endif; ?>
+
+<?php if (false && $tab === 'saas_plans'): ?>
+<?php
+$isEn = ($lang === 'en');
+$plansUi = isset($s['saas_plans']) && is_array($s['saas_plans']) ? $s['saas_plans'] : array();
+if (!$plansUi && function_exists('saas_settings')) {
+    $saasPlansNow = saas_settings($s);
+    $plansUi = isset($saasPlansNow['plans']) && is_array($saasPlansNow['plans']) ? $saasPlansNow['plans'] : array();
+}
+$editPlan = isset($_GET['plan']) ? strtolower(trim((string) $_GET['plan'])) : '';
+$editPlanRow = ($editPlan !== '' && isset($plansUi[$editPlan]) && is_array($plansUi[$editPlan])) ? $plansUi[$editPlan] : null;
+?>
+<div class="panel">
+    <h2><?php echo e($isEn ? 'Portal packages' : 'باقات البوابة'); ?></h2>
+    <p class="meta"><?php echo e($isEn ? 'These packages are separate from ZainCash keys. Agents pay for the package they choose.' : 'هذي الباقات مستقلة عن مفاتيح زين كاش. الوكيل يدفع على الباقة اللي يختارها.'); ?></p>
+    <div class="table-wrap">
+        <table class="table-compact">
+            <thead>
+            <tr>
+                <th><?php echo e($isEn ? 'Name' : 'الاسم'); ?></th>
+                <th><?php echo e($isEn ? 'Days' : 'الأيام'); ?></th>
+                <th><?php echo e($isEn ? 'Price' : 'السعر'); ?></th>
+                <th><?php echo e($isEn ? 'Discount' : 'الخصم'); ?></th>
+                <th></th>
+            </tr>
+            </thead>
+            <tbody>
+            <?php if (!$plansUi): ?>
+                <tr><td colspan="5" class="msg-empty"><?php echo e($isEn ? 'No packages yet' : 'ماكو باقات بعد'); ?></td></tr>
+            <?php endif; ?>
+            <?php foreach ($plansUi as $pCode => $pRow):
+                if (!is_array($pRow)) {
+                    continue;
+                }
+            ?>
+                <tr>
+                    <td><?php echo e(isset($pRow['label']) ? $pRow['label'] : $pCode); ?></td>
+                    <td class="ltr"><?php echo (int) (isset($pRow['days']) ? $pRow['days'] : 0); ?></td>
+                    <td class="ltr"><?php echo (int) (isset($pRow['amount']) ? $pRow['amount'] : 0); ?></td>
+                    <td class="ltr"><?php echo (int) (isset($pRow['discount']) ? $pRow['discount'] : 0); ?></td>
+                    <td>
+                        <a class="btn sm" href="settings.php?tab=saas_plans&amp;plan=<?php echo e(rawurlencode($pCode)); ?>"><?php echo e($isEn ? 'Edit' : 'تعديل'); ?></a>
+                        <form method="post" style="display:inline" onsubmit="return confirm(<?php echo json_encode($isEn ? 'Delete this package?' : 'حذف هذه الباقة؟'); ?>);">
+                            <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
+                            <input type="hidden" name="section" value="saas_plan_delete">
+                            <input type="hidden" name="plan_code" value="<?php echo e($pCode); ?>">
+                            <button class="btn sm danger" type="submit"><?php echo e($isEn ? 'Delete' : 'حذف'); ?></button>
+                        </form>
+                    </td>
+                </tr>
+            <?php endforeach; ?>
+            </tbody>
+        </table>
+    </div>
+    <h3 style="font-size:15px;margin:16px 0 8px"><?php echo e($editPlanRow ? ($isEn ? 'Edit package' : 'تعديل الباقة') : ($isEn ? 'Add package' : 'إضافة باقة')); ?></h3>
+    <form method="post">
+        <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
+        <input type="hidden" name="section" value="saas_plan_save">
+        <input type="hidden" name="plan_code" value="<?php echo e($editPlanRow ? $editPlan : ''); ?>">
+        <div class="form-grid cols-4">
+            <div>
+                <label><?php echo e($isEn ? 'Name' : 'الاسم'); ?></label>
+                <input name="plan_label" required value="<?php echo e($editPlanRow && isset($editPlanRow['label']) ? $editPlanRow['label'] : ''); ?>">
+            </div>
+            <div>
+                <label><?php echo e($isEn ? 'Days' : 'الأيام'); ?></label>
+                <input class="ltr" type="number" min="1" name="plan_days" value="<?php echo e($editPlanRow && isset($editPlanRow['days']) ? (int) $editPlanRow['days'] : 30); ?>">
+            </div>
+            <div>
+                <label><?php echo e($isEn ? 'Price' : 'السعر'); ?></label>
+                <input class="ltr" type="number" min="0" step="1" name="plan_amount" value="<?php echo e($editPlanRow && isset($editPlanRow['amount']) ? (int) $editPlanRow['amount'] : 0); ?>">
+            </div>
+            <div>
+                <label><?php echo e($isEn ? 'Discount' : 'الخصم'); ?></label>
+                <input class="ltr" type="number" min="0" step="1" name="plan_discount" value="<?php echo e($editPlanRow && isset($editPlanRow['discount']) ? (int) $editPlanRow['discount'] : 0); ?>">
+            </div>
+        </div>
+        <div class="actions" style="margin-top:12px">
+            <button class="btn" type="submit"><?php echo e($editPlanRow ? ($isEn ? 'Save' : 'حفظ') : ($isEn ? 'Add' : 'إضافة')); ?></button>
+            <?php if ($editPlanRow): ?>
+                <a class="btn ghost" href="settings.php?tab=saas_plans"><?php echo e($isEn ? 'Cancel' : 'إلغاء'); ?></a>
+            <?php endif; ?>
         </div>
     </form>
 </div>

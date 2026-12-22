@@ -1163,6 +1163,41 @@ function user_apply_wa_pack_to_config(&$config, $pdo = null, $userId = 0)
             }
         }
     }
+    if (function_exists('settings_defaults') && function_exists('wa_default_template_labels')) {
+        $agentDefs = settings_defaults();
+        $agentLabs = wa_default_template_labels(isset($config['language']) ? $config['language'] : 'ar');
+        $agentSeeds = array(
+            'agent_welcome' => 'tpl_agent_welcome',
+            'agent_approved' => 'tpl_agent_approved',
+            'agent_renew' => 'tpl_agent_renew',
+        );
+        foreach ($agentSeeds as $ak => $field) {
+            if (isset($config['templates'][$ak]) && trim((string) $config['templates'][$ak]) !== '') {
+                continue;
+            }
+            $seedBody = isset($agentDefs[$field]) ? (string) $agentDefs[$field] : '';
+            if ($seedBody === '') {
+                continue;
+            }
+            if (!isset($config['templates']) || !is_array($config['templates'])) {
+                $config['templates'] = array();
+            }
+            if (!isset($config['template_labels']) || !is_array($config['template_labels'])) {
+                $config['template_labels'] = array();
+            }
+            if (!isset($config['wa_templates']) || !is_array($config['wa_templates'])) {
+                $config['wa_templates'] = array();
+            }
+            $seedLabel = isset($agentLabs[$ak]) ? (string) $agentLabs[$ak] : $ak;
+            $config['templates'][$ak] = $seedBody;
+            $config['template_labels'][$ak] = $seedLabel;
+            $config['wa_templates'][$ak] = array(
+                'label' => $seedLabel,
+                'body' => $seedBody,
+                'builtin' => true,
+            );
+        }
+    }
     $cases = (isset($pack['cases']) && is_array($pack['cases'])) ? $pack['cases'] : array();
     if (!$cases || empty($config['templates']) || !is_array($config['templates'])) {
         return;
@@ -1183,6 +1218,9 @@ function user_apply_wa_pack_to_config(&$config, $pdo = null, $userId = 0)
         'schedule_cut' => 'schedule_cut',
         'card_transfer' => '',
         'card_pull' => '',
+        'agent_welcome' => 'agent_welcome',
+            'agent_approved' => 'agent_approved',
+            'agent_renew' => 'agent_renew',
         'account_created' => 'account_created',
         'phone_added' => 'phone_added',
         'auto_activate_on' => 'auto_activate_on',
@@ -1255,8 +1293,11 @@ function saas_settings($settings = null)
         );
     return array(
         'registration_enabled' => !isset($settings['saas_registration_enabled']) || !empty($settings['saas_registration_enabled']),
-        'trial_days' => isset($settings['saas_trial_days']) ? max(0, (int) $settings['saas_trial_days']) : 7,
+        'trial_days' => 0,
         'plans' => $plans,
+        'default_plan' => isset($settings['saas_default_plan']) ? trim((string) $settings['saas_default_plan']) : '',
+        'default_plan_on' => !empty($settings['saas_default_plan_on']),
+        'auto_approve' => !empty($settings['saas_auto_approve']),
         'zaincash_merchant_id' => isset($settings['zaincash_merchant_id']) ? trim((string) $settings['zaincash_merchant_id']) : '',
         'zaincash_secret' => isset($settings['zaincash_secret']) ? (string) $settings['zaincash_secret'] : '',
         'zaincash_msisdn' => isset($settings['zaincash_msisdn']) ? trim((string) $settings['zaincash_msisdn']) : '',
@@ -1268,10 +1309,133 @@ function saas_settings($settings = null)
 }
 
 /**
+ * رسالة واتساب من قوالب مدير البوابة إلى وكيل جديد.
+ * $case: agent_welcome أو agent_approved
+ */
+function saas_notify_agent_portal($pdo, $tenantId, $case)
+{
+    $tenantId = (int) $tenantId;
+    $case = (string) $case;
+    if ($tenantId <= 1 || !$pdo || ($case !== 'agent_welcome' && $case !== 'agent_approved' && $case !== 'agent_renew')) {
+        return false;
+    }
+    if (!function_exists('whatsapp_send') || !function_exists('tpl_fill')) {
+        return false;
+    }
+    $row = function_exists('tenant_row') ? tenant_row($pdo, $tenantId) : null;
+    if (!$row) {
+        return false;
+    }
+    $phone = !empty($row['contact_phone']) ? trim((string) $row['contact_phone']) : '';
+    $name = !empty($row['name']) ? trim((string) $row['name']) : '';
+    $username = $name;
+    $ownerId = !empty($row['owner_user_id']) ? (int) $row['owner_user_id'] : 0;
+    if ($ownerId > 0) {
+        try {
+            $st = $pdo->prepare('SELECT username, display_name, phone FROM admin_users WHERE id = :id LIMIT 1');
+            $st->execute(array(':id' => $ownerId));
+            $own = $st->fetch(PDO::FETCH_ASSOC);
+            if ($own) {
+                if (!empty($own['username'])) {
+                    $username = (string) $own['username'];
+                }
+                if (!empty($own['display_name'])) {
+                    $name = (string) $own['display_name'];
+                }
+                if ($phone === '' && !empty($own['phone'])) {
+                    $phone = trim((string) $own['phone']);
+                }
+            }
+        } catch (Exception $e) {
+        }
+    }
+    if ($phone === '') {
+        return false;
+    }
+    $body = '';
+    $on = true;
+    try {
+        $adm = $pdo->query("SELECT id FROM admin_users WHERE tenant_id = 1 AND role = 'admin' AND is_active = 1 ORDER BY id ASC LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+        if ($adm && function_exists('user_wa_pack_get')) {
+            $pack = user_wa_pack_get($pdo, (int) $adm['id']);
+            if (is_array($pack) && !empty($pack['templates'][$case]) && is_array($pack['templates'][$case])) {
+                $tpl = $pack['templates'][$case];
+                if (isset($tpl['body'])) {
+                    $body = trim((string) $tpl['body']);
+                }
+                if (array_key_exists('on', $tpl)) {
+                    $on = !empty($tpl['on']);
+                }
+            }
+        }
+    } catch (Exception $e) {
+    }
+    if ($body === '' && function_exists('settings_defaults')) {
+        $defs = settings_defaults();
+        $field = 'tpl_agent_welcome';
+        if ($case === 'agent_approved') {
+            $field = 'tpl_agent_approved';
+        } elseif ($case === 'agent_renew') {
+            $field = 'tpl_agent_renew';
+        }
+        $body = isset($defs[$field]) ? trim((string) $defs[$field]) : '';
+    }
+    if (!$on || $body === '') {
+        return false;
+    }
+    $office = '';
+    if (function_exists('settings_load')) {
+        $stLoad = settings_load();
+        $office = isset($stLoad['site_name']) ? trim((string) $stLoad['site_name']) : '';
+    }
+    $package = '';
+    $planCode = !empty($row['plan_code']) ? (string) $row['plan_code'] : '';
+    if ($planCode !== '' && function_exists('saas_settings')) {
+        $saas = saas_settings();
+        if (!empty($saas['plans'][$planCode]['label'])) {
+            $package = (string) $saas['plans'][$planCode]['label'];
+        }
+    }
+    $endRaw = '';
+    if (!empty($row['subscription_expires_at'])) {
+        $endRaw = (string) $row['subscription_expires_at'];
+    } elseif (!empty($row['trial_ends_at'])) {
+        $endRaw = (string) $row['trial_ends_at'];
+    }
+    $endShow = '';
+    if ($endRaw !== '') {
+        $endTs = strtotime($endRaw);
+        $endShow = $endTs ? date('d-m-Y', $endTs) : $endRaw;
+    }
+    $trialDays = '';
+    if (!empty($row['trial_ends_at'])) {
+        $trialTs = strtotime((string) $row['trial_ends_at']);
+        if ($trialTs) {
+            $trialDays = (string) max(0, (int) ceil(($trialTs - time()) / 86400));
+        }
+    }
+    if ($package !== '' && strpos($body, '{package}') === false) {
+        $body .= "\nالباقة: {package}";
+    }
+    $msg = tpl_fill($body, array(
+        'name' => $name !== '' ? $name : $username,
+        'username' => $username,
+        'phone' => $phone,
+        'office' => $office,
+        'package' => $package !== '' ? $package : '—',
+        'to' => $endShow !== '' ? $endShow : '—',
+        'trial_days' => $trialDays !== '' ? $trialDays : '0',
+    ));
+    $config = isset($GLOBALS['config']) && is_array($GLOBALS['config']) ? $GLOBALS['config'] : array();
+    $sent = whatsapp_send($config, $phone, $msg, $case, 'default');
+    return !empty($sent['success']);
+}
+
+/**
  * تسجيل وكيل جديد → tenant pending + مستخدم admin غير نشط للدخول حتى الموافقة
  * @return array(bool, string message, int tenantId, int userId)
  */
-function saas_register_agent($pdo, $agencyName, $username, $displayName, $password, $phone, $email = '')
+function saas_register_agent($pdo, $agencyName, $username, $displayName, $password, $phone, $email = '', $planCode = '')
 {
     ensure_tenants_schema($pdo);
     $agencyName = trim((string) $agencyName);
@@ -1286,9 +1450,20 @@ function saas_register_agent($pdo, $agencyName, $username, $displayName, $passwo
         return array(false, 'اسم الدخول غير صالح', 0, 0);
     }
     try {
-        $ex = $pdo->prepare('SELECT id FROM admin_users WHERE username = :u LIMIT 1');
+        $ex = $pdo->prepare(
+            'SELECT u.id, u.role, t.name
+             FROM admin_users u
+             LEFT JOIN tenants t ON t.id = u.tenant_id
+             WHERE u.username = :u LIMIT 1'
+        );
         $ex->execute(array(':u' => $username));
-        if ($ex->fetchColumn()) {
+        $taken = $ex->fetch(PDO::FETCH_ASSOC);
+        if ($taken) {
+            $roleTaken = isset($taken['role']) ? (string) $taken['role'] : '';
+            $agencyTaken = isset($taken['name']) ? trim((string) $taken['name']) : '';
+            if (($roleTaken === 'agent' || $roleTaken === 'group_manager') && $agencyTaken !== '') {
+                return array(false, 'اسم الدخول مستخدم كوكيل داخل وكالة ' . $agencyTaken, 0, 0);
+            }
             return array(false, 'اسم الدخول مستخدم', 0, 0);
         }
     } catch (Exception $e) {
@@ -1341,6 +1516,21 @@ function saas_register_agent($pdo, $agencyName, $username, $displayName, $passwo
         $pdo->prepare('UPDATE tenants SET owner_user_id = :u WHERE id = :id')
             ->execute(array(':u' => $userId, ':id' => $tenantId));
         $pdo->commit();
+        $planCode = trim((string) $planCode);
+        $saasPlan = function_exists('saas_settings') ? saas_settings() : array('plans' => array());
+        if ($planCode === '' || empty($saasPlan['plans'][$planCode])) {
+            $planCode = function_exists('saas_auto_approve_plan_code') ? saas_auto_approve_plan_code() : '';
+        }
+        if ($planCode !== '') {
+            try {
+                $pdo->prepare('UPDATE tenants SET plan_code = :p WHERE id = :id')
+                    ->execute(array(':p' => $planCode, ':id' => $tenantId));
+            } catch (Exception $ePlan) {
+            }
+        }
+        if (function_exists('saas_notify_agent_portal')) {
+            saas_notify_agent_portal($pdo, $tenantId, 'agent_welcome');
+        }
         return array(true, 'تم التسجيل — بانتظار موافقة الإدارة', $tenantId, $userId);
     } catch (Exception $e) {
         try {
@@ -1354,33 +1544,107 @@ function saas_register_agent($pdo, $agencyName, $username, $displayName, $passwo
 /**
  * موافقة سوبر أدمن → تفعيل + بدء التجريبي
  */
-function saas_approve_tenant($pdo, $tenantId, $settings = null)
+function saas_owner_tenant_id($settings = null)
+{
+    if ($settings === null && function_exists('settings_load')) {
+        $settings = settings_load();
+    }
+    if (!is_array($settings)) {
+        return 0;
+    }
+    $id = isset($settings['saas_owner_tenant_id']) ? (int) $settings['saas_owner_tenant_id'] : 0;
+    return $id > 1 ? $id : 0;
+}
+
+function saas_default_plan_code($settings = null)
+{
+    $saas = saas_settings($settings);
+    $code = isset($saas['default_plan']) ? trim((string) $saas['default_plan']) : '';
+    if ($code === '' || empty($saas['plans'][$code]) || !is_array($saas['plans'][$code])) {
+        return '';
+    }
+    return $code;
+}
+
+function saas_auto_approve_on($settings = null)
+{
+    $saas = saas_settings($settings);
+    return !empty($saas['auto_approve']);
+}
+
+function saas_auto_approve_plan_code($settings = null)
+{
+    if (!saas_auto_approve_on($settings)) {
+        return '';
+    }
+    return saas_default_plan_code($settings);
+}
+
+function saas_assign_default_plan($pdo, $tenantId, $settings = null)
+{
+    $tenantId = (int) $tenantId;
+    $code = saas_default_plan_code($settings);
+    if ($tenantId <= 1 || $code === '' || !$pdo) {
+        return '';
+    }
+    try {
+        $pdo->prepare('UPDATE tenants SET plan_code = :p WHERE id = :id AND (plan_code IS NULL OR plan_code = "")')
+            ->execute(array(':p' => $code, ':id' => $tenantId));
+    } catch (Exception $e) {
+        return '';
+    }
+    return $code;
+}
+
+function saas_approve_tenant($pdo, $tenantId, $settings = null, $opts = null)
 {
     $tenantId = (int) $tenantId;
     if ($tenantId <= 1) {
         return array(false, 'لا يمكن تعديل الشركة الافتراضية هكذا');
     }
     $saas = saas_settings($settings);
-    $trialDays = (int) $saas['trial_days'];
-    $trialEnd = $trialDays > 0
-        ? date('Y-m-d H:i:s', time() + ($trialDays * 86400))
-        : null;
+    $planCode = '';
+    $planDays = 0;
+    if (is_array($opts) && !empty($opts['plan_code'])) {
+        $wantPlan = (string) $opts['plan_code'];
+        if (isset($saas['plans'][$wantPlan]) && is_array($saas['plans'][$wantPlan])) {
+            $planCode = $wantPlan;
+            $planDays = isset($saas['plans'][$wantPlan]['days']) ? (int) $saas['plans'][$wantPlan]['days'] : 0;
+        }
+    }
+    if ($planCode === '') {
+        $rowPlan = function_exists('tenant_row') ? tenant_row($pdo, $tenantId) : null;
+        if ($rowPlan && !empty($rowPlan['plan_code']) && isset($saas['plans'][$rowPlan['plan_code']])) {
+            $planCode = (string) $rowPlan['plan_code'];
+            $planDays = isset($saas['plans'][$planCode]['days']) ? (int) $saas['plans'][$planCode]['days'] : 0;
+        }
+    }
+    if ($planCode === '' || $planDays <= 0) {
+        return array(false, 'اختار الباقة');
+    }
+    $trialEnd = null;
+    $subEnd = $planDays > 0 ? date('Y-m-d H:i:s', time() + ($planDays * 86400)) : null;
     try {
-        $pdo->prepare(
-            'UPDATE tenants SET status = "active", is_active = 1, trial_ends_at = :tr WHERE id = :id'
-        )->execute(array(
-            ':tr' => $trialEnd,
-            ':id' => $tenantId,
-        ));
-        if ($trialEnd) {
+        $sql = 'UPDATE tenants SET status = "active", is_active = 1, trial_ends_at = :tr';
+        $bind = array(':tr' => $trialEnd, ':id' => $tenantId);
+        if ($planCode !== '') {
+            $sql .= ', plan_code = :pc';
+            $bind[':pc'] = $planCode;
+        }
+        $sql .= ' WHERE id = :id';
+        $pdo->prepare($sql)->execute($bind);
+        if ($subEnd) {
             $pdo->prepare(
                 'UPDATE tenants SET subscription_expires_at = :tr
                  WHERE id = :id AND (subscription_expires_at IS NULL OR subscription_expires_at < :tr2)'
-            )->execute(array(':tr' => $trialEnd, ':tr2' => $trialEnd, ':id' => $tenantId));
+            )->execute(array(':tr' => $subEnd, ':tr2' => $subEnd, ':id' => $tenantId));
         }
         $pdo->prepare('UPDATE admin_users SET is_active = 1 WHERE tenant_id = :t AND role = "admin"')
             ->execute(array(':t' => $tenantId));
-        return array(true, 'تمت الموافقة وبدء الفترة التجريبية');
+        if (function_exists('saas_notify_agent_portal')) {
+            saas_notify_agent_portal($pdo, $tenantId, 'agent_approved');
+        }
+        return array(true, 'تمت الموافقة');
     } catch (Exception $e) {
         return array(false, 'تعذر الموافقة');
     }
@@ -1472,13 +1736,18 @@ function saas_extend_subscription($pdo, $tenantId, $periodDays, $planCode = null
  * إضافة مستخدم نظام من الأدمن: وكالة + دخول فعّال فوراً
  * @return array(bool, string)
  */
-function saas_admin_create_user($pdo, $agencyName, $username, $displayName, $password, $phone, $settings = null, $email = '')
+function saas_admin_create_user($pdo, $agencyName, $username, $displayName, $password, $phone, $settings = null, $email = '', $opts = null)
 {
-    list($ok, $msg, $tenantId) = saas_register_agent($pdo, $agencyName, $username, $displayName, $password, $phone, $email);
+    $email = trim((string) $email);
+    if ($email !== '' && !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        return array(false, 'الإيميل غير صالح');
+    }
+    $planNew = (is_array($opts) && !empty($opts['plan_code'])) ? (string) $opts['plan_code'] : '';
+    list($ok, $msg, $tenantId) = saas_register_agent($pdo, $agencyName, $username, $displayName, $password, $phone, $email, $planNew);
     if (!$ok) {
         return array(false, $msg);
     }
-    list($ok2, $msg2) = saas_approve_tenant($pdo, $tenantId, $settings);
+    list($ok2, $msg2) = saas_approve_tenant($pdo, $tenantId, $settings, $opts);
     return array($ok2, $ok2 ? 'تمت إضافة المستخدم وتفعيله' : $msg2);
 }
 
@@ -1505,6 +1774,9 @@ function saas_admin_update_user($pdo, $tenantId, $agencyName, $username, $displa
     }
     if (!preg_match('/^[a-zA-Z0-9._@-]{2,40}$/', $username)) {
         return array(false, 'اسم الدخول غير صالح');
+    }
+    if ($email !== '' && !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        return array(false, 'الإيميل غير صالح');
     }
     $owner = $pdo->prepare('SELECT owner_user_id FROM tenants WHERE id = :id LIMIT 1');
     $owner->execute(array(':id' => $tenantId));

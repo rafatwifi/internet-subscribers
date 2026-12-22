@@ -53,7 +53,7 @@ function gdrive_http($url, $post, $headers = array())
     }
     $ch = curl_init($url);
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-    curl_setopt($ch, CURLOPT_TIMEOUT, 60);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 180);
     curl_setopt($ch, CURLOPT_POST, true);
     curl_setopt($ch, CURLOPT_POSTFIELDS, $post);
     if ($headers) {
@@ -146,6 +146,64 @@ function gdrive_upload_file($path, $name)
     );
     if (!$upOk) {
         return array(false, 'فشل الرفع');
+    }
+    return array(true, 'ok');
+}
+
+function gdrive_get($url, $token)
+{
+    if (!function_exists('curl_init')) {
+        return array(false, 'cURL غير متوفر', 0);
+    }
+    $ch = curl_init($url);
+    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 180);
+    curl_setopt($ch, CURLOPT_HTTPHEADER, array('Authorization: Bearer ' . $token));
+    $body = curl_exec($ch);
+    $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+    if ($body === false) {
+        return array(false, '', $code);
+    }
+    return array($code >= 200 && $code < 300, $body, $code);
+}
+
+function gdrive_list_backups()
+{
+    list($ok, $tokenOrMsg) = gdrive_access_token();
+    if (!$ok) {
+        return array();
+    }
+    $g = gdrive_settings();
+    $q = "name contains 'portal-backup-' and trashed = false";
+    if ($g['folder_id'] !== '') {
+        $q .= " and '" . str_replace("'", "\\'", $g['folder_id']) . "' in parents";
+    }
+    $url = 'https://www.googleapis.com/drive/v3/files?pageSize=20&orderBy=createdTime desc&fields=files(id,name,createdTime,size)&q=' . rawurlencode($q);
+    list($got, $body) = gdrive_get($url, $tokenOrMsg);
+    $json = json_decode($body, true);
+    if (!$got || !is_array($json) || empty($json['files']) || !is_array($json['files'])) {
+        return array();
+    }
+    return $json['files'];
+}
+
+function gdrive_download_file($fileId, $dest)
+{
+    $fileId = preg_replace('/[^A-Za-z0-9_-]/', '', (string) $fileId);
+    if ($fileId === '') {
+        return array(false, 'ملف كوكل غير صالح');
+    }
+    list($ok, $tokenOrMsg) = gdrive_access_token();
+    if (!$ok) {
+        return array(false, $tokenOrMsg);
+    }
+    list($got, $body) = gdrive_get('https://www.googleapis.com/drive/v3/files/' . $fileId . '?alt=media', $tokenOrMsg);
+    if (!$got || $body === '') {
+        return array(false, 'تعذر تنزيل النسخة من كوكل درايف');
+    }
+    if (@file_put_contents($dest, $body) === false) {
+        return array(false, 'تعذر حفظ النسخة المنزلة');
     }
     return array(true, 'ok');
 }

@@ -6,20 +6,15 @@ require_once __DIR__ . '/../includes/settings_tabs.php';
 require_login();
 require_perm('backup');
 if (!function_exists('is_super_admin_user') || !is_super_admin_user()) {
-    flash('error', 'النسخ الاحتياطي للمنصة فقط');
-    redirect('settings.php?tab=sas');
+    flash('error', 'النسخة الاحتياطية لأدمن البوابة فقط');
+    redirect('index.php');
 }
 
-function backup_tables()
-{
-    return array('subscribers', 'service_plans', 'subscriptions', 'invoices', 'message_logs', 'activity_logs');
-}
-
-$isPlatform = function_exists('is_super_admin_user') && is_super_admin_user();
+$isEn = ($lang === 'en');
 
 if (isset($_GET['gdrive']) && $_GET['gdrive'] === 'connect') {
-    if (!$isPlatform || !function_exists('gdrive_auth_url')) {
-        flash('error', 'الربط لأدمن المنصة');
+    if (!function_exists('gdrive_auth_url')) {
+        flash('error', 'ربط كوكل غير متوفر');
         redirect('backup.php');
     }
     $g = gdrive_settings();
@@ -31,105 +26,30 @@ if (isset($_GET['gdrive']) && $_GET['gdrive'] === 'connect') {
     exit;
 }
 
-if (isset($_GET['download']) && $_GET['download'] === 'platform' && function_exists('platform_backup_sql')) {
-    $tid = $isPlatform ? 0 : (function_exists('current_tenant_id') ? (int) current_tenant_id() : 1);
-    $out = platform_backup_sql($pdo, null, $tid);
-    header('Content-Type: application/sql; charset=utf-8');
-    header('Content-Disposition: attachment; filename="platform-backup-' . date('Ymd-His') . '.sql"');
-    echo $out;
-    exit;
-}
-
-if (isset($_GET['download']) && $_GET['download'] === 'agents' && function_exists('platform_agents_pack_zip')) {
-    $tid = $isPlatform ? 0 : (function_exists('current_tenant_id') ? (int) current_tenant_id() : 1);
-    list($ok, $path, $msg) = platform_agents_pack_zip($pdo, $tid);
-    if (!$ok || !is_file($path)) {
-        flash('error', $msg);
-        redirect('backup.php');
-    }
-    header('Content-Type: application/zip');
-    header('Content-Disposition: attachment; filename="' . basename($path) . '"');
-    readfile($path);
-    exit;
-}
-
-if (isset($_GET['download']) && $_GET['download'] === 'saved' && function_exists('backup_file_for_download')) {
-    $path = backup_file_for_download(isset($_GET['name']) ? $_GET['name'] : '');
+if (isset($_GET['download']) && $_GET['download'] === 'saved' && function_exists('portal_backup_file')) {
+    $path = portal_backup_file(isset($_GET['name']) ? $_GET['name'] : '');
     if ($path === '') {
         flash('error', 'الملف مو موجود');
         redirect('backup.php');
     }
-    header('Content-Type: application/sql; charset=utf-8');
+    header('Content-Type: application/zip');
     header('Content-Disposition: attachment; filename="' . basename($path) . '"');
+    header('Content-Length: ' . filesize($path));
     readfile($path);
     exit;
 }
 
-if (isset($_GET['download']) && $_GET['download'] === '1' && function_exists('backup_write_now')) {
-    list($okNow, $pathNow, $msgNow) = backup_write_now($pdo, 'manual');
-    if (!$okNow || !is_file($pathNow)) {
-        flash('error', $msgNow !== '' ? $msgNow : 'تعذر إنشاء النسخة');
-        redirect('backup.php');
-    }
-    header('Content-Type: application/sql; charset=utf-8');
-    header('Content-Disposition: attachment; filename="' . basename($pathNow) . '"');
-    readfile($pathNow);
-    exit;
-}
-
-if (isset($_GET['download'])) {
-    if (!$isPlatform && function_exists('platform_backup_sql')) {
-        $tid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 1;
-        $out = platform_backup_sql($pdo, null, $tid);
-        header('Content-Type: application/sql; charset=utf-8');
-        header('Content-Disposition: attachment; filename="agency-backup-' . date('Ymd-His') . '.sql"');
-        echo $out;
-        exit;
-    }
-    global $pdo, $config;
-    $dbName = $config['db']['name'];
-    $out = "-- WiFi-Net-SALES backup " . date('Y-m-d H:i:s') . "\n";
-    $out .= "SET NAMES utf8mb4;\n";
-    $out .= "SET FOREIGN_KEY_CHECKS=0;\n";
-
-    foreach (backup_tables() as $table) {
-        $out .= "\nTRUNCATE TABLE `{$table}`;\n";
-        $rows = $pdo->query("SELECT * FROM `{$table}`")->fetchAll(PDO::FETCH_ASSOC);
-        foreach ($rows as $row) {
-            $cols = array();
-            $vals = array();
-            foreach ($row as $k => $v) {
-                $cols[] = '`' . str_replace('`', '``', $k) . '`';
-                if ($v === null) {
-                    $vals[] = 'NULL';
-                } else {
-                    $vals[] = $pdo->quote($v);
-                }
-            }
-            $out .= 'INSERT INTO `' . $table . '` (' . implode(',', $cols) . ') VALUES (' . implode(',', $vals) . ");\n";
-        }
-    }
-    $out .= "SET FOREIGN_KEY_CHECKS=1;\n";
-
-    header('Content-Type: application/sql; charset=utf-8');
-    header('Content-Disposition: attachment; filename="wifi-net-sales-backup-' . date('Ymd-His') . '.sql"');
-    echo $out;
-    exit;
-}
-
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && post('action') === 'save_gdrive') {
-    if (!verify_csrf(post('csrf')) || !$isPlatform) {
+    if (!verify_csrf(post('csrf'))) {
         flash('error', 'طلب غير صالح');
         redirect('backup.php');
     }
-    if (function_exists('settings_save')) {
-        settings_save(array(
-            'gdrive_client_id' => trim((string) post('gdrive_client_id')),
-            'gdrive_client_secret' => trim((string) post('gdrive_client_secret')),
-            'gdrive_folder_id' => trim((string) post('gdrive_folder_id')),
-        ));
-    }
-    flash('success', 'حُفظت إعدادات كوكل درايف');
+    settings_save(array(
+        'gdrive_client_id' => trim((string) post('gdrive_client_id')),
+        'gdrive_client_secret' => trim((string) post('gdrive_client_secret')),
+        'gdrive_folder_id' => trim((string) post('gdrive_folder_id')),
+    ));
+    flash('success', 'انحفظت إعدادات كوكل درايف');
     redirect('backup.php');
 }
 
@@ -138,192 +58,175 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && post('action') === 'save_backup_aut
         flash('error', 'طلب غير صالح');
         redirect('backup.php');
     }
-    list(, , , $prefKey) = backup_current_scope();
-    backup_prefs_set($prefKey, (int) post('backup_hours', '0'), (int) post('backup_max', '7'));
-    flash('success', 'تم حفظ إعداد النسخ التلقائي');
+    backup_prefs_set('system', (int) post('backup_hours', '0'), (int) post('backup_max', '7'));
+    flash('success', 'انحفظ النسخ التلقائي');
     redirect('backup.php');
 }
 
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && post('action') === 'backup_drive') {
-    if (!verify_csrf(post('csrf'))) {
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && post('action') === 'backup_now') {
+    if (!verify_csrf(post('csrf')) || !function_exists('portal_backup_store_and_drive')) {
         flash('error', 'طلب غير صالح');
         redirect('backup.php');
     }
-    if (!function_exists('platform_backup_snapshot')) {
-        flash('error', 'النسخ غير متوفر');
-        redirect('backup.php');
-    }
-    list($ok, $path, $msg) = platform_backup_snapshot($pdo, $config, 'manual');
-    flash($ok ? 'success' : 'error', $msg);
-    redirect('backup.php');
-}
-
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && post('action') === 'import_agents') {
-    if (!verify_csrf(post('csrf'))) {
-        flash('error', 'طلب غير صالح');
-        redirect('backup.php');
-    }
-    if (empty($_FILES['pack']['tmp_name']) || !function_exists('platform_agents_pack_import')) {
-        flash('error', 'اختر ملف الحزمة');
-        redirect('backup.php');
-    }
-    if (function_exists('platform_backup_snapshot')) {
-        list($bakOk, $bakPath, $bakMsg) = platform_backup_snapshot($pdo, $config, 'pre-import-agents');
-        if (!$bakOk) {
-            flash('error', 'توقف الاستيراد — النسخة فشلت: ' . $bakMsg);
-            redirect('backup.php');
-        }
-    }
-    $tid = $isPlatform ? 0 : (function_exists('current_tenant_id') ? (int) current_tenant_id() : 1);
-    list($ok, $msg) = platform_agents_pack_import($pdo, $_FILES['pack']['tmp_name'], $tid);
+    list($ok, $path, $msg) = portal_backup_store_and_drive($pdo, 'manual');
     flash($ok ? 'success' : 'error', $msg);
     redirect('backup.php');
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && post('action') === 'restore') {
     if (!verify_csrf(post('csrf'))) {
-        flash('error', 'Invalid request');
+        flash('error', 'طلب غير صالح');
         redirect('backup.php');
     }
-    if (empty($_FILES['backup_file']['tmp_name'])) {
-        flash('error', 'No file');
+    if (empty($_FILES['backup_file']['tmp_name']) || !function_exists('portal_backup_restore_zip')) {
+        flash('error', 'اختار ملف النسخة الاحتياطية');
         redirect('backup.php');
     }
-    $sql = file_get_contents($_FILES['backup_file']['tmp_name']);
-    if ($sql === false || trim($sql) === '') {
-        flash('error', 'Empty backup');
-        redirect('backup.php');
-    }
-
-    if (function_exists('backup_restore_sql')) {
-        $allowFull = post('allow_full') === '1';
-        list($okRe, $msgRe) = backup_restore_sql($pdo, $sql, $isPlatform, $allowFull);
-        flash($okRe ? 'success' : 'error', $msgRe);
-    } else {
-        flash('error', 'الاسترجاع غير متوفر');
-    }
+    list($ok, $msg) = portal_backup_restore_zip($pdo, $_FILES['backup_file']['tmp_name']);
+    flash($ok ? 'success' : 'error', $msg);
     redirect('backup.php');
 }
 
-render_header(t('backup'), 'backup', 'Download / restore database');
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && post('action') === 'restore_drive') {
+    if (!verify_csrf(post('csrf')) || !function_exists('gdrive_download_file') || !function_exists('portal_backup_restore_zip')) {
+        flash('error', 'طلب غير صالح');
+        redirect('backup.php');
+    }
+    $fileId = trim((string) post('drive_id', ''));
+    $dest = portal_backup_dir() . '/drive-restore-' . date('Ymd-His') . '.zip';
+    list($dlOk, $dlMsg) = gdrive_download_file($fileId, $dest);
+    if (!$dlOk) {
+        flash('error', $dlMsg);
+        redirect('backup.php');
+    }
+    list($ok, $msg) = portal_backup_restore_zip($pdo, $dest);
+    flash($ok ? 'success' : 'error', $msg);
+    redirect('backup.php');
+}
+
+$prefs = function_exists('backup_prefs_get') ? backup_prefs_get('system') : array('hours' => 0, 'max' => 7, 'last' => '');
+$files = function_exists('portal_backup_list') ? portal_backup_list() : array();
+$g = function_exists('gdrive_settings') ? gdrive_settings() : array('client_id' => '', 'client_secret' => '', 'folder_id' => '', 'refresh_token' => '');
+$ready = function_exists('gdrive_is_ready') && gdrive_is_ready();
+$redir = function_exists('gdrive_redirect_uri') ? gdrive_redirect_uri() : '';
+$driveFiles = ($ready && function_exists('gdrive_list_backups')) ? gdrive_list_backups() : array();
+
+render_header($isEn ? 'Backup' : 'نسخة احتياطية', 'backup');
 render_settings_tabs('backup');
 ?>
-<div class="panel">
-    <h2><?php echo e(t('backup_now')); ?></h2>
-    <p class="meta"><?php
-        list($bkKind) = function_exists('backup_current_scope') ? backup_current_scope() : array('tenant');
-        if ($bkKind === 'system') {
-            echo e($lang === 'en' ? 'A new full-system file is written the moment you click.' : 'ينشأ ملف جديد لكل النظام لحظة الضغط، ويُحفظ في مجلد التصدير.');
-        } elseif ($bkKind === 'agent') {
-            echo e($lang === 'en' ? 'Only this agent’s subscribers are included.' : 'النسخة لمشتركيك أنت فقط، مو كل الوكالة. تُنشأ الآن وتُحفظ في مجلد التصدير.');
-        } else {
-            echo e($lang === 'en' ? 'Only this agency is included.' : 'النسخة لوكالتك فقط. تُنشأ الآن وتُحفظ في مجلد التصدير.');
-        }
-    ?></p>
-    <div class="actions">
-        <a class="btn" href="backup.php?download=1"><?php echo e(t('backup_now')); ?></a>
-        <a class="btn secondary" href="backup.php?download=platform"><?php echo e($lang === 'en' ? 'Platform SQL' : 'نسخة المنصة'); ?></a>
-        <a class="btn secondary" href="backup.php?download=agents"><?php echo e($lang === 'en' ? 'Agents pack' : 'حزمة الوكلاء'); ?></a>
-    </div>
-    <form method="post" style="margin-top:12px">
-        <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
-        <input type="hidden" name="action" value="backup_drive">
-        <button class="btn ghost" type="submit"><?php echo e($lang === 'en' ? 'Save + Google Drive' : 'حفظ ورفع كوكل درايف'); ?></button>
-    </form>
-</div>
-<?php
-$bkPrefs = function_exists('backup_prefs_get') ? backup_prefs_get(backup_current_scope()[3]) : array('hours' => 0, 'max' => 7);
-$bkFiles = function_exists('backup_list_files') ? backup_list_files() : array();
-?>
-<div class="panel">
-    <h2><?php echo e($lang === 'en' ? 'Automatic copies' : 'نسخ تلقائي'); ?></h2>
+<div class="panel bk-hero">
+    <h2><?php echo e($isEn ? 'Backup' : 'نسخة احتياطية'); ?></h2>
+    <p class="meta"><?php echo e($isEn
+        ? 'One file keeps the portal data as it is: accounts, passwords, subscribers, debts, settings, and uploads. WhatsApp sessions stay out and need a new link after restore.'
+        : 'ملف واحد يحفظ بيانات البوابة كما هي: الحسابات وكلمات المرور والمشتركين والديون والإعدادات والصور والفواتير. جلسة واتساب ما تدخل، وبعد الاسترجاع تربط الرقم من جديد. نزّل الملف أو اربطه بكوكل درايف، لأن النسخة اللي تبقى على نفس السيرفر تضيع إذا تلف السيرفر.'); ?></p>
     <form method="post">
         <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
-        <input type="hidden" name="action" value="save_backup_auto">
-        <div class="form-grid" style="max-width:520px">
-            <div>
-                <label><?php echo e($lang === 'en' ? 'Every (hours, 0 = off)' : 'كل كم ساعة (0 = إيقاف)'); ?></label>
-                <input type="number" name="backup_hours" min="0" max="720" value="<?php echo (int) $bkPrefs['hours']; ?>">
-            </div>
-            <div>
-                <label><?php echo e($lang === 'en' ? 'Max copies' : 'الحد الأقصى للنسخ'); ?></label>
-                <input type="number" name="backup_max" min="1" max="60" value="<?php echo (int) $bkPrefs['max']; ?>">
-            </div>
-        </div>
-        <div class="actions"><button class="btn" type="submit"><?php echo e(t('save')); ?></button></div>
+        <input type="hidden" name="action" value="backup_now">
+        <button class="btn" type="submit"><?php echo e($isEn ? 'Create backup now' : 'إنشاء نسخة الآن'); ?></button>
     </form>
-    <?php if ($bkFiles): ?>
-        <ul class="meta">
-            <?php foreach ($bkFiles as $bf): ?>
-                <li><a href="backup.php?download=saved&amp;name=<?php echo e(basename($bf)); ?>"><?php echo e(basename($bf)); ?></a>
-                    — <?php echo e(date('Y-m-d H:i', filemtime($bf))); ?></li>
+    <?php if (!empty($prefs['last'])): ?>
+        <p class="meta"><?php echo e(($isEn ? 'Last copy: ' : 'آخر نسخة: ') . $prefs['last']); ?></p>
+    <?php endif; ?>
+</div>
+
+<div class="panel">
+    <h2><?php echo e($isEn ? 'Saved copies' : 'النسخ المحفوظة'); ?></h2>
+    <?php if (!$files): ?>
+        <p class="meta"><?php echo e($isEn ? 'No backup yet.' : 'ماكو نسخة بعد.'); ?></p>
+    <?php else: ?>
+        <ul class="bk-list">
+            <?php foreach ($files as $bf): ?>
+                <li>
+                    <a href="backup.php?download=saved&amp;name=<?php echo e(basename($bf)); ?>"><?php echo e(basename($bf)); ?></a>
+                    <span><?php echo e(date('Y-m-d H:i', filemtime($bf))); ?> · <?php echo e(number_format(filesize($bf) / 1048576, 1)); ?> MB</span>
+                </li>
             <?php endforeach; ?>
         </ul>
     <?php endif; ?>
 </div>
 
 <div class="panel">
-    <h2><?php echo e($lang === 'en' ? 'Import agents pack' : 'استيراد حزمة الوكلاء'); ?></h2>
-    <p class="meta"><?php echo e($lang === 'en'
-        ? 'Zip of users, subscribers, debts, activations, and card prices. A backup runs first.'
-        : 'ملف الوكلاء مع المشتركين والديون والتفعيلات وأسعار الكروت. تُحفظ نسخة قبل الاستيراد.'); ?></p>
-    <form method="post" enctype="multipart/form-data">
+    <h2><?php echo e($isEn ? 'Automatic copies' : 'نسخ تلقائي'); ?></h2>
+    <form method="post">
         <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
-        <input type="hidden" name="action" value="import_agents">
-        <input type="file" name="pack" accept=".zip,application/zip" required>
-        <div class="actions">
-            <button class="btn" type="submit"><?php echo e(t('import')); ?></button>
+        <input type="hidden" name="action" value="save_backup_auto">
+        <div class="form-grid" style="max-width:520px">
+            <div>
+                <label><?php echo e($isEn ? 'Every (hours, 0 = off)' : 'كل كم ساعة (0 = إيقاف)'); ?></label>
+                <input type="number" name="backup_hours" min="0" max="720" value="<?php echo (int) $prefs['hours']; ?>">
+            </div>
+            <div>
+                <label><?php echo e($isEn ? 'Keep copies' : 'عدد النسخ المحفوظة'); ?></label>
+                <input type="number" name="backup_max" min="1" max="60" value="<?php echo (int) $prefs['max']; ?>">
+            </div>
         </div>
+        <div class="actions"><button class="btn" type="submit"><?php echo e($isEn ? 'Save' : 'حفظ'); ?></button></div>
     </form>
 </div>
 
-<?php if ($isPlatform):
-    $g = function_exists('gdrive_settings') ? gdrive_settings() : array('client_id' => '', 'client_secret' => '', 'folder_id' => '', 'refresh_token' => '');
-    $ready = function_exists('gdrive_is_ready') && gdrive_is_ready();
-    $redir = function_exists('gdrive_redirect_uri') ? gdrive_redirect_uri() : '';
-?>
 <div class="panel">
-    <h2>كوكول درايف</h2>
-    <p class="meta">اربط حساب كوكل ثم أي نسخة (قبل الاستيراد أو من الزر أعلاه) تُرفع تلقائياً. ضع Redirect URI في Google Cloud: <?php echo e($redir); ?></p>
-    <p class="meta"><?php echo $ready ? 'الحالة: مربوط' : 'الحالة: غير مربوط'; ?></p>
+    <h2><?php echo e($isEn ? 'Google Drive' : 'كوكل درايف'); ?></h2>
+    <p class="meta"><?php echo e($ready
+        ? ($isEn ? 'Connected. New backups upload here automatically.' : 'مربوط. النسخ الجديدة تنرفع هنا تلقائياً.')
+        : ($isEn ? 'Not connected yet. Save the Google keys, then connect.' : 'بعده مو مربوط. احفظ مفاتيح كوكل ثم اضغط ربط.')); ?></p>
+    <p class="meta"><?php echo e(($isEn ? 'Redirect URI: ' : 'رابط الرجوع في Google Cloud: ') . $redir); ?></p>
     <form method="post">
         <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
         <input type="hidden" name="action" value="save_gdrive">
         <div class="form-grid">
             <div>
                 <label>Client ID</label>
-                <input name="gdrive_client_id" value="<?php echo e($g['client_id']); ?>">
+                <input name="gdrive_client_id" value="<?php echo e($g['client_id']); ?>" autocomplete="off">
             </div>
             <div>
                 <label>Client Secret</label>
-                <input name="gdrive_client_secret" value="<?php echo e($g['client_secret']); ?>">
+                <input name="gdrive_client_secret" value="<?php echo e($g['client_secret']); ?>" autocomplete="off">
             </div>
             <div>
-                <label>Folder ID</label>
-                <input name="gdrive_folder_id" value="<?php echo e($g['folder_id']); ?>" placeholder="اختياري">
+                <label><?php echo e($isEn ? 'Folder ID' : 'رقم المجلد'); ?></label>
+                <input name="gdrive_folder_id" value="<?php echo e($g['folder_id']); ?>" placeholder="<?php echo e($isEn ? 'Optional' : 'اختياري'); ?>">
             </div>
         </div>
         <div class="actions">
-            <button class="btn" type="submit">حفظ</button>
-            <a class="btn secondary" href="backup.php?gdrive=connect">ربط كوكل</a>
+            <button class="btn" type="submit"><?php echo e($isEn ? 'Save' : 'حفظ'); ?></button>
+            <a class="btn secondary" href="backup.php?gdrive=connect"><?php echo e($isEn ? 'Connect Google' : 'ربط كوكل'); ?></a>
         </div>
     </form>
+    <?php if ($driveFiles): ?>
+        <ul class="bk-list">
+            <?php foreach ($driveFiles as $df): ?>
+                <li>
+                    <span><?php echo e(isset($df['name']) ? $df['name'] : ''); ?></span>
+                    <form method="post" onsubmit="return confirm(<?php echo json_encode($isEn ? 'Restore this Drive copy?' : 'استرجاع هذه النسخة من كوكل؟'); ?>);">
+                        <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
+                        <input type="hidden" name="action" value="restore_drive">
+                        <input type="hidden" name="drive_id" value="<?php echo e(isset($df['id']) ? $df['id'] : ''); ?>">
+                        <button class="btn sm danger" type="submit"><?php echo e($isEn ? 'Restore' : 'استرجاع'); ?></button>
+                    </form>
+                </li>
+            <?php endforeach; ?>
+        </ul>
+    <?php endif; ?>
 </div>
-<?php endif; ?>
 
 <div class="panel">
-    <h2><?php echo e(t('restore')); ?></h2>
+    <h2><?php echo e($isEn ? 'Restore' : 'استرجاع'); ?></h2>
+    <p class="meta"><?php echo e($isEn
+        ? 'After a new Ubuntu install, upload the portal files, then restore this zip. A safety copy is saved first.'
+        : 'بعد تنصيب أوبنتو جديد، ارفع ملفات البوابة ثم استرجع هذا الملف. قبل الاسترجاع تنحفظ نسخة أمان.'); ?></p>
     <form method="post" enctype="multipart/form-data">
         <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
         <input type="hidden" name="action" value="restore">
-        <input type="file" name="backup_file" accept=".sql,text/plain" required>
-        <?php if ($isPlatform): ?>
-            <label class="meta"><input type="checkbox" name="allow_full" value="1"> استبدال قاعدة النظام كامل (الملفات القديمة اللي بيها مسح جداول)</label>
-        <?php endif; ?>
-        <p class="meta">قبل الاسترجاع تنحفظ نسخة جديدة. نسخة الوكيل ما تمس بيانات وكيل ثاني، ونسخة الوكالة ما تمس وكالة ثانية.</p>
+        <input type="file" name="backup_file" accept=".zip,application/zip" required>
         <div class="actions">
-            <button class="btn danger" type="submit" onclick="return confirm('Restore will overwrite current data. Continue?');"><?php echo e(t('restore')); ?></button>
+            <button class="btn danger" type="submit" onclick="return confirm(<?php echo json_encode($isEn ? 'Restore will replace current portal data. Continue?' : 'الاسترجاع يرجع بيانات البوابة من النسخة. نكمّل؟'); ?>);"><?php echo e($isEn ? 'Restore' : 'استرجاع'); ?></button>
         </div>
     </form>
 </div>
+<style>
+.bk-hero .btn { min-width: 180px; }
+.bk-list { list-style: none; margin: 10px 0 0; padding: 0; }
+.bk-list li { display: flex; justify-content: space-between; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid #e2e8f0; }
+.bk-list span { color: #64748b; font-weight: 700; font-size: 12px; }
+</style>
 <?php render_footer(); ?>

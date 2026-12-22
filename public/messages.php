@@ -127,6 +127,11 @@ if (!in_array($mode, array('filter', 'log', 'templates', 'schedule'), true)) {
 if ($mode === 'schedule' && (!function_exists('user_can') || !user_can('settings'))) {
     $mode = 'log';
 }
+$msgPlatformAdmin = function_exists('is_super_admin_user') && is_super_admin_user()
+    && !(function_exists('is_impersonating') && is_impersonating());
+if ($msgPlatformAdmin && $mode !== 'templates' && $mode !== 'log') {
+    $mode = 'log';
+}
 if ($filter === 'overdue' || !in_array($filter, array('debt', 'days'), true)) {
     $filter = 'debt';
 }
@@ -255,6 +260,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'debt_created', 'payment_ok', 'debt_remind', 'reminder_auto', 'days_left',
             'expiry_soon', 'unpaid_overdue', 'schedule_cut', 'card_transfer', 'card_pull',
             'account_created', 'phone_added', 'auto_activate_on',
+            'agent_welcome', 'agent_approved', 'agent_renew',
             'device_watch_up', 'device_watch_down', 'device_watch_new',
             'device_watch_site_down', 'device_watch_site_up',
         );
@@ -389,6 +395,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $cases[$ck] = in_array($v, $allowedKeys, true) ? $v : '__none__';
         }
 
+        if (!empty($msgPlatformAdmin) && function_exists('user_wa_pack_get')) {
+            $prevPack = user_wa_pack_get($pdo);
+            if (is_array($prevPack) && !empty($prevPack['templates']) && is_array($prevPack['templates'])) {
+                foreach ($prevPack['templates'] as $keepKey => $keepRow) {
+                    if (!isset($catalog[$keepKey]) && is_array($keepRow)) {
+                        $catalog[$keepKey] = $keepRow;
+                    }
+                }
+            }
+            if (is_array($prevPack) && !empty($prevPack['cases']) && is_array($prevPack['cases'])) {
+                foreach ($prevPack['cases'] as $keepCase => $keepTpl) {
+                    if (!isset($cases[$keepCase])) {
+                        $cases[$keepCase] = $keepTpl;
+                    }
+                }
+            }
+        }
         $okSave = function_exists('user_wa_pack_save') && user_wa_pack_save($pdo, array(
             'templates' => $catalog,
             'cases' => $cases,
@@ -950,6 +973,9 @@ if ($mode === 'log') {
     // السجل الافتراضي = رسائل المشتركين + تحويل/سحب/تسديد الكروت
     $where = '1=1';
     $params = array();
+    if (!empty($msgPlatformAdmin)) {
+        $where .= " AND IFNULL(m.subscriber_id, 0) = 0 AND REPLACE(m.message_type, '_retry', '') IN ('agent_welcome','agent_approved','agent_renew')";
+    }
     $mineSess = function_exists('whatsapp_session_id') ? whatsapp_session_id() : '';
     $waLogScope = ($mineSess !== '' && $mineSess !== 'default'
         && function_exists('whatsapp_log_uses_parent_scope') && whatsapp_log_uses_parent_scope()
@@ -963,7 +989,9 @@ if ($mode === 'log') {
     $cardScope = ($logTid > 0)
         ? '(IFNULL(m.subscriber_id, 0) = 0 AND REPLACE(m.message_type, \'_retry\', \'\') IN (' . $cardTypeSql . ') AND (m.tenant_id = ' . $logTid . ' OR m.tenant_id IS NULL))'
         : '(IFNULL(m.subscriber_id, 0) = 0 AND REPLACE(m.message_type, \'_retry\', \'\') IN (' . $cardTypeSql . '))';
-    if ($wantCardOnly) {
+    if (!empty($msgPlatformAdmin)) {
+        // سجل الأدمن: رسائل مستخدمي البوابة فقط، بدون نطاق المشتركين
+    } elseif ($wantCardOnly) {
         $where .= ' AND ' . $cardScope;
     } elseif ($waLogScope !== '') {
         $where .= ' AND ((m.subscriber_id > 0' . $waLogScope . ') OR ' . $cardScope . ')';
@@ -1069,6 +1097,27 @@ if ($mode === 'log') {
                      WHERE phone IS NOT NULL AND phone <> \'\''
                 );
                 $agRows = $stAg ? $stAg->fetchAll(PDO::FETCH_ASSOC) : array();
+            }
+            if (!empty($msgPlatformAdmin) && $phonesNeed) {
+                try {
+                    $tnRows = $pdo->query(
+                        'SELECT contact_phone, name FROM tenants
+                         WHERE id > 1 AND contact_phone IS NOT NULL AND contact_phone <> \'\''
+                    );
+                    if ($tnRows) {
+                        foreach ($tnRows->fetchAll(PDO::FETCH_ASSOC) as $tnr) {
+                            $pkT = preg_replace('/\D+/', '', (string) $tnr['contact_phone']);
+                            if (strlen($pkT) >= 10) {
+                                $pkT = substr($pkT, -10);
+                            }
+                            $nmT = trim((string) $tnr['name']);
+                            if ($pkT !== '' && $nmT !== '' && isset($phonesNeed[$pkT]) && !isset($agentByPhone[$pkT])) {
+                                $agentByPhone[$pkT] = $nmT;
+                            }
+                        }
+                    }
+                } catch (Exception $eTn) {
+                }
             }
             foreach ($agRows as $ar) {
                 $pk = preg_replace('/\D+/', '', (string) $ar['phone']);
@@ -1359,6 +1408,12 @@ if (function_exists('user_can') && user_can('settings')) {
         'hint' => $isEnMsg ? 'Cuts and reminders' : 'قطع وتذكير',
     );
 }
+if (!empty($msgPlatformAdmin)) {
+    $msgModes = array(
+        'log' => array('label' => $isEnMsg ? 'Log' : 'السجل', 'hint' => $isEnMsg ? 'Portal messages' : 'رسائل البوابة'),
+        'templates' => array('label' => t('templates'), 'hint' => $isEnMsg ? 'Admin templates' : 'قوالب الأدمن'),
+    );
+}
 $sendFilters = array(
     'debt' => array('label' => t('msg_mode_debt'), 'hint' => $isEnMsg ? 'Everyone with debt' : 'عليهم دين'),
     'days' => array('label' => t('msg_mode_days'), 'hint' => $isEnMsg ? 'Expiring soon' : 'قرب الانتهاء'),
@@ -1515,6 +1570,25 @@ $sendFilters = array(
     $packCases = (isset($packView['cases']) && is_array($packView['cases'])) ? $packView['cases'] : null;
     $caseLabels = function_exists('wa_case_labels') ? wa_case_labels($lang) : array();
     $sysGroups = function_exists('wa_system_cases') ? wa_system_cases($lang) : array();
+    if (!empty($msgPlatformAdmin)) {
+        $platGroups = array();
+        foreach ($sysGroups as $gPlat) {
+            $keepCases = array();
+            if (!empty($gPlat['cases']) && is_array($gPlat['cases'])) {
+                foreach ($gPlat['cases'] as $cPlat) {
+                    $ckPlat = isset($cPlat['key']) ? (string) $cPlat['key'] : '';
+                    if ($ckPlat === 'agent_welcome' || $ckPlat === 'agent_approved' || $ckPlat === 'agent_renew') {
+                        $keepCases[] = $cPlat;
+                    }
+                }
+            }
+            if ($keepCases) {
+                $gPlat['cases'] = $keepCases;
+                $platGroups[] = $gPlat;
+            }
+        }
+        $sysGroups = $platGroups;
+    }
     $caseIssues = isset($config['wa_case_issues']) && is_array($config['wa_case_issues']) ? $config['wa_case_issues'] : array();
     $caseMap = isset($config['wa_cases']) && is_array($config['wa_cases']) ? $config['wa_cases'] : array();
     $warnMsgs = array();
@@ -1965,11 +2039,17 @@ $sendFilters = array(
     <form method="get" class="log-find">
         <input type="hidden" name="mode" value="log">
         <input type="hidden" name="n" value="<?php echo e($logSize); ?>">
-        <input name="q" value="<?php echo e($logQ); ?>" placeholder="<?php echo e($isEnMsg ? 'Search name, phone, or text' : 'بحث بالاسم أو الرقم أو النص'); ?>">
+        <input name="q" value="<?php echo e($logQ); ?>" placeholder="<?php echo e(!empty($msgPlatformAdmin) ? ($isEnMsg ? 'Search portal user, phone, or text' : 'بحث بمستخدم البوابة أو الرقم أو النص') : ($isEnMsg ? 'Search name, phone, or text' : 'بحث بالاسم أو الرقم أو النص')); ?>">
         <select name="type" onchange="this.form.submit()">
             <option value=""><?php echo e($isEnMsg ? 'All types' : 'كل الأنواع'); ?></option>
+            <?php if (!empty($msgPlatformAdmin)): ?>
+            <option value="agent_welcome"<?php echo $logType === 'agent_welcome' ? ' selected' : ''; ?>><?php echo e($isEnMsg ? 'Welcome' : 'ترحيب'); ?></option>
+            <option value="agent_approved"<?php echo $logType === 'agent_approved' ? ' selected' : ''; ?>><?php echo e($isEnMsg ? 'Approval' : 'موافقة'); ?></option>
+            <option value="agent_renew"<?php echo $logType === 'agent_renew' ? ' selected' : ''; ?>><?php echo e($isEnMsg ? 'Renewal' : 'تجديد اشتراك'); ?></option>
+            <?php else: ?>
             <option value="auto"<?php echo $logType === 'auto' ? ' selected' : ''; ?>><?php echo e($isEnMsg ? 'Automatic only' : 'التلقائي فقط'); ?></option>
             <option value="activation"<?php echo $logType === 'activation' ? ' selected' : ''; ?>><?php echo e($isEnMsg ? 'Activation' : 'تفعيل'); ?></option>
+            <option value="plus_day"<?php echo $logType === 'plus_day' ? ' selected' : ''; ?>><?php echo e($isEnMsg ? 'Trial days added' : 'اضافة ايام تجريبية'); ?></option>
             <option value="reminder_debt"<?php echo $logType === 'reminder_debt' ? ' selected' : ''; ?>><?php echo e($isEnMsg ? 'Debt reminder' : 'تذكير دين'); ?></option>
             <option value="unpaid_overdue"<?php echo $logType === 'unpaid_overdue' ? ' selected' : ''; ?>><?php echo e($isEnMsg ? 'Unpaid / delay' : 'تأخير الدين'); ?></option>
             <option value="expiry_auto"<?php echo $logType === 'expiry_auto' ? ' selected' : ''; ?>><?php echo e($isEnMsg ? 'Expiry auto' : 'قرب الانتهاء'); ?></option>
@@ -1978,6 +2058,7 @@ $sendFilters = array(
             <option value="card_pull"<?php echo $logType === 'card_pull' ? ' selected' : ''; ?>><?php echo e($isEnMsg ? 'Card pull' : 'سحب كروت'); ?></option>
             <option value="card_payment"<?php echo $logType === 'card_payment' ? ' selected' : ''; ?>><?php echo e($isEnMsg ? 'Card payment' : 'تسديد كروت'); ?></option>
             <option value="card_return"<?php echo $logType === 'card_return' ? ' selected' : ''; ?>><?php echo e($isEnMsg ? 'Card return' : 'استرجاع كروت'); ?></option>
+            <?php endif; ?>
         </select>
         <select name="status" onchange="this.form.submit()">
             <option value=""><?php echo e($isEnMsg ? 'All statuses' : 'كل الحالات'); ?></option>

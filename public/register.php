@@ -2,6 +2,18 @@
 
 require_once __DIR__ . '/../includes/bootstrap.php';
 
+if (isset($_GET['ajax']) && $_GET['ajax'] === 'wa_phone') {
+    header('Content-Type: application/json; charset=utf-8');
+    $phoneWa = isset($_GET['phone']) ? (string) $_GET['phone'] : '';
+    $waReg = (isset($config['whatsapp']) && is_array($config['whatsapp'])) ? $config['whatsapp'] : array();
+    $resWa = function_exists('whatsapp_check_number') ? whatsapp_check_number($waReg, $phoneWa) : array('success' => false, 'exists' => false);
+    echo json_encode(array(
+        'ok' => !empty($resWa['exists']),
+        'checked' => !empty($resWa['success']),
+    ));
+    exit;
+}
+
 if (isset($_GET['ajax']) && $_GET['ajax'] === 'wait') {
     header('Content-Type: application/json; charset=utf-8');
     $uid = isset($_SESSION['reg_wait_user']) ? (int) $_SESSION['reg_wait_user'] : 0;
@@ -67,6 +79,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($saas['registration_enabled'
     } else {
         $loginName = trim((string) post('username', ''));
         $shown = trim((string) post('display_name', ''));
+        $emailReg = trim((string) post('email', ''));
+        $phoneReg = trim((string) post('phone', ''));
+        if ($emailReg !== '' && !filter_var($emailReg, FILTER_VALIDATE_EMAIL)) {
+            $error = $isEn ? 'Invalid email' : 'الإيميل غير صالح';
+        } elseif ($phoneReg !== '' && function_exists('whatsapp_check_number')) {
+            $chkReg = whatsapp_check_number(isset($config['whatsapp']) ? $config['whatsapp'] : array(), $phoneReg);
+            if (empty($chkReg['success'])) {
+                $error = $isEn ? 'Could not verify the WhatsApp number' : 'ما قدرنا نتحقق من رقم الواتساب';
+            } elseif (empty($chkReg['exists'])) {
+                $error = $isEn ? 'This number has no WhatsApp' : 'لا يتوفر واتساب بهذا الرقم';
+            }
+        }
+        if ($error === '') {
         list($ok, $msg, $tenantId, $userId) = saas_register_agent(
             $pdo,
             $loginName,
@@ -77,12 +102,36 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($saas['registration_enabled'
             post('email', '')
         );
         if ($ok && (int) $userId > 0 && (int) $tenantId > 1) {
+            $autoPlan = function_exists('saas_auto_approve_plan_code') ? saas_auto_approve_plan_code($settings) : '';
+            if ($autoPlan !== '' && function_exists('saas_approve_tenant')) {
+                list($okAuto, $msgAuto) = saas_approve_tenant($pdo, (int) $tenantId, $settings, array('plan_code' => $autoPlan));
+                if ($okAuto) {
+                    try {
+                        $stIn = $pdo->prepare('SELECT * FROM admin_users WHERE id = :id AND tenant_id = :t LIMIT 1');
+                        $stIn->execute(array(':id' => (int) $userId, ':t' => (int) $tenantId));
+                        $userIn = $stIn->fetch();
+                    } catch (Exception $eIn) {
+                        $userIn = null;
+                    }
+                    if ($userIn && (int) $userIn['is_active'] === 1 && function_exists('set_admin_session_from_row')) {
+                        set_admin_session_from_row($userIn);
+                        if (function_exists('app_session_refresh_cookie')) {
+                            app_session_refresh_cookie();
+                        }
+                        if (function_exists('app_remember_set')) {
+                            app_remember_set((int) $userIn['id'], isset($userIn['username']) ? (string) $userIn['username'] : '');
+                        }
+                        redirect('index.php');
+                    }
+                }
+            }
             $_SESSION['reg_wait_user'] = (int) $userId;
             $_SESSION['reg_wait_tenant'] = (int) $tenantId;
             $_SESSION['reg_wait_name'] = $shown !== '' ? $shown : $loginName;
             redirect('register.php?wait=1');
         } else {
             $error = $msg;
+        }
         }
     }
 }
@@ -110,6 +159,9 @@ $brandSrc = ($brandIconUrl !== '') ? $brandIconUrl : 'assets/favicon.svg?v=2';
         .login-photo { background-color: <?php echo e($loginBgColor); ?>; background-image: <?php echo $loginBgCss; ?>; opacity: <?php echo $useImage ? '0.28' : '0'; ?>; }
         .alert { padding: 12px 14px; border-radius: 14px; margin-bottom: 14px; font-weight: 700; }
         .alert-error { background: rgba(127, 29, 29, 0.45); color: #fecaca; border: 1px solid rgba(252, 165, 165, 0.35); }
+        #regPhone.is-wa { border-color: #16a34a; }
+        .reg-phone-note { display: block; margin-top: 4px; font-size: 12px; font-weight: 800; color: #cbd5e1; }
+        .reg-phone-note.is-wa { color: #86efac; }
     </style>
 </head>
 <body class="login-page <?php echo $isEn ? 'ltr' : 'rtl'; ?>">
@@ -171,9 +223,14 @@ $brandSrc = ($brandIconUrl !== '') ? $brandIconUrl : 'assets/favicon.svg?v=2';
     </script>
     <?php else: ?>
     <h1><?php echo e($isEn ? 'Create agent account' : 'إنشاء حساب وكيل'); ?></h1>
-    <p class="meta"><?php echo e($isEn
-        ? 'After register, wait for admin approval. Then bind your SAS and manage your subscribers.'
-        : 'بعد التسجيل انتظر موافقة الإدارة، ثم اربط ساسك وأدر مشتركيك.'); ?></p>
+    <?php $autoRegOn = function_exists('saas_auto_approve_plan_code') && saas_auto_approve_plan_code($settings) !== ''; ?>
+    <p class="meta"><?php echo e($autoRegOn
+        ? ($isEn
+            ? 'After register, the account opens immediately. Then bind your SAS and manage your subscribers.'
+            : 'بعد التسجيل يتفعل الحساب مباشرة، ثم اربط ساسك وأدر مشتركيك.')
+        : ($isEn
+            ? 'After register, wait for admin approval. Then bind your SAS and manage your subscribers.'
+            : 'بعد التسجيل انتظر موافقة الإدارة، ثم اربط ساسك وأدر مشتركيك.')); ?></p>
     <?php if ($error !== ''): ?><div class="alert alert-error"><?php echo e($error); ?></div><?php endif; ?>
     <?php if (!empty($saas['registration_enabled'])): ?>
     <form method="post">
@@ -188,15 +245,16 @@ $brandSrc = ($brandIconUrl !== '') ? $brandIconUrl : 'assets/favicon.svg?v=2';
                 <span><?php echo e($isEn ? 'Username' : 'اسم الدخول'); ?></span>
             </label>
             <label class="login-float">
-                <input class="ltr" type="tel" name="phone" inputmode="tel" value="<?php echo e(post('phone', '')); ?>" placeholder=" ">
+                <input class="ltr" type="tel" name="phone" id="regPhone" inputmode="tel" value="<?php echo e(post('phone', '')); ?>" placeholder=" ">
                 <span><?php echo e($isEn ? 'Phone' : 'الهاتف'); ?></span>
+                <small class="reg-phone-note" id="regPhoneNote"></small>
             </label>
             <label class="login-float">
                 <input class="ltr" type="password" name="password" required minlength="4" placeholder=" ">
                 <span><?php echo e($isEn ? 'Password' : 'كلمة المرور'); ?></span>
             </label>
             <label class="login-float full">
-                <input class="ltr" type="email" name="email" value="<?php echo e(post('email', '')); ?>" placeholder=" ">
+                <input class="ltr" type="text" inputmode="email" name="email" value="<?php echo e(post('email', '')); ?>" placeholder=" " autocomplete="off" spellcheck="false">
                 <span><?php echo e($isEn ? 'Email' : 'الإيميل'); ?></span>
             </label>
         </div>
@@ -208,5 +266,48 @@ $brandSrc = ($brandIconUrl !== '') ? $brandIconUrl : 'assets/favicon.svg?v=2';
 </div>
 </div>
 <script src="assets/gate-field.js?v=gate2"></script>
+<script>
+(function () {
+  var phone = document.getElementById('regPhone');
+  var note = document.getElementById('regPhoneNote');
+  if (!phone) return;
+  var wait = 0;
+  var ticket = 0;
+  function digitsOf(raw) {
+    var d = String(raw || '').replace(/\D/g, '');
+    if (d.indexOf('00964') === 0) d = d.slice(2);
+    if (d.indexOf('964') === 0 && d.length >= 12) d = '0' + d.slice(3);
+    if (d.charAt(0) === '7' && d.length === 10) d = '0' + d;
+    return d.slice(0, 11);
+  }
+  function check() {
+    var digits = digitsOf(phone.value);
+    phone.classList.remove('is-wa');
+    if (note) { note.textContent = ''; note.classList.remove('is-wa'); }
+    if (digits.length !== 11) return;
+    var mine = ++ticket;
+    if (note) note.textContent = <?php echo json_encode($isEn ? 'Checking WhatsApp…' : 'جاري التأكد من واتساب…'); ?>;
+    fetch('register.php?ajax=wa_phone&phone=' + encodeURIComponent(digits), { credentials: 'same-origin', cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (mine !== ticket) return;
+        if (d && d.ok) {
+          phone.classList.add('is-wa');
+          if (note) { note.textContent = <?php echo json_encode($isEn ? 'On WhatsApp' : 'عليه واتساب'); ?>; note.classList.add('is-wa'); }
+        } else if (note) {
+          note.textContent = (d && d.checked)
+            ? <?php echo json_encode($isEn ? 'No WhatsApp on this number' : 'ماكو واتساب على هذا الرقم'); ?>
+            : <?php echo json_encode($isEn ? 'Could not check WhatsApp' : 'ما قدرنا نتحقق من واتساب'); ?>;
+        }
+      })
+      .catch(function () {});
+  }
+  phone.addEventListener('input', function () {
+    if (wait) clearTimeout(wait);
+    wait = setTimeout(check, 450);
+  });
+  phone.addEventListener('blur', check);
+})();
+</script>
 </body>
 </html>

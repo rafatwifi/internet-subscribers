@@ -22,17 +22,44 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
     $action = post('action');
     $tid = (int) post('tenant_id', '0');
+    $ownerTidPost = function_exists('saas_owner_tenant_id') ? saas_owner_tenant_id($settings) : 0;
+    if ($ownerTidPost > 1 && $tid === $ownerTidPost && in_array($action, array('delete', 'extend', 'reject', 'approve', 'resume', 'update'), true)) {
+        flash('error', $isEn ? 'This is the portal owner account' : 'هذا حساب صاحب البوابة');
+        redirect('saas_agents.php');
+    }
     if ($action === 'create') {
         $loginName = trim((string) post('username', ''));
+        $phoneNew = trim((string) post('phone', ''));
+        if ($phoneNew !== '' && function_exists('whatsapp_check_number')) {
+            $chkNew = whatsapp_check_number(isset($config['whatsapp']) ? $config['whatsapp'] : array(), $phoneNew);
+            if (empty($chkNew['success'])) {
+                flash('error', $isEn ? 'Could not verify the WhatsApp number' : 'ما قدرنا نتحقق من رقم الواتساب');
+                redirect('saas_agents.php?add=1');
+            }
+            if (empty($chkNew['exists'])) {
+                flash('error', $isEn ? 'This number has no WhatsApp' : 'لا يتوفر واتساب بهذا الرقم');
+                redirect('saas_agents.php?add=1');
+            }
+        }
+        $saasCreate = function_exists('saas_settings') ? saas_settings($settings) : array('plans' => array(), 'trial_days' => 7);
+        $planNew = trim((string) post('plan_code', ''));
+        if ($planNew === '' && function_exists('saas_default_plan_code')) {
+            $planNew = saas_default_plan_code($settings);
+        }
+        if ($planNew === '' || empty($saasCreate['plans'][$planNew])) {
+            flash('error', $isEn ? 'Choose a package' : 'اختار الباقة');
+            redirect('saas_agents.php?add=1');
+        }
         list($ok, $msg) = saas_admin_create_user(
             $pdo,
             $loginName,
             $loginName,
             post('display_name', ''),
             post('password', ''),
-            post('phone', ''),
+            $phoneNew,
             $settings,
-            post('email', '')
+            post('email', ''),
+            array('plan_code' => $planNew)
         );
         $restorePick = (string) post('restore_agency_id', '0');
         if ($ok && $restorePick === 'file' && !empty($_FILES['agency_pack']['tmp_name']) && function_exists('platform_agents_pack_import')) {
@@ -61,6 +88,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         flash($ok ? 'success' : 'error', $msg);
     } elseif ($action === 'update') {
         $loginName = trim((string) post('username', ''));
+        $emailCheck = trim((string) post('email', ''));
+        if ($emailCheck !== '' && !filter_var($emailCheck, FILTER_VALIDATE_EMAIL)) {
+            flash('error', $isEn ? 'Invalid email' : 'الإيميل غير صالح');
+            redirect('saas_agents.php?edit=' . $tid);
+        }
         $phoneCheck = trim((string) post('phone', ''));
         if ($phoneCheck !== '' && function_exists('whatsapp_check_number')) {
             $chkAg = whatsapp_check_number(isset($config['whatsapp']) ? $config['whatsapp'] : array(), $phoneCheck);
@@ -115,7 +147,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             : array(false, 'غير متاح');
         flash($ok ? 'success' : 'error', $msg);
     } elseif ($action === 'approve') {
-        list($ok, $msg) = saas_approve_tenant($pdo, $tid, $settings);
+        $planPick = trim((string) post('plan_code', ''));
+        $saasAppr = function_exists('saas_settings') ? saas_settings($settings) : array('plans' => array());
+        if ($planPick === '' || empty($saasAppr['plans'][$planPick])) {
+            flash('error', $isEn ? 'Choose a package' : 'اختار الباقة');
+            redirect('saas_agents.php?view=pending');
+        }
+        list($ok, $msg) = saas_approve_tenant($pdo, $tid, $settings, array('plan_code' => $planPick));
         flash($ok ? 'success' : 'error', $msg);
     } elseif ($action === 'reject') {
         flash(saas_reject_tenant($pdo, $tid) ? 'success' : 'error', $isEn ? 'Suspended' : 'تم التعليق');
@@ -186,22 +224,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $expTs = strtotime((string) $tn['subscription_expires_at']);
                 $expShow = $expTs ? date('d-m-Y H:i', $expTs) : (string) $tn['subscription_expires_at'];
             }
-            $planLabel = ($planRow && $planCode !== 'manual' && isset($planRow['label'])) ? (string) $planRow['label'] : ($isEn ? 'Custom days' : 'أيام محددة');
-            $msg = ($isEn ? "Portal subscription renewed" : "تم تجديد اشتراك البوابة")
-                . "\n" . ($isEn ? 'Package: ' : 'الباقة: ') . $planLabel
-                . "\n" . ($isEn ? 'Days: ' : 'الأيام: ') . $days
-                . "\n" . ($isEn ? 'Ends: ' : 'تاريخ الانتهاء: ') . $expShow;
-            if ($phone !== '' && function_exists('whatsapp_send')) {
-                $sess = function_exists('whatsapp_session_id') ? whatsapp_session_id() : '';
-                if ($sess === '') {
-                    $sess = 'default';
-                }
-                $sent = whatsapp_send($config, $phone, $msg, 'text', $sess);
-                $waNote = (!empty($sent['success']))
+            if ($phone !== '' && function_exists('saas_notify_agent_portal')) {
+                $sentOk = saas_notify_agent_portal($pdo, $tid, 'agent_renew');
+                $waNote = $sentOk
                     ? ($isEn ? ' WhatsApp sent.' : ' ووصلت رسالة واتساب.')
                     : ($isEn ? ' WhatsApp was not sent.' : ' وما وصلت رسالة واتساب.');
             } elseif ($phone === '') {
-                $waNote = $isEn ? ' No phone on this agent.' : ' وماكو رقم لهذا الوكيل.';
+                $waNote = $isEn ? ' No phone on this portal user.' : ' وماكو رقم لمستخدم البوابة.';
             }
         }
         flash($extended ? 'success' : 'error', $extended
@@ -232,8 +261,11 @@ if (isset($_GET['ajax']) && (string) $_GET['ajax'] === 'wa_phone') {
     header('Content-Type: application/json; charset=utf-8');
     $phone = isset($_GET['phone']) ? (string) $_GET['phone'] : '';
     $wa = (isset($config['whatsapp']) && is_array($config['whatsapp'])) ? $config['whatsapp'] : array();
-    $res = function_exists('whatsapp_check_number') ? whatsapp_check_number($wa, $phone) : array('exists' => false);
-    echo json_encode(array('ok' => !empty($res['exists'])));
+    $res = function_exists('whatsapp_check_number') ? whatsapp_check_number($wa, $phone) : array('success' => false, 'exists' => false);
+    echo json_encode(array(
+        'ok' => !empty($res['exists']),
+        'checked' => !empty($res['success']),
+    ));
     exit;
 }
 
@@ -272,6 +304,12 @@ try {
     }));
 }
 
+$ownerTid = function_exists('saas_owner_tenant_id') ? saas_owner_tenant_id($settings) : 0;
+if ($ownerTid > 1) {
+    $rows = array_values(array_filter($rows, function ($r) use ($ownerTid) {
+        return (int) $r['id'] !== $ownerTid;
+    }));
+}
 $allRows = $rows;
 $view = isset($_GET['view']) ? (string) $_GET['view'] : '';
 if (!in_array($view, array('pending', 'active', 'expired'), true)) {
@@ -335,7 +373,7 @@ $viewLabel = array(
 ?>
 <div class="panel">
     <div class="sys-head">
-        <h2><?php echo e($view !== '' && isset($viewLabel[$view]) ? $viewLabel[$view] : ($isEn ? 'Subscribers' : 'المشتركين')); ?></h2>
+        <h2><?php echo e($view !== '' && isset($viewLabel[$view]) ? $viewLabel[$view] : ($isEn ? 'Agents' : 'الوكلاء')); ?></h2>
         <details class="ag-ops ag-ops-all" id="agOpsAll">
             <summary><?php echo e($isEn ? 'Actions' : 'عمليات'); ?></summary>
             <div class="ag-ops-menu">
@@ -346,6 +384,28 @@ $viewLabel = array(
         </details>
         <button class="btn" type="button" id="sysUserToggle"><?php echo e($editRow ? ($isEn ? 'Edit system user' : 'تعديل مستخدم النظام') : ($isEn ? 'Add system user' : 'إضافة مستخدم نظام')); ?></button>
     </div>
+    <?php
+    $autoOnUi = function_exists('saas_auto_approve_on') && saas_auto_approve_on($settings);
+    $autoPlanUi = function_exists('saas_default_plan_code') ? saas_default_plan_code($settings) : '';
+    $autoPlanLab = '';
+    if ($autoPlanUi !== '') {
+        $saasNote = function_exists('saas_settings') ? saas_settings($settings) : array('plans' => array());
+        if (!empty($saasNote['plans'][$autoPlanUi]['label'])) {
+            $autoPlanLab = (string) $saasNote['plans'][$autoPlanUi]['label'];
+        }
+    }
+    ?>
+    <p class="ag-reg-mode"><?php
+        if ($autoOnUi && $autoPlanLab !== '') {
+            echo e($isEn
+                ? ('New registrations are approved automatically on ' . $autoPlanLab . '.')
+                : ('طلبات التسجيل الجديدة تتوافق تلقائياً على باقة ' . $autoPlanLab . '.'));
+        } else {
+            echo e($isEn
+                ? 'New registrations wait for manual approval, and a package must be chosen.'
+                : 'طلبات التسجيل الجديدة تنتظر موافقة يدوية، ولازم تختار الباقة.');
+        }
+    ?> <a href="saas_plans.php"><?php echo e($isEn ? 'Packages' : 'الباقات'); ?></a></p>
     <form method="get" class="sys-search">
         <?php if ($view !== ''): ?>
             <input type="hidden" name="view" value="<?php echo e($view); ?>">
@@ -395,12 +455,34 @@ $viewLabel = array(
             </div>
             <div>
                 <label><?php echo e($isEn ? 'Phone' : 'الهاتف'); ?></label>
-                <input class="ltr" name="phone" value="<?php echo e($editRow && !empty($editRow['contact_phone']) ? $editRow['contact_phone'] : ''); ?>" placeholder="07xxxxxxxxx">
+                <input class="ltr" id="sysPhoneInp" name="phone" inputmode="tel" value="<?php echo e($editRow && !empty($editRow['contact_phone']) ? $editRow['contact_phone'] : ''); ?>" placeholder="07xxxxxxxxx" autocomplete="off">
+                <small class="sys-phone-note" id="sysPhoneNote"></small>
             </div>
             <div>
                 <label><?php echo e($isEn ? 'Email' : 'الإيميل'); ?></label>
-                <input class="ltr" type="email" name="email" value="<?php echo e($editRow && !empty($editRow['contact_email']) ? $editRow['contact_email'] : ''); ?>" placeholder="name@example.com">
+                <input class="ltr" type="text" inputmode="email" name="email" value="<?php echo e($editRow && !empty($editRow['contact_email']) ? $editRow['contact_email'] : ''); ?>" placeholder="name@example.com" autocomplete="off" spellcheck="false">
             </div>
+            <?php if (!$editRow):
+                $saasForm = function_exists('saas_settings') ? saas_settings($settings) : array('plans' => array());
+                $defaultPlanUi = function_exists('saas_default_plan_code') ? saas_default_plan_code($settings) : '';
+            ?>
+            <div>
+                <label><?php echo e($isEn ? 'Package' : 'الباقة'); ?></label>
+                <select name="plan_code" required>
+                    <option value=""><?php echo e($isEn ? 'Choose package' : 'اختار الباقة'); ?></option>
+                    <?php foreach ($saasForm['plans'] as $planCodeUi => $planRowUi):
+                        if (!is_array($planRowUi)) {
+                            continue;
+                        }
+                        $planLabelUi = isset($planRowUi['label']) ? (string) $planRowUi['label'] : (string) $planCodeUi;
+                        $planDaysUi = isset($planRowUi['days']) ? (int) $planRowUi['days'] : 0;
+                        $planSel = ($defaultPlanUi !== '' && (string) $planCodeUi === $defaultPlanUi) ? ' selected' : '';
+                    ?>
+                    <option value="<?php echo e($planCodeUi); ?>"<?php echo $planSel; ?>><?php echo e($planLabelUi . ($planDaysUi > 0 ? (' — ' . $planDaysUi . ($isEn ? ' days' : ' يوم')) : '') . ($planSel !== '' ? ($isEn ? ' (default)' : ' (افتراضية)') : '')); ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <?php endif; ?>
             <?php if ($editRow):
                 $expVal = '';
                 if (!empty($editRow['subscription_expires_at'])) {
@@ -491,8 +573,26 @@ $viewLabel = array(
                 <tr class="saas-agent-main">
                     <td class="ag-check" data-label=""><input type="checkbox" class="ag-row-check" value="<?php echo $tid; ?>"></td>
                     <td data-label="#"><?php echo (int) $rowNo; ?></td>
-                    <td data-label="<?php echo e($isEn ? 'Username' : 'اسم المستخدم'); ?>"><?php echo e(!empty($r['owner_username']) ? $r['owner_username'] : $r['name']); ?><?php if (!empty($r['contact_phone'])): ?><br><small class="ag-phone ltr" data-phone="<?php echo e($r['contact_phone']); ?>"><?php echo e($r['contact_phone']); ?></small><?php endif; ?></td>
-                    <td data-label="<?php echo e($isEn ? 'Owner' : 'المالك'); ?>"><?php echo e(isset($r['owner_name']) && $r['owner_name'] !== '' ? $r['owner_name'] : '—'); ?><?php if (!empty($r['contact_email'])): ?><br><small class="meta ltr"><?php echo e($r['contact_email']); ?></small><?php endif; ?></td>
+                    <td data-label="<?php echo e($isEn ? 'Username' : 'اسم المستخدم'); ?>">
+                        <div class="ag-id">
+                            <b class="ltr"><?php echo e(!empty($r['owner_username']) ? $r['owner_username'] : $r['name']); ?></b>
+                            <?php if (!empty($r['contact_phone'])): ?>
+                                <small class="ag-phone ltr" data-phone="<?php echo e($r['contact_phone']); ?>"><?php echo e($r['contact_phone']); ?></small>
+                            <?php else: ?>
+                                <small class="ag-sub">—</small>
+                            <?php endif; ?>
+                        </div>
+                    </td>
+                    <td data-label="<?php echo e($isEn ? 'Owner' : 'المالك'); ?>">
+                        <div class="ag-id">
+                            <b><?php echo e(isset($r['owner_name']) && $r['owner_name'] !== '' ? $r['owner_name'] : '—'); ?></b>
+                            <?php if (!empty($r['contact_email'])): ?>
+                                <small class="meta ltr"><?php echo e($r['contact_email']); ?></small>
+                            <?php else: ?>
+                                <small class="ag-sub">—</small>
+                            <?php endif; ?>
+                        </div>
+                    </td>
                     <td data-label="<?php echo e($isEn ? 'Status' : 'الحالة'); ?>"><span class="sys-st st-<?php echo e($st); ?>"><?php echo e(isset($statusLabel[$st]) ? $statusLabel[$st] : $st); ?></span></td>
                     <td class="ag-as-col" data-label="<?php echo e($isEn ? 'Login-as' : 'دخول بـ'); ?>">
                         <?php
@@ -569,23 +669,49 @@ $viewLabel = array(
                         </div>
                         <?php
                         $lastSale = function_exists('platform_tenant_last_sale') ? platform_tenant_last_sale($pdo, $tid) : null;
+                        $saleLabel = '';
+                        $saleNet = 0;
+                        $saleDis = 0;
                         if ($lastSale):
                             $saleLabel = isset($lastSale['plan_label']) ? (string) $lastSale['plan_label'] : '';
                             $saleNet = isset($lastSale['net']) ? (float) $lastSale['net'] : 0;
                             $saleDis = isset($lastSale['discount']) ? (float) $lastSale['discount'] : 0;
                         ?>
-                        <br><?php echo e($saleLabel); ?> · <?php echo e(money_format_iqd($saleNet, $config['currency'])); ?>
+                        <small class="ag-sale"><?php echo e($saleLabel); ?> · <?php echo e(money_format_iqd($saleNet, $config['currency'])); ?>
                         <?php if ($saleDis > 0): ?>
                             · <?php echo e($isEn ? 'Discount' : 'خصم'); ?> <?php echo e(money_format_iqd($saleDis, $config['currency'])); ?>
                         <?php endif; ?>
+                        </small>
+                        <?php else: ?>
+                        <small class="ag-sale">—</small>
                         <?php endif; ?>
                     </td>
                     <td class="ag-actions" data-label="">
-                        <?php if ($st === 'pending'): ?>
-                            <form method="post" class="inline-form">
+                        <a class="btn sm ghost" href="saas_agents.php?edit=<?php echo $tid; ?>"><?php echo e($isEn ? 'Edit' : 'تعديل'); ?></a>
+                        <?php if ($st === 'pending'):
+                            $saasPend = function_exists('saas_settings') ? saas_settings($settings) : array('plans' => array());
+                            $pendPlans = isset($saasPend['plans']) && is_array($saasPend['plans']) ? $saasPend['plans'] : array();
+                            $pendPick = !empty($r['plan_code']) ? (string) $r['plan_code'] : '';
+                            if ($pendPick === '' || empty($pendPlans[$pendPick])) {
+                                $pendPick = function_exists('saas_default_plan_code') ? saas_default_plan_code($settings) : '';
+                            }
+                        ?>
+                            <form method="post" class="inline-form ag-approve">
                                 <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
                                 <input type="hidden" name="action" value="approve">
                                 <input type="hidden" name="tenant_id" value="<?php echo $tid; ?>">
+                                <select name="plan_code" required>
+                                    <option value=""><?php echo e($isEn ? 'Package' : 'الباقة'); ?></option>
+                                    <?php foreach ($pendPlans as $pendCode => $pendRow):
+                                        if (!is_array($pendRow)) {
+                                            continue;
+                                        }
+                                        $pendLabel = isset($pendRow['label']) ? (string) $pendRow['label'] : (string) $pendCode;
+                                        $pendDays = isset($pendRow['days']) ? (int) $pendRow['days'] : 0;
+                                    ?>
+                                    <option value="<?php echo e($pendCode); ?>"<?php echo ((string) $pendCode === $pendPick) ? ' selected' : ''; ?>><?php echo e($pendLabel . ($pendDays > 0 ? (' — ' . $pendDays . ($isEn ? 'd' : ' يوم')) : '')); ?></option>
+                                    <?php endforeach; ?>
+                                </select>
                                 <button class="btn sm" type="submit"><?php echo e($isEn ? 'Approve' : 'موافقة'); ?></button>
                             </form>
                             <form method="post" class="inline-form" onsubmit="return confirm(<?php echo json_encode($isEn ? 'Reject/suspend?' : 'رفض/تعليق؟'); ?>);">
@@ -648,9 +774,11 @@ $viewLabel = array(
     </div>
 </div>
 <style>
-.sys-head { display:flex; align-items:center; justify-content:flex-end; direction:ltr; gap:12px; margin:0 0 12px; flex-wrap:wrap; }
+.sys-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin:0 0 12px; flex-wrap:wrap; }
 .sys-head h2 { margin:0; }
 #sysUserBox { margin:0 0 14px; }
+.ag-reg-mode { margin: 0 0 12px; font-weight: 800; color: #334155; }
+.ag-reg-mode a { margin-inline-start: 6px; }
 .sys-search { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:0 0 14px; }
 .sys-search input[type="search"] { flex:1; min-width:220px; max-width:480px; }
 .sys-st { display:inline-block; padding:3px 10px; border-radius:999px; font-size:12px; font-weight:800; }
@@ -658,11 +786,29 @@ $viewLabel = array(
 .st-pending { background:#fef9c3; color:#854d0e; }
 .st-expired { background:#fee2e2; color:#991b1b; }
 .st-suspended { background:#f1f5f9; color:#475569; }
-#saasAgentTable th, #saasAgentTable td { padding: 4px 6px; line-height: 1.25; font-size: 12.5px; }
+#saasAgentTable { width: 100%; border-collapse: separate; border-spacing: 0 8px; }
+#saasAgentTable th, #saasAgentTable td { padding: 12px; line-height: 1.35; font-size: 13px; vertical-align: middle; }
+#saasAgentTable tbody tr.saas-agent-main td { background: #fff; border-top: 1px solid #e2e8f0; border-bottom: 1px solid #e2e8f0; }
+#saasAgentTable tbody tr.saas-agent-main td:first-child { border-inline-start: 1px solid #e2e8f0; border-radius: 0 12px 12px 0; }
+#saasAgentTable tbody tr.saas-agent-main td:last-child { border-inline-end: 1px solid #e2e8f0; border-radius: 12px 0 0 12px; }
+.ag-id { display: flex; flex-direction: column; gap: 4px; min-height: 38px; justify-content: center; }
+.ag-id b { font-size: 13px; line-height: 1.3; }
+.ag-sub, .ag-sale { display: block; min-height: 16px; color: #64748b; font-size: 12px; font-weight: 700; }
+.ag-actions { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; }
+.ag-actions .inline-form { margin: 0; display: inline-flex; }
+.ag-approve { gap: 6px; align-items: center; }
+.ag-approve select { height: 32px; max-width: 150px; font: inherit; font-size: 12px; font-weight: 700; }
+.ag-actions .btn { margin: 0; white-space: nowrap; }
 .ag-check { width: 28px; text-align: center; }
 .ag-check input { width: 15px; height: 15px; }
 .ag-phone { display: inline-flex; align-items: center; gap: 4px; font-weight: 700; }
 .ag-phone.is-wa { color: #15803d; font-weight: 800; }
+#sysPhoneInp.is-wa { border-color: #16a34a; box-shadow: 0 0 0 3px rgba(22,163,74,.16); }
+#sysPhoneInp.is-wait { border-color: #38bdf8; }
+.sys-phone-note { display: block; margin-top: 4px; font-size: 12px; font-weight: 800; color: #64748b; min-height: 1em; }
+.sys-phone-note.is-wa { color: #15803d; }
+.sys-trial-toggle { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font-weight: 700; }
+.sys-trial-toggle input { width: 16px; height: 16px; }
 .ag-gauge { min-width: 72px; }
 .ag-gauge b { display: block; font-size: 12px; line-height: 1.2; }
 .ag-gauge i { display: block; height: 6px; border-radius: 99px; background: #e2e8f0; overflow: hidden; margin-top: 3px; }
@@ -699,6 +845,7 @@ $viewLabel = array(
 .del-row[hidden] { display:none !important; }
 .del-row td { background:#f8fafc; }
 .ag-del-form { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.ag-del-form[hidden] { display:none !important; }
 .ag-del-form select { min-width:240px; max-width:360px; }
 .table-compact td { vertical-align:middle; }
 @media (max-width: 720px) {
@@ -723,7 +870,9 @@ $viewLabel = array(
   #saasAgentTable tr.saas-agent-main td.ag-actions::before { content: none; }
   .ag-ops-menu { position: static; box-shadow: none; border: 0; padding: 0; }
   #saasAgentTable tr.saas-agent-main td.ag-actions .inline-form,
-  #saasAgentTable tr.saas-agent-main td.ag-actions .btn { flex: 1 1 100%; }
+  #saasAgentTable tr.saas-agent-main td.ag-actions .btn { flex: 1 1 calc(50% - 8px); }
+  #saasAgentTable { border-spacing: 0; }
+  #saasAgentTable tbody tr.saas-agent-main td { border: 0; border-radius: 0; background: transparent; }
 }
 </style>
 <?php
@@ -1033,6 +1182,67 @@ foreach ($renewPlans as $pCode => $pRow) {
     }
   }
   pumpPhones();
+})();
+</script>
+<script>
+(function () {
+  var phone = document.getElementById('sysPhoneInp');
+  var note = document.getElementById('sysPhoneNote');
+  var trialOn = document.getElementById('sysTrialOn');
+  var trialDays = document.getElementById('sysTrialDays');
+  if (trialOn && trialDays) {
+    function syncTrial() { trialDays.disabled = !trialOn.checked; }
+    trialOn.addEventListener('change', syncTrial);
+    syncTrial();
+  }
+  if (!phone) return;
+  var wait = 0;
+  var ticket = 0;
+  function digitsOf(raw) {
+    var d = String(raw || '').replace(/\D/g, '');
+    if (d.indexOf('00964') === 0) d = d.slice(2);
+    if (d.indexOf('964') === 0 && d.length >= 12) d = '0' + d.slice(3);
+    if (d.charAt(0) === '7' && d.length === 10) d = '0' + d;
+    return d.slice(0, 11);
+  }
+  function paint(state, text) {
+    phone.classList.toggle('is-wa', state === 'wa');
+    phone.classList.toggle('is-wait', state === 'wait');
+    if (!note) return;
+    note.textContent = text || '';
+    note.classList.toggle('is-wa', state === 'wa');
+  }
+  function check() {
+    var digits = digitsOf(phone.value);
+    if (digits.length !== 11) {
+      paint('', '');
+      return;
+    }
+    var mine = ++ticket;
+    paint('wait', <?php echo json_encode($isEn ? 'Checking WhatsApp…' : 'جاري التأكد من واتساب…'); ?>);
+    fetch('saas_agents.php?ajax=wa_phone&phone=' + encodeURIComponent(digits), { credentials: 'same-origin', cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (mine !== ticket) return;
+        if (d && d.ok) {
+          paint('wa', <?php echo json_encode($isEn ? 'On WhatsApp' : 'عليه واتساب'); ?>);
+        } else if (d && d.checked) {
+          paint('', <?php echo json_encode($isEn ? 'No WhatsApp on this number' : 'ماكو واتساب على هذا الرقم'); ?>);
+        } else {
+          paint('', <?php echo json_encode($isEn ? 'Could not check WhatsApp' : 'ما قدرنا نتحقق من واتساب'); ?>);
+        }
+      })
+      .catch(function () {
+        if (mine !== ticket) return;
+        paint('', '');
+      });
+  }
+  phone.addEventListener('input', function () {
+    if (wait) clearTimeout(wait);
+    wait = setTimeout(check, 450);
+  });
+  phone.addEventListener('blur', check);
+  if (digitsOf(phone.value).length === 11) check();
 })();
 </script>
 <?php render_footer(); ?>

@@ -411,12 +411,83 @@ function whatsapp_agency_sender_session($pdo, $userRow)
     return $sess === 'default' ? '' : $sess;
 }
 
+function whatsapp_user_is_portal_admin($pdo, $userId)
+{
+    $userId = (int) $userId;
+    if ($userId <= 0 || !$pdo) {
+        return false;
+    }
+    try {
+        $st = $pdo->prepare('SELECT role, tenant_id FROM admin_users WHERE id = :id LIMIT 1');
+        $st->execute(array(':id' => $userId));
+        $row = $st->fetch(PDO::FETCH_ASSOC);
+    } catch (Exception $e) {
+        return false;
+    }
+    if (!$row) {
+        return false;
+    }
+    $role = isset($row['role']) ? (string) $row['role'] : '';
+    $tid = isset($row['tenant_id']) ? (int) $row['tenant_id'] : 0;
+    return $role === 'admin' && $tid <= 1;
+}
+
+function whatsapp_portal_member_rows($pdo, $exceptId = 0)
+{
+    $exceptId = (int) $exceptId;
+    $out = array();
+    if (!$pdo) {
+        return $out;
+    }
+    $ownerTid = function_exists('saas_owner_tenant_id') ? (int) saas_owner_tenant_id() : 0;
+    try {
+        $sql = 'SELECT id, username, display_name, role, is_active, tenant_id, phone
+                FROM admin_users
+                WHERE role = "admin" AND tenant_id > 1';
+        if ($exceptId > 0) {
+            $sql .= ' AND id <> ' . $exceptId;
+        }
+        if ($ownerTid > 1) {
+            $sql .= ' AND tenant_id <> ' . $ownerTid;
+        }
+        $sql .= ' ORDER BY display_name ASC, id ASC';
+        foreach ($pdo->query($sql)->fetchAll() as $row) {
+            $out[] = $row;
+        }
+    } catch (Exception $e) {
+        return array();
+    }
+    return $out;
+}
+
+function whatsapp_portal_admin_sync_cover($pdo, $userId)
+{
+    $userId = (int) $userId;
+    if ($userId <= 0 || !$pdo || !whatsapp_user_is_portal_admin($pdo, $userId)) {
+        return;
+    }
+    $ids = array();
+    foreach (whatsapp_portal_member_rows($pdo, $userId) as $row) {
+        if (!empty($row['id']) && (!isset($row['is_active']) || (int) $row['is_active'] === 1)) {
+            $ids[] = (int) $row['id'];
+        }
+    }
+    try {
+        $pdo->prepare('UPDATE admin_users SET wa_audience = "agents", wa_aud_set = 1, wa_cover_ids = :c WHERE id = :id')
+            ->execute(array(':c' => implode(',', $ids), ':id' => $userId));
+    } catch (Exception $e) {
+    }
+}
+
 function whatsapp_cover_targets($pdo)
 {
     $me = function_exists('current_admin') ? current_admin() : null;
     $meId = $me ? (int) $me['id'] : 0;
     if ($meId <= 0 || !$pdo) {
         return array();
+    }
+    if (whatsapp_user_is_portal_admin($pdo, $meId)) {
+        return whatsapp_portal_member_rows($pdo, $meId);
     }
     $out = array();
     $seen = array();
@@ -513,6 +584,9 @@ function whatsapp_audience_mode($pdo, $userId)
     } catch (Exception $e) {
         $raw = '';
     }
+    if (whatsapp_user_is_portal_admin($pdo, $userId)) {
+        return 'agents';
+    }
     if ($raw === 'subscribers' || $raw === 'agents' || $raw === 'both') {
         try {
             $stSet = $pdo->prepare('SELECT wa_aud_set FROM admin_users WHERE id = :id LIMIT 1');
@@ -557,6 +631,9 @@ function whatsapp_type_audience($type)
         $type = substr($type, 0, -6);
     }
     $agents = array(
+        'agent_welcome' => 1,
+        'agent_approved' => 1,
+        'agent_renew' => 1,
         'card_transfer' => 1,
         'card_pull' => 1,
         'card_return' => 1,
@@ -766,6 +843,15 @@ function whatsapp_cover_selected($pdo, $userId)
         $raw = $st->fetchColumn();
     } catch (Exception $e) {
         return array();
+    }
+    if (whatsapp_user_is_portal_admin($pdo, $userId)) {
+        $out = array();
+        foreach (whatsapp_portal_member_rows($pdo, $userId) as $row) {
+            if (!empty($row['id']) && (!isset($row['is_active']) || (int) $row['is_active'] === 1)) {
+                $out[(int) $row['id']] = true;
+            }
+        }
+        return $out;
     }
     $out = array();
     foreach (explode(',', (string) $raw) as $part) {
@@ -3967,6 +4053,9 @@ function wa_case_labels($lang = 'ar')
         'device_watch_new' => $en ? 'New watched device' : 'جهاز جديد',
         'device_watch_site_down' => $en ? 'Site is down' : 'السايت داون',
         'device_watch_site_up' => $en ? 'Site is back' : 'السايت أب',
+        'agent_welcome' => $en ? 'Portal user welcome' : 'ترحيب مستخدم البوابة',
+        'agent_approved' => $en ? 'Portal user approved' : 'الموافقة على مستخدم البوابة',
+        'agent_renew' => $en ? 'Portal subscription renewed' : 'تجديد اشتراك مستخدم البوابة',
         'card_transfer' => $en ? 'Card transfer to an agent' : 'تحويل كروت لوكيل',
         'card_pull' => $en ? 'Pull cards from an agent' : 'سحب كروت من وكيل',
         'auto_activate_on' => $en ? 'Auto-activate enabled' : 'تفعيل التجديد التلقائي',
@@ -4117,6 +4206,33 @@ function wa_system_cases($lang = 'ar')
             'group' => $en ? 'Agent' : 'الوكيل',
             'cases' => array(
                 array(
+                    'key' => 'agent_welcome',
+                    'label' => $lab('agent_welcome', 'ترحيب مستخدم البوابة', 'Portal user welcome'),
+                    'vars' => '{name} {username} {phone} {office}',
+                    'hint' => $en
+                        ? 'Sent when a portal user joins.'
+                        : 'تُرسل عند انضمام مستخدم جديد إلى البوابة.',
+                    'required' => false,
+                ),
+                array(
+                    'key' => 'agent_approved',
+                    'label' => $lab('agent_approved', 'الموافقة على مستخدم البوابة', 'Portal user approved'),
+                    'vars' => '{name} {username} {phone} {office} {package} {to} {trial_days}',
+                    'hint' => $en
+                        ? 'Sent when the portal user account is approved.'
+                        : 'تُرسل عند الموافقة على مستخدم البوابة.',
+                    'required' => false,
+                ),
+                array(
+                    'key' => 'agent_renew',
+                    'label' => $lab('agent_renew', 'تجديد اشتراك مستخدم البوابة', 'Portal subscription renewed'),
+                    'vars' => '{name} {username} {phone} {office} {package} {to}',
+                    'hint' => $en
+                        ? 'Sent when a portal user subscription is renewed.'
+                        : 'تُرسل عند تجديد اشتراك مستخدم البوابة.',
+                    'required' => false,
+                ),
+                array(
                     'key' => 'card_transfer',
                     'label' => $lab('card_transfer', 'تحويل كروت لوكيل', 'Card transfer to an agent'),
                     'vars' => '{name} {package} {kind} {qty} {count} {price} {total} {debt} {date}',
@@ -4187,6 +4303,7 @@ function wa_system_cases($lang = 'ar')
 function wa_case_optional($case)
 {
     return $case === 'card_transfer' || $case === 'card_pull'
+        || $case === 'agent_welcome' || $case === 'agent_approved' || $case === 'agent_renew'
         || $case === 'account_created' || $case === 'auto_activate_on' || $case === 'phone_added'
         || $case === 'device_watch_up' || $case === 'device_watch_down' || $case === 'device_watch_new'
         || $case === 'device_watch_site_down' || $case === 'device_watch_site_up';

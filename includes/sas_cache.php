@@ -6515,6 +6515,52 @@ function sas_write_user($pdo, $config, $action, $username, $fields)
                 return array(false, 'رقم الهاتف لازم يكون 11 رقم', array());
             }
         }
+        $takenUser = null;
+        if (method_exists($api, 'findUserByUsername')) {
+            $takenUser = $api->findUserByUsername($newUser);
+            if (is_array($takenUser) && function_exists('sas_unwrap_user_row')) {
+                $unwrappedTaken = sas_unwrap_user_row($takenUser);
+                if (is_array($unwrappedTaken)) {
+                    $takenUser = $unwrappedTaken;
+                }
+            }
+        }
+        if (!is_array($takenUser) || empty($takenUser['username'])) {
+            $takenTid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 0;
+            try {
+                $stTaken = $pdo->prepare(
+                    'SELECT username FROM sas_users_cache
+                     WHERE tenant_id = :t AND LOWER(username) = LOWER(:u)
+                     LIMIT 1'
+                );
+                $stTaken->execute(array(':t' => $takenTid, ':u' => $newUser));
+                $cacheTaken = $stTaken->fetchColumn();
+                if ($cacheTaken) {
+                    $takenUser = array('username' => (string) $cacheTaken);
+                }
+            } catch (Exception $eTaken) {
+            }
+        }
+        if (!is_array($takenUser) || empty($takenUser['username'])) {
+            try {
+                $stLocalTaken = $pdo->prepare(
+                    'SELECT id FROM subscribers
+                     WHERE tenant_id = :t AND LOWER(sas_username) = LOWER(:u)
+                     LIMIT 1'
+                );
+                $stLocalTaken->execute(array(
+                    ':t' => function_exists('current_tenant_id') ? (int) current_tenant_id() : 0,
+                    ':u' => $newUser,
+                ));
+                if ((int) $stLocalTaken->fetchColumn() > 0) {
+                    $takenUser = array('username' => $newUser);
+                }
+            } catch (Exception $eLocalTaken) {
+            }
+        }
+        if (is_array($takenUser) && !empty($takenUser['username'])) {
+            return array(false, 'اليوزر مستخدم مسبقا', array());
+        }
         $payload = array(
             'username' => $newUser,
             'password' => $pass,
@@ -6532,7 +6578,24 @@ function sas_write_user($pdo, $config, $action, $username, $fields)
         );
         $res = $api->createUser($payload);
         if (function_exists('sas_response_success') && !sas_response_success($res)) {
-            return array(false, 'SAS: ' . (function_exists('sas_response_message') ? sas_response_message($res) : 'فشل إنشاء المشترك'), array());
+            $createFail = function_exists('sas_response_message') ? sas_response_message($res) : 'فشل إنشاء المشترك';
+            if (function_exists('sas_message_means_username_taken') && sas_message_means_username_taken($createFail)) {
+                return array(false, 'اليوزر مستخدم مسبقا', array());
+            }
+            return array(false, 'SAS: ' . $createFail, array());
+        }
+        $foundAfter = method_exists($api, 'findUserByUsername') ? $api->findUserByUsername($newUser) : null;
+        if (is_array($foundAfter) && function_exists('sas_unwrap_user_row')) {
+            $unwrappedAfter = sas_unwrap_user_row($foundAfter);
+            if (is_array($unwrappedAfter)) {
+                $foundAfter = $unwrappedAfter;
+            }
+        }
+        $wantFirst = isset($fields['firstname']) ? trim((string) $fields['firstname']) : '';
+        $gotFirst = (is_array($foundAfter) && !empty($foundAfter['firstname'])) ? trim((string) $foundAfter['firstname']) : '';
+        $gotCreated = (is_array($foundAfter) && !empty($foundAfter['created_at'])) ? strtotime((string) $foundAfter['created_at']) : 0;
+        if ($wantFirst !== '' && $gotFirst !== '' && $gotFirst !== $wantFirst && $gotCreated > 0 && $gotCreated < (time() - 600)) {
+            return array(false, 'اليوزر مستخدم مسبقا', array());
         }
         sas_cache_upsert_row($pdo, array_merge($payload, is_array($res) ? $res : array()));
         $found = method_exists($api, 'findUserByUsername') ? $api->findUserByUsername($newUser) : null;
