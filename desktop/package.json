@@ -1,0 +1,76 @@
+{
+  "name": "al-bawaba-desktop",
+  "version": "1.0.1",
+  "private": true,
+  "description": "AL BAWABA - Subscriber Portal by Rafat Mohammed",
+  "main": "main.js",
+  "author": {
+    "name": "Rafat Mohammed",
+    "email": "rafat.wifi@gmail.com"
+  },
+  "license": "UNLICENSED",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win --x64 --ia32"
+  },
+  "build": {
+    "appId": "com.rafatmohammed.albawaba",
+    "productName": "AL BAWABA",
+    "copyright": "Copyright © Rafat Mohammed <rafat.wifi@gmail.com>",
+    "electronVersion": "27.3.11",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "cache.js",
+      "config.default.json",
+      "assets/**/*"
+    ],
+    "extraMetadata": {
+      "author": {
+        "name": "Rafat Mohammed",
+        "email": "rafat.wifi@gmail.com"
+      },
+      "name": "AL BAWABA"
+    },
+    "win": {
+      "icon": "build/icon.ico",
+      "publisherName": "Rafat Mohammed",
+      "legalTrademarks": "Rafat Mohammed rafat.wifi@gmail.com",
+      "signAndEditExecutable": true,
+      "signingHashAlgorithms": ["sha256"],
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64", "ia32"]
+        }
+      ],
+      "artifactName": "AL-BAWABA-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": true,
+      "allowToChangeInstallationDirectory": true,
+      "allowElevation": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "AL BAWABA",
+      "uninstallDisplayName": "AL BAWABA",
+      "installerLanguages": ["en_US"],
+      "language": "1033",
+      "displayLanguageSelector": false,
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
+      "include": "build/installer.nsh",
+      "license": null
+    },
+    "asar": true
+  },
+  "devDependencies": {
+    "electron": "27.3.11",
+    "electron-builder": "24.13.3"
+  }
+}

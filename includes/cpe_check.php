@@ -1396,7 +1396,7 @@ function cpe_queue_rows($pdo, $tenantId = 0, $isEn = false)
     try {
         $rows = $pdo->query(
             'SELECT c.tenant_id, c.username, c.framed_ip, c.online_since, c.display_name,
-                    p.kind, p.eth_mbps, p.eth_had_10, p.link_warn, p.uptime_warn, p.login_ok, p.gap_sec,
+                    p.kind, p.eth_mbps, p.eth_had_10, p.eth_session, p.link_warn, p.uptime_warn, p.login_ok, p.gap_sec,
                     p.last_error, p.resolved_at, p.last_check_at, p.user_custom
              FROM sas_users_cache c
              INNER JOIN tenants t ON t.id = c.tenant_id AND t.cpe_watch_on = 1 AND CHAR_LENGTH(t.cpe_http_pass) > 0
@@ -1414,6 +1414,16 @@ function cpe_queue_rows($pdo, $tenantId = 0, $isEn = false)
     foreach ($rows as $row) {
         if (!filter_var($row['framed_ip'], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
             continue;
+        }
+        $sess = isset($row['eth_session']) ? trim((string) $row['eth_session']) : '';
+        $live = isset($row['online_since']) ? trim((string) $row['online_since']) : '';
+        $sessTs = $sess !== '' ? strtotime($sess) : false;
+        $liveTs = $live !== '' ? strtotime($live) : false;
+        if ($liveTs && (!$sessTs || abs($sessTs - $liveTs) > 180)) {
+            $row['eth_mbps'] = null;
+            $row['link_warn'] = 0;
+            $row['uptime_warn'] = 0;
+            $row['last_check_at'] = null;
         }
         $out[] = cpe_row_view($row, $isEn);
     }
@@ -1846,7 +1856,8 @@ function cpe_link_map($pdo)
     cpe_check_ensure($pdo);
     $tid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 0;
     try {
-        $sql = 'SELECT p.username, p.eth_mbps, p.eth_had_10, p.link_warn, p.uptime_warn, p.login_ok, p.last_error
+        $sql = 'SELECT p.username, p.eth_mbps, p.eth_had_10, p.link_warn, p.uptime_warn, p.login_ok, p.last_error,
+                    p.eth_session, c.online_since
              FROM subscriber_cpe p
              INNER JOIN sas_users_cache c ON c.tenant_id = p.tenant_id AND c.username = p.username
              WHERE p.last_check_at IS NOT NULL';
@@ -1856,6 +1867,13 @@ function cpe_link_map($pdo)
         $sql .= cpe_scope_sql('c');
         $rows = $pdo->query($sql)->fetchAll(PDO::FETCH_ASSOC);
         foreach ($rows as $row) {
+            $sess = isset($row['eth_session']) ? trim((string) $row['eth_session']) : '';
+            $live = isset($row['online_since']) ? trim((string) $row['online_since']) : '';
+            $sessTs = $sess !== '' ? strtotime($sess) : false;
+            $liveTs = $live !== '' ? strtotime($live) : false;
+            if ($liveTs && (!$sessTs || abs($sessTs - $liveTs) > 180)) {
+                continue;
+            }
             $map[(string) $row['username']] = $row;
         }
     } catch (Exception $e) {

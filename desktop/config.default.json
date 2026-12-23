@@ -1,0 +1,25 @@
+{
+  "portalUrl": "https://admin.isp-wifi.com:89/albawaba/",
+  "allowedHosts": [
+    "admin.isp-wifi.com",
+    "localhost",
+    "127.0.0.1"
+  ],
+  "cacheTtlSeconds": {
+    "static": 86400,
+    "api": 120,
+    "html": 0
+  },
+  "cacheApiPathHints": [
+    "/tick.php",
+    "ajax=live_online",
+    "ajax=dash",
+    "ajax=profiles"
+  ],
+  "window": {
+    "width": 1360,
+    "height": 860,
+    "minWidth": 980,
+    "minHeight": 640
+  }
+}
