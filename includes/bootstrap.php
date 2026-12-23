@@ -54,21 +54,27 @@ function app_remember_secret()
 
 function app_remember_clear()
 {
-    if (isset($_COOKIE['app_remember'])) {
-        $secure = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off');
-        if (defined('PHP_VERSION_ID') && PHP_VERSION_ID >= 70300) {
-            setcookie('app_remember', '', array(
-                'expires' => time() - 3600,
-                'path' => '/',
-                'secure' => $secure,
-                'httponly' => true,
-                'samesite' => 'Lax',
-            ));
-        } else {
-            setcookie('app_remember', '', time() - 3600, '/', '', $secure, true);
-        }
-        unset($_COOKIE['app_remember']);
+    $expires = time() - 3600;
+    if (defined('PHP_VERSION_ID') && PHP_VERSION_ID >= 70300) {
+        setcookie('app_remember', '', array(
+            'expires' => $expires,
+            'path' => '/',
+            'secure' => true,
+            'httponly' => true,
+            'samesite' => 'Lax',
+        ));
+        setcookie('app_remember', '', array(
+            'expires' => $expires,
+            'path' => '/',
+            'secure' => false,
+            'httponly' => true,
+            'samesite' => 'Lax',
+        ));
+    } else {
+        setcookie('app_remember', '', $expires, '/', '', true, true);
+        setcookie('app_remember', '', $expires, '/', '', false, true);
     }
+    unset($_COOKIE['app_remember']);
 }
 
 function app_remember_set($userId, $username)
@@ -268,8 +274,8 @@ if (!empty($_SESSION['admin_logged_in'])
         $setupSkip = isset($_POST['setup_skip']) && (string) $_POST['setup_skip'] === '1';
         $setupOk = true;
         if ($setupSkip) {
-            portal_setup_ensure($pdo);
-            $pdo->prepare('UPDATE admin_users SET setup_done = 1 WHERE id = :id')->execute(array(':id' => $setupUid));
+            // تأجيل فقط: النافذة ترجع عند التحديث أو الدخول مرة ثانية
+            $setupOk = true;
         } else {
             $setupName = isset($_POST['setup_name']) ? trim((string) $_POST['setup_name']) : '';
             $setupOk = portal_setup_save($pdo, $setupUid, array(

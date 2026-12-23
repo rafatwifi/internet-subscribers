@@ -1449,9 +1449,11 @@ function saas_register_agent($pdo, $agencyName, $username, $displayName, $passwo
     if (!preg_match('/^[a-zA-Z0-9._@-]{2,40}$/', $username)) {
         return array(false, 'اسم الدخول غير صالح', 0, 0);
     }
+    $claimUserId = 0;
+    $claimOldTenant = 0;
     try {
         $ex = $pdo->prepare(
-            'SELECT u.id, u.role, t.name
+            'SELECT u.id, u.role, u.tenant_id, t.owner_user_id
              FROM admin_users u
              LEFT JOIN tenants t ON t.id = u.tenant_id
              WHERE u.username = :u LIMIT 1'
@@ -1460,11 +1462,20 @@ function saas_register_agent($pdo, $agencyName, $username, $displayName, $passwo
         $taken = $ex->fetch(PDO::FETCH_ASSOC);
         if ($taken) {
             $roleTaken = isset($taken['role']) ? (string) $taken['role'] : '';
-            $agencyTaken = isset($taken['name']) ? trim((string) $taken['name']) : '';
-            if (($roleTaken === 'agent' || $roleTaken === 'group_manager') && $agencyTaken !== '') {
-                return array(false, 'اسم الدخول مستخدم كوكيل داخل وكالة ' . $agencyTaken, 0, 0);
+            $takenId = (int) $taken['id'];
+            $takenTid = isset($taken['tenant_id']) ? (int) $taken['tenant_id'] : 0;
+            $ownerId = isset($taken['owner_user_id']) ? (int) $taken['owner_user_id'] : 0;
+            $isChild = ($roleTaken === 'agent' || $roleTaken === 'group_manager')
+                && $takenTid > 1
+                && $takenId > 0
+                && $takenId !== $ownerId;
+            if ($isChild) {
+                // وكيل تحت وكالة أب: يحق له يسجّل بوابة مستقلة بنفس يوزره
+                $claimUserId = $takenId;
+                $claimOldTenant = $takenTid;
+            } else {
+                return array(false, 'هذا الحساب موجود مسبقاً', 0, 0);
             }
-            return array(false, 'اسم الدخول مستخدم', 0, 0);
         }
     } catch (Exception $e) {
         return array(false, 'تعذر التحقق من اليوزر', 0, 0);
@@ -1488,17 +1499,49 @@ function saas_register_agent($pdo, $agencyName, $username, $displayName, $passwo
         }
         $hash = function_exists('admin_password_hash') ? admin_password_hash($password) : password_hash($password, PASSWORD_DEFAULT);
         $disp = $displayName !== '' ? $displayName : $agencyName;
-        $pdo->prepare(
-            'INSERT INTO admin_users (username, display_name, password_hash, role, is_active, tenant_id, phone)
-             VALUES (:u, :d, :h, "admin", 0, :t, :ph)'
-        )->execute(array(
-            ':u' => $username,
-            ':d' => $disp,
-            ':h' => $hash,
-            ':t' => $tenantId,
-            ':ph' => $phone !== '' ? $phone : null,
-        ));
-        $userId = (int) $pdo->lastInsertId();
+        if ($claimUserId > 0) {
+            $pdo->prepare(
+                'UPDATE admin_users
+                 SET display_name = :d, password_hash = :h, role = "admin", is_active = 0,
+                     tenant_id = :t, phone = :ph, reports_to_user_id = NULL
+                 WHERE id = :id'
+            )->execute(array(
+                ':d' => $disp,
+                ':h' => $hash,
+                ':t' => $tenantId,
+                ':ph' => $phone !== '' ? $phone : null,
+                ':id' => $claimUserId,
+            ));
+            $userId = $claimUserId;
+            if ($claimOldTenant > 1) {
+                $oldOwner = 0;
+                try {
+                    $ow = $pdo->prepare('SELECT owner_user_id FROM tenants WHERE id = :t LIMIT 1');
+                    $ow->execute(array(':t' => $claimOldTenant));
+                    $oldOwner = (int) $ow->fetchColumn();
+                } catch (Exception $eOwn) {
+                    $oldOwner = 0;
+                }
+                if ($oldOwner > 0) {
+                    $pdo->prepare(
+                        'UPDATE admin_users SET reports_to_user_id = :o
+                         WHERE tenant_id = :t AND reports_to_user_id = :u'
+                    )->execute(array(':o' => $oldOwner, ':t' => $claimOldTenant, ':u' => $claimUserId));
+                }
+            }
+        } else {
+            $pdo->prepare(
+                'INSERT INTO admin_users (username, display_name, password_hash, role, is_active, tenant_id, phone)
+                 VALUES (:u, :d, :h, "admin", 0, :t, :ph)'
+            )->execute(array(
+                ':u' => $username,
+                ':d' => $disp,
+                ':h' => $hash,
+                ':t' => $tenantId,
+                ':ph' => $phone !== '' ? $phone : null,
+            ));
+            $userId = (int) $pdo->lastInsertId();
+        }
         try {
             portal_setup_ensure($pdo);
             if (function_exists('ensure_admin_users_table')) {

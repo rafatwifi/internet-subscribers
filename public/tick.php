@@ -63,4 +63,10 @@ if (function_exists('sas_ping_warm')) {
     } catch (Exception $e) {
     }
 }
+if (function_exists('portal_sas_manager_tree_refresh_if_stale')) {
+    try {
+        @portal_sas_manager_tree_refresh_if_stale($pdo);
+    } catch (Exception $e) {
+    }
+}
 echo json_encode(array('ok' => $ok));

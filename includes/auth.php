@@ -1761,13 +1761,13 @@ function portal_sas_manager_tree($pdo)
         }
     }
     $treeVer = isset($treeVer) ? (int) $treeVer : 0;
-    $treeFresh = ($saved && $treeVer >= 5 && $age >= 0 && $age < 120);
-    if (!empty($GLOBALS['portal_sas_tree_no_fetch'])) {
-        $memo = is_array($saved) ? $saved : array();
+    // الصفحة تعتمد الشجرة المحفوظة حتى لو قديمة — السحب الحي يعلّق التنقّل ثواني
+    if ($saved && $treeVer >= 4) {
+        $memo = $saved;
         return $memo;
     }
-    if ($treeFresh || (!empty($GLOBALS['portal_sas_tree_no_fetch']) && $saved && $treeVer >= 4)) {
-        $memo = $saved;
+    if (!empty($GLOBALS['portal_sas_tree_no_fetch'])) {
+        $memo = is_array($saved) ? $saved : array();
         return $memo;
     }
     $fresh = portal_sas_manager_tree_fetch($pdo);
@@ -1784,6 +1784,47 @@ function portal_sas_manager_tree($pdo)
     }
     $memo = $saved;
     return $memo;
+}
+
+function portal_sas_manager_tree_refresh_if_stale($pdo)
+{
+    if (!$pdo || !function_exists('portal_sas_manager_tree_file')) {
+        return false;
+    }
+    $file = portal_sas_manager_tree_file();
+    $age = 999999;
+    if (is_file($file)) {
+        $raw = json_decode((string) @file_get_contents($file), true);
+        if (is_array($raw) && isset($raw['at'])) {
+            $age = time() - (int) $raw['at'];
+        }
+    }
+    if ($age >= 0 && $age < 600) {
+        return false;
+    }
+    $lock = $file . '.lock';
+    $fh = @fopen($lock, 'c');
+    if (!$fh || !flock($fh, LOCK_EX | LOCK_NB)) {
+        if ($fh) {
+            fclose($fh);
+        }
+        return false;
+    }
+    $fresh = function_exists('portal_sas_manager_tree_fetch') ? portal_sas_manager_tree_fetch($pdo) : array();
+    if ($fresh) {
+        $dir = dirname($file);
+        if (!is_dir($dir)) {
+            @mkdir($dir, 0755, true);
+        }
+        @file_put_contents($file, json_encode(array('v' => 5, 'at' => time(), 'rows' => $fresh)));
+        $syncTid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 0;
+        if (function_exists('portal_sync_users_from_sas_tree')) {
+            portal_sync_users_from_sas_tree($pdo, $syncTid, $fresh);
+        }
+    }
+    flock($fh, LOCK_UN);
+    fclose($fh);
+    return !empty($fresh);
 }
 
 function portal_sas_manager_parent_from_detail($one, $selfId)
@@ -2224,7 +2265,7 @@ function portal_agencies_under_current($pdo, $q = '')
     $meCache = current_admin();
     $cacheId = $meCache ? (int) $meCache['id'] : 0;
     $cacheFile = dirname(__DIR__) . '/storage/cache/agencies_under_' . $cacheId . '_v2.json';
-    if ($q === '' && $cacheId > 0 && is_file($cacheFile) && (time() - (int) @filemtime($cacheFile)) < 120) {
+    if ($q === '' && $cacheId > 0 && is_file($cacheFile) && (time() - (int) @filemtime($cacheFile)) < 600) {
         $cached = json_decode((string) @file_get_contents($cacheFile), true);
         if (is_array($cached)) {
             return $cached;
@@ -3388,15 +3429,10 @@ function logout()
     }
     if (ini_get('session.use_cookies')) {
         $params = session_get_cookie_params();
-        setcookie(
-            session_name(),
-            '',
-            time() - 42000,
-            $params['path'],
-            $params['domain'],
-            (bool) $params['secure'],
-            (bool) $params['httponly']
-        );
+        $cookiePath = !empty($params['path']) ? $params['path'] : '/';
+        $cookieDomain = isset($params['domain']) ? $params['domain'] : '';
+        setcookie(session_name(), '', time() - 42000, $cookiePath, $cookieDomain, true, true);
+        setcookie(session_name(), '', time() - 42000, $cookiePath, $cookieDomain, false, true);
     }
     session_destroy();
 }

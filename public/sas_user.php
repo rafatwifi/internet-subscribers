@@ -206,6 +206,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             flash('error', $isEn ? 'No package on this subscriber' : 'ماكو باقة على هذا المشترك');
             redirect(sas_user_url($username));
         }
+        if (function_exists('set_time_limit')) {
+            @set_time_limit(120);
+        }
+        @ignore_user_abort(true);
         list($okA, $msgA) = sas_write_user($pdo, $config, 'sas_activate_credit', $username, array(
             'profile_id' => $pidAct,
             'profile_name' => $pnameAct,

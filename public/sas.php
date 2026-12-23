@@ -113,12 +113,29 @@ function sas_resolve_local_from_username($pdo, $config, $username)
 
 function sas_json_out($ok, $message, $extra = array())
 {
+    sas_json_flush($ok, $message, $extra);
+    exit;
+}
+
+function sas_json_flush($ok, $message, $extra = array())
+{
     if (!headers_sent()) {
         header('Content-Type: application/json; charset=utf-8');
+        header('Connection: close');
     }
     $payload = array_merge(array('ok' => (bool) $ok, 'message' => (string) $message), is_array($extra) ? $extra : array());
-    echo json_encode($payload);
-    exit;
+    $json = json_encode($payload);
+    if (!headers_sent()) {
+        header('Content-Length: ' . strlen($json));
+    }
+    echo $json;
+    while (ob_get_level() > 0) {
+        @ob_end_flush();
+    }
+    @flush();
+    if (function_exists('fastcgi_finish_request')) {
+        @fastcgi_finish_request();
+    }
 }
 
 if (isset($_GET['ajax']) && $_GET['ajax'] === 'quote') {
@@ -589,7 +606,7 @@ if (isset($_GET['prepare']) && (string) $_GET['prepare'] !== '') {
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!verify_csrf(post('csrf'))) {
-        if (in_array(post('action'), array('sas_inline', 'sas_enable', 'sas_disconnect', 'sas_activate_card', 'sas_activate_credit', 'sas_activate_reward', 'sas_change_profile', 'give_test', 'sas_transfer_company', 'sas_update_rental', 'sas_update_debt', 'sas_update_grace', 'sas_save_cols', 'sas_ping_mode', 'bulk_disconnect', 'sas_add_debt', 'sas_list_debts', 'sas_delete_debt'), true)) {
+        if (in_array(post('action'), array('sas_inline', 'sas_enable', 'sas_disconnect', 'sas_activate_card', 'sas_activate_credit', 'sas_activate_reward', 'sas_activate_status', 'sas_change_profile', 'give_test', 'sas_transfer_company', 'sas_update_rental', 'sas_update_debt', 'sas_update_grace', 'sas_save_cols', 'sas_ping_mode', 'bulk_disconnect', 'sas_add_debt', 'sas_list_debts', 'sas_delete_debt'), true)) {
             sas_json_out(false, 'طلب غير صالح');
         }
         flash('error', 'طلب غير صالح');
@@ -708,8 +725,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'wa_template' => post('wa_template', 'activation'),
             'amount' => post('amount', ''),
             'ftth' => post('ftth', '0'),
+            'defer_whatsapp' => 1,
         );
         $bgActivate = in_array($action, array('sas_activate_card', 'sas_activate_credit', 'sas_activate_reward'), true);
+        if ($bgActivate) {
+            @ignore_user_abort(true);
+            if (function_exists('set_time_limit')) {
+                @set_time_limit(120);
+            }
+        }
         if ($bgActivate && function_exists('app_session_close')) {
             app_session_close();
         }
@@ -730,7 +754,56 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     ($msg !== '' ? $msg : 'الساس ما أكد التفعيل') . "\nما انحسبت فلوس وما انفتحت فاتورة."
                 );
         }
+        if ($bgActivate) {
+            sas_json_flush($ok, $msg, is_array($extra) ? $extra : array());
+            if ($ok && function_exists('activate_run_pending_whatsapp')) {
+                activate_run_pending_whatsapp($pdo, $config);
+            }
+            if ($ok && !empty($GLOBALS['activate_wa_notify']) && function_exists('sas_notify_activation_whatsapp')) {
+                $waNote = $GLOBALS['activate_wa_notify'];
+                unset($GLOBALS['activate_wa_notify']);
+                sas_notify_activation_whatsapp(
+                    $pdo,
+                    $config,
+                    isset($waNote['username']) ? $waNote['username'] : $username,
+                    !empty($waNote['send_old']),
+                    isset($waNote['pay_mode']) ? $waNote['pay_mode'] : 'cash'
+                );
+            }
+            exit;
+        }
         sas_json_out($ok, $msg, is_array($extra) ? $extra : array());
+    }
+
+    if ($action === 'sas_activate_status') {
+        $username = trim((string) post('id', ''));
+        if ($username === '') {
+            sas_json_out(false, 'ماكو يوزر');
+        }
+        if (function_exists('user_can_access_sas_username') && !user_can_access_sas_username($pdo, $username)) {
+            sas_json_out(false, $lang === 'en' ? 'No access to this SAS user' : 'ما عندك صلاحية لهذا المشترك');
+        }
+        $done = false;
+        $cacheNow = function_exists('sas_cache_get') ? sas_cache_get($pdo, $username) : null;
+        $expireTs = ($cacheNow && !empty($cacheNow['expire_at'])) ? strtotime((string) $cacheNow['expire_at']) : 0;
+        $sidNow = ($cacheNow && !empty($cacheNow['local_subscriber_id'])) ? (int) $cacheNow['local_subscriber_id'] : 0;
+        if ($sidNow > 0) {
+            try {
+                $stAct = $pdo->prepare(
+                    'SELECT id FROM activity_logs
+                     WHERE subscriber_id = :s AND action = "activate"
+                       AND created_at >= DATE_SUB(NOW(), INTERVAL 4 MINUTE)
+                     ORDER BY id DESC LIMIT 1'
+                );
+                $stAct->execute(array(':s' => $sidNow));
+                if ((int) $stAct->fetchColumn() > 0 && $expireTs > time()) {
+                    $done = true;
+                }
+            } catch (Exception $e) {
+                $done = false;
+            }
+        }
+        sas_json_out($done, $done ? 'تم التفعيل' : '', array('done' => $done ? 1 : 0));
     }
 
     if ($action === 'sas_transfer_company') {
@@ -6881,25 +6954,25 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
   });
 
   function showAppToast(msg, kind) {
-    var b = document.getElementById('sasSyncOkBanner');
     var text = String(msg || '').replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '');
     if (text.length > 280) text = text.slice(0, 277) + '…';
-    if (!b || !text) return;
-    if (b.parentNode !== document.body) document.body.appendChild(b);
+    if (!text) return;
+    if (window.showCornerToast) {
+      window.showCornerToast(text, kind === 'error' ? 'error' : 'ok');
+      return;
+    }
+    var b = document.createElement('div');
+    b.className = 'sas-toast sas-toast-mid ' + (kind === 'error' ? 'sas-toast-error' : 'sas-toast-success');
+    b.setAttribute('role', 'status');
     b.textContent = text;
-    b.classList.remove('is-error', 'is-ok', 'sas-toast-success', 'sas-toast-error', 'is-out');
-    var ok = kind !== 'error';
-    b.classList.add(ok ? 'is-ok' : 'is-error');
-    b.classList.add(ok ? 'sas-toast-success' : 'sas-toast-error');
-    b.hidden = false;
+    document.body.appendChild(b);
     if (window.placeCornerToast) window.placeCornerToast(b);
-    if (window._sasToastT) clearTimeout(window._sasToastT);
-    window._sasToastT = setTimeout(function () {
+    setTimeout(function () {
       b.classList.add('is-out');
-      window._sasToastT = setTimeout(function () {
-        b.hidden = true;
-        b.classList.remove('is-out');
-      }, 720);
+      setTimeout(function () {
+        if (b.parentNode) b.parentNode.removeChild(b);
+        if (window.stackCornerToasts) window.stackCornerToasts();
+      }, 560);
     }, 3000);
   }
   function rememberActFlash(msg, kind) {
@@ -8141,7 +8214,7 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
           send_whatsapp: waFields.send_whatsapp,
           send_old_debts: waFields.send_old_debts,
           pay_mode: waFields.pay_mode
-        }, 55000, true);
+        }, 120000, true);
       } else {
         var cardMeta = readActCardMeta();
         pin = cardMeta.pin;
@@ -8172,7 +8245,7 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
           send_old_debts: waFields.send_old_debts,
           pay_mode: waFields.pay_mode,
           ftth: (typeof isFtthActModal === 'function' && isFtthActModal()) ? '1' : '0'
-        }, (typeof isFtthActModal === 'function' && isFtthActModal()) ? 70000 : 35000, true);
+        }, (typeof isFtthActModal === 'function' && isFtthActModal()) ? 120000 : 90000, true);
       }
       req.then(function (d) {
         if (d && Array.isArray(d.cards)) {
@@ -8346,18 +8419,43 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
         }
         goAfterAct('');
       }).catch(function () {
-        paintActMark(actName, '');
-        var manualPin2 = !!(document.getElementById('sasActCardBox') && document.getElementById('sasActCardBox').classList.contains('is-manual'));
-        var netMsg = <?php echo json_encode($lang === 'en' ? 'Activation timed out or network error — check SAS, money was NOT recorded if activate failed' : 'انتهت مهلة التفعيل أو فشل الاتصال — تحقق من الساس؛ المبلغ ما ينسجل إذا التفعيل فشل'); ?>;
-        if (manualPin2) {
-          setFtthPinStatus('');
-          setCardHintText('');
-          var pinEl2 = document.getElementById('sasActCardPin');
-          if (pinEl2) pinEl2.readOnly = false;
-          if (actModal) actModal.classList.remove('hidden');
+        var tries = 0;
+        function failAct() {
+          paintActMark(actName, '');
+          var manualPin2 = !!(document.getElementById('sasActCardBox') && document.getElementById('sasActCardBox').classList.contains('is-manual'));
+          var netMsg = <?php echo json_encode($lang === 'en' ? 'Activation timed out or network error — check SAS, money was NOT recorded if activate failed' : 'انتهت مهلة التفعيل أو فشل الاتصال — تحقق من الساس؛ المبلغ ما ينسجل إذا التفعيل فشل'); ?>;
+          if (manualPin2) {
+            setFtthPinStatus('');
+            setCardHintText('');
+            var pinEl2 = document.getElementById('sasActCardPin');
+            if (pinEl2) pinEl2.readOnly = false;
+            if (actModal) actModal.classList.remove('hidden');
+          }
+          if (err) err.textContent = '';
+          showAppToast(netMsg, 'error');
         }
-        if (err) err.textContent = '';
-        showAppToast(netMsg, 'error');
+        function pollAct() {
+          tries++;
+          postSas('sas_activate_status', { id: actName }, 10000).then(function (st) {
+            if (st && st.done) {
+              paintActMark(actName, 'ok');
+              showAppToast(<?php echo json_encode($lang === 'en' ? 'Activated' : 'تم التفعيل'); ?>, 'ok');
+              return;
+            }
+            if (tries < 8) {
+              setTimeout(pollAct, 1500);
+              return;
+            }
+            failAct();
+          }).catch(function () {
+            if (tries < 8) {
+              setTimeout(pollAct, 1500);
+              return;
+            }
+            failAct();
+          });
+        }
+        pollAct();
       });
     }
     actSubmit.addEventListener('click', function () {

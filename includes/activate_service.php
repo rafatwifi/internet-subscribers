@@ -378,6 +378,24 @@ function activate_one_subscriber($pdo, $config, $subscriberId, $opts = array())
 
         $waOk = null;
         $waMsg = '';
+        if ($sendWhatsapp && !empty($opts['defer_whatsapp'])) {
+            $GLOBALS['activate_wa_pending'] = array(
+                'subscriber_id' => $subscriberId,
+                'subscription_id' => $subscriptionId,
+                'pay_mode' => $payMode,
+                'send_old_debts' => $sendOldDebts,
+                'message_note' => $msgNote,
+                'wa_template' => $waTemplateOverride,
+                'old_debt_lines' => $oldDebtLines,
+                'old_debt_sum' => $oldDebtSum,
+                'monthly_price' => $monthlyPrice,
+                'charge_total' => $chargeTotal,
+                'service_name' => $serviceName,
+                'rental_fee' => $rentalFee,
+                'rental_dev' => $rentalDev,
+            );
+            $sendWhatsapp = false;
+        }
         if ($sendWhatsapp) {
             $subInfo = $pdo->prepare(
                 'SELECT sub.*, s.name, s.phone, s.rental_enabled, s.rental_device_id
@@ -858,5 +876,134 @@ function activate_subscriber_test($pdo, $config, $subscriberId)
             $pdo->rollBack();
         }
         return array(false, 'فشل التست: ' . $e->getMessage());
+    }
+}
+
+function activate_run_pending_whatsapp($pdo, $config)
+{
+    if (empty($GLOBALS['activate_wa_pending']) || !is_array($GLOBALS['activate_wa_pending'])) {
+        return;
+    }
+    $job = $GLOBALS['activate_wa_pending'];
+    unset($GLOBALS['activate_wa_pending']);
+    $subscriberId = isset($job['subscriber_id']) ? (int) $job['subscriber_id'] : 0;
+    $subscriptionId = isset($job['subscription_id']) ? (int) $job['subscription_id'] : 0;
+    if ($subscriberId <= 0 || $subscriptionId <= 0 || !$pdo) {
+        return;
+    }
+    $payMode = (isset($job['pay_mode']) && $job['pay_mode'] === 'credit') ? 'credit' : 'cash';
+    $sendOldDebts = !empty($job['send_old_debts']);
+    $msgNote = isset($job['message_note']) ? (string) $job['message_note'] : '';
+    $waTemplateOverride = isset($job['wa_template']) ? (string) $job['wa_template'] : '';
+    $oldDebtLines = isset($job['old_debt_lines']) && is_array($job['old_debt_lines']) ? $job['old_debt_lines'] : array();
+    $oldDebtSum = isset($job['old_debt_sum']) ? (float) $job['old_debt_sum'] : 0;
+    $monthlyPrice = isset($job['monthly_price']) ? $job['monthly_price'] : 0;
+    $chargeTotal = isset($job['charge_total']) ? $job['charge_total'] : 0;
+    $serviceName = isset($job['service_name']) ? (string) $job['service_name'] : '';
+    $rentalFee = isset($job['rental_fee']) ? (float) $job['rental_fee'] : 0;
+    $rentalDev = isset($job['rental_dev']) ? $job['rental_dev'] : null;
+    try {
+        $subInfo = $pdo->prepare(
+            'SELECT sub.*, s.name, s.phone, s.rental_enabled, s.rental_device_id
+             FROM subscriptions sub
+             JOIN subscribers s ON s.id = sub.subscriber_id
+             WHERE sub.id = :id'
+        );
+        $subInfo->execute(array(':id' => $subscriptionId));
+        $row = $subInfo->fetch();
+        if (!$row) {
+            return;
+        }
+        $currency = isset($config['currency']) ? $config['currency'] : 'د.ع';
+        $extra = $msgNote;
+        $waTemplate = $waTemplateOverride;
+        if ($payMode !== 'credit') {
+            if ($waTemplate === '' && function_exists('wa_case_template_key')) {
+                $waTemplate = wa_case_template_key($config, 'activation_cash');
+            }
+            if ($waTemplate === '') {
+                $waTemplate = 'activation';
+            }
+        }
+        $debtMonths = array();
+        if ($sendOldDebts && $oldDebtLines) {
+            foreach ($oldDebtLines as $ol) {
+                if (!empty($ol['month_label'])) {
+                    $lab = function_exists('month_short_label')
+                        ? month_short_label($ol['month_label'])
+                        : $ol['month_label'];
+                    $amt = money_format_iqd(isset($ol['amount']) ? $ol['amount'] : 0, $currency);
+                    $debtMonths[] = $lab . ' ' . $amt;
+                }
+            }
+        }
+        $notesLine = implode(' · ', $debtMonths);
+        if ($payMode === 'credit' && function_exists('activation_credit_customer_message')) {
+            $msg = activation_credit_customer_message(
+                $row,
+                $config,
+                $monthlyPrice,
+                ($sendOldDebts ? $oldDebtSum : 0),
+                ($sendOldDebts ? $notesLine : '')
+            );
+        } else {
+            $msg = function_exists('wa_render_named_template')
+                ? wa_render_named_template($waTemplate, $row, $config, array(
+                    'amount' => $chargeTotal,
+                    'debt' => $oldDebtSum,
+                    'package' => $serviceName,
+                    'notes' => $notesLine,
+                ))
+                : '';
+            $cashOn = !function_exists('wa_template_is_on') || wa_template_is_on($config, $waTemplate);
+            if ($msg === '' && $cashOn && function_exists('activation_message')) {
+                $msg = activation_message($row, $config, '');
+            }
+            if ($msg === '' && $cashOn && function_exists('activation_message_with_rental')) {
+                $rentName = $rentalDev ? $rentalDev['name'] : '';
+                $msg = activation_message_with_rental($row, $config, '', $rentalFee, $rentName);
+            }
+        }
+        if ($rentalFee > 0 && $rentalDev && strpos($msg, (string) $rentalDev['name']) === false) {
+            $msg .= "\nإيجار (" . $rentalDev['name'] . '): ' . money_format_iqd($rentalFee, $currency);
+        }
+        if ($extra !== '') {
+            $msg .= "\n" . $extra;
+        }
+        if ($payMode !== 'credit' && $sendOldDebts && $oldDebtLines) {
+            $debtKey = function_exists('wa_case_template_key')
+                ? wa_case_template_key($config, 'activation_debts')
+                : 'activation_debts';
+            $debtTpl = function_exists('wa_render_named_template')
+                ? wa_render_named_template($debtKey, array_merge($row, array(
+                    'month_label' => isset($oldDebtLines[0]['month_label']) ? $oldDebtLines[0]['month_label'] : date('Y-m'),
+                    'notes' => $notesLine,
+                )), $config, array(
+                    'amount' => $oldDebtSum,
+                    'debt' => $oldDebtSum,
+                    'package' => $serviceName,
+                    'notes' => $notesLine,
+                ))
+                : '';
+            if ($debtTpl === '') {
+                $debtOn = !function_exists('wa_template_is_on') || wa_template_is_on($config, $debtKey);
+                if ($debtOn) {
+                    $debtTpl = 'تنويه: عليك ديون سابقة بمبلغ ' . money_format_iqd($oldDebtSum, $currency);
+                    if ($notesLine !== '') {
+                        $debtTpl .= "\n" . $notesLine;
+                    }
+                }
+            }
+            if ($debtTpl !== '') {
+                $msg .= "\n\n" . $debtTpl;
+            }
+        }
+        $result = whatsapp_send($config, $row['phone'], $msg, 'activation');
+        log_message($pdo, $subscriberId, $result);
+        if (!empty($result['success'])) {
+            $pdo->prepare('UPDATE subscriptions SET activation_msg_sent = 1 WHERE id = :id')
+                ->execute(array(':id' => $subscriptionId));
+        }
+    } catch (Exception $e) {
     }
 }

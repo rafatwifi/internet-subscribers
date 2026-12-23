@@ -2537,7 +2537,18 @@ $prefActAfter = (isset($userWorkPrefs['activate_after']) && $userWorkPrefs['acti
 </div>
 <?php if ($isPlatformAdmin): ?>
 <?php
-$sys = collect_system_status($config);
+// الحالة الشبكية تنحمّل بعد الرسم حتى ما يتأخر فتح الإعدادات
+$sys = array(
+    'version' => function_exists('app_version') ? app_version() : '1.4.0',
+    'php' => PHP_VERSION,
+    'server_time' => date('Y-m-d H:i:s'),
+    'disk' => function_exists('system_disk_info') ? system_disk_info() : array('ok' => false, 'label' => '—', 'pct_used' => 0),
+    'ram' => function_exists('system_ram_info') ? system_ram_info() : array('label' => '—', 'pct_used' => 0, 'source' => 'host', 'php_peak' => 0),
+    'whatsapp' => array('state' => '', 'label' => '—'),
+    'google' => array('ok' => false, 'ms' => null),
+    'cpu' => function_exists('system_cpu_info') ? system_cpu_info() : array('pct' => null, 'label' => '—'),
+    'sas_latency' => array('ok' => false, 'ms' => null, 'host' => '', 'name' => ''),
+);
 $waState = $sys['whatsapp']['state'];
 $waTone = ($waState === 'online') ? 'ok' : (($waState === 'qr') ? 'warn' : 'bad');
 $gOk = !empty($sys['google']['ok']);

@@ -2918,6 +2918,10 @@ function whatsapp_check_number($wa, $phone, $sessionId = '')
     if ($sessionId === '' && function_exists('whatsapp_session_id')) {
         $sessionId = whatsapp_session_id();
     }
+    // صفحة التسجيل عامة وماكو مستخدم داخل — فحص الرقم يكفي بجلسة بوابة المنصة
+    if ($sessionId === '') {
+        $sessionId = 'default';
+    }
     if ($base === '' || strpos($base, 'http') !== 0 || $sessionId === '') {
         return array('success' => false, 'error' => 'بوابة واتساب غير مضبوطة', 'code' => 'gateway_down');
     }
@@ -2950,10 +2954,15 @@ function whatsapp_check_number($wa, $phone, $sessionId = '')
         return array('success' => false, 'error' => 'رد غير مفهوم من البوابة', 'code' => 'bad_response');
     }
     if (empty($data['success'])) {
+        $failCode = isset($data['code']) ? (string) $data['code'] : '';
+        // جلسة الوكيل غير مربوطة — فحص وجود الرقم يكفي بجلسة المنصة
+        if ($sessionId !== 'default' && ($failCode === 'not_ready' || $failCode === 'no_session' || $http === 400 || $http === 404)) {
+            return whatsapp_check_number($wa, $phone, 'default');
+        }
         return array(
             'success' => false,
             'error' => isset($data['error']) ? (string) $data['error'] : 'فشل الفحص',
-            'code' => isset($data['code']) ? (string) $data['code'] : '',
+            'code' => $failCode,
             'phone' => $phone,
             'http' => $http,
         );

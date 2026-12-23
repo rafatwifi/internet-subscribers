@@ -6,7 +6,7 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'wa_phone') {
     header('Content-Type: application/json; charset=utf-8');
     $phoneWa = isset($_GET['phone']) ? (string) $_GET['phone'] : '';
     $waReg = (isset($config['whatsapp']) && is_array($config['whatsapp'])) ? $config['whatsapp'] : array();
-    $resWa = function_exists('whatsapp_check_number') ? whatsapp_check_number($waReg, $phoneWa) : array('success' => false, 'exists' => false);
+    $resWa = function_exists('whatsapp_check_number') ? whatsapp_check_number($waReg, $phoneWa, 'default') : array('success' => false, 'exists' => false);
     echo json_encode(array(
         'ok' => !empty($resWa['exists']),
         'checked' => !empty($resWa['success']),
@@ -56,10 +56,6 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'wait') {
     exit;
 }
 
-if (!empty($_SESSION['admin_logged_in'])) {
-    redirect('index.php');
-}
-
 $isEn = ($lang === 'en');
 $saas = function_exists('saas_settings') ? saas_settings($settings) : array('registration_enabled' => false);
 $error = '';
@@ -84,7 +80,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($saas['registration_enabled'
         if ($emailReg !== '' && !filter_var($emailReg, FILTER_VALIDATE_EMAIL)) {
             $error = $isEn ? 'Invalid email' : 'الإيميل غير صالح';
         } elseif ($phoneReg !== '' && function_exists('whatsapp_check_number')) {
-            $chkReg = whatsapp_check_number(isset($config['whatsapp']) ? $config['whatsapp'] : array(), $phoneReg);
+            $chkReg = whatsapp_check_number(isset($config['whatsapp']) ? $config['whatsapp'] : array(), $phoneReg, 'default');
             if (empty($chkReg['success'])) {
                 $error = $isEn ? 'Could not verify the WhatsApp number' : 'ما قدرنا نتحقق من رقم الواتساب';
             } elseif (empty($chkReg['exists'])) {
@@ -223,6 +219,11 @@ $brandSrc = ($brandIconUrl !== '') ? $brandIconUrl : 'assets/favicon.svg?v=2';
     </script>
     <?php else: ?>
     <h1><?php echo e($isEn ? 'Create agent account' : 'إنشاء حساب وكيل'); ?></h1>
+    <?php if (!empty($_SESSION['admin_logged_in'])): ?>
+    <p class="meta"><?php echo e($isEn
+        ? 'You are signed in. Completing this form creates a new agent account.'
+        : 'أنت داخل حالياً. إكمال النموذج ينشئ حساب وكيل جديد.'); ?></p>
+    <?php endif; ?>
     <?php $autoRegOn = function_exists('saas_auto_approve_plan_code') && saas_auto_approve_plan_code($settings) !== ''; ?>
     <p class="meta"><?php echo e($autoRegOn
         ? ($isEn

@@ -247,10 +247,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                      WHERE id = :id AND tenant_id = :t AND role = "admin"'
                 );
                 $stAs->execute(array(':a' => $allowAs, ':id' => $uid, ':t' => $tid));
-                $okAs = $stAs->rowCount() > 0;
+                $chkAs = $pdo->prepare('SELECT id FROM admin_users WHERE id = :id AND tenant_id = :t AND role = "admin" LIMIT 1');
+                $chkAs->execute(array(':id' => $uid, ':t' => $tid));
+                $okAs = (int) $chkAs->fetchColumn() > 0;
             } catch (Exception $e) {
                 $okAs = false;
             }
+        }
+        if (post('ajax') === '1') {
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(array('ok' => $okAs, 'on' => $allowAs));
+            exit;
         }
         flash($okAs ? 'success' : 'error', $okAs ? ($isEn ? 'Saved' : 'تم الحفظ') : ($isEn ? 'Could not save' : 'ما انحفظ'));
     }
@@ -624,7 +631,7 @@ $viewLabel = array(
                             <input type="hidden" name="user_id" value="<?php echo $asUid; ?>">
                             <input type="hidden" name="allow_login_as" value="0">
                             <label class="ag-as" title="<?php echo e($isEn ? 'Allow login-as' : 'السماح بالدخول بـ'); ?>">
-                                <input type="checkbox" name="allow_login_as" value="1" <?php echo $asOn ? 'checked' : ''; ?> onchange="this.form.submit()">
+                                <input type="checkbox" name="allow_login_as" value="1" <?php echo $asOn ? 'checked' : ''; ?>>
                                 <i></i>
                             </label>
                         </form>
@@ -1243,6 +1250,28 @@ foreach ($renewPlans as $pCode => $pRow) {
   });
   phone.addEventListener('blur', check);
   if (digitsOf(phone.value).length === 11) check();
+})();
+</script>
+<script>
+(function () {
+  var forms = document.querySelectorAll('.ag-as-form');
+  for (var i = 0; i < forms.length; i++) {
+    (function (form) {
+      var box = form.querySelector('input[type="checkbox"]');
+      if (!box) return;
+      box.addEventListener('change', function () {
+        var body = new FormData(form);
+        body.set('allow_login_as', box.checked ? '1' : '0');
+        body.set('ajax', '1');
+        fetch('saas_agents.php', { method: 'POST', body: body, credentials: 'same-origin' })
+          .then(function (r) { return r.json(); })
+          .then(function (d) {
+            if (!d || !d.ok) box.checked = !box.checked;
+          })
+          .catch(function () { box.checked = !box.checked; });
+      });
+    })(forms[i]);
+  }
 })();
 </script>
 <?php render_footer(); ?>

@@ -100,8 +100,7 @@ function render_header($title, $active = '', $subtitle = '', $titleAfter = '', $
         $setupUid = (int) $adminNow['id'];
         $setupSkip = isset($_POST['setup_skip']) && (string) $_POST['setup_skip'] === '1';
         if ($setupSkip) {
-            portal_setup_ensure($pdo);
-            $pdo->prepare('UPDATE admin_users SET setup_done = 1 WHERE id = :id')->execute(array(':id' => $setupUid));
+            // تأجيل فقط: النافذة ترجع عند التحديث أو الدخول مرة ثانية
         } else {
             $setupOk = portal_setup_save($pdo, $setupUid, array(
                 'display_name' => isset($_POST['setup_name']) ? $_POST['setup_name'] : '',
@@ -1231,8 +1230,13 @@ if ($setupOpen):
                 <b><?php echo e($setupEdit ? ($isEn ? 'Edit your details' : 'تعديل المعلومات') : ($isEn ? 'Set up your account' : 'تهيئة معلوماتك')); ?></b>
                 <small><?php echo e($setupEdit ? ($isEn ? 'Saved details. Change them and save.' : 'المعلومات المحفوظة. عدّلها واضغط حفظ.') : ($isEn ? 'Once, so messages are ready' : 'مرة وحدة حتى القوالب تصير جاهزة')); ?></small>
             </div>
-            <div class="setup-dots" id="setupDots">
-                <i class="is-on"></i><i></i><i></i>
+            <div class="setup-top-end">
+                <div class="setup-dots" id="setupDots">
+                    <i class="is-on"></i><i></i><i></i>
+                </div>
+                <?php if (!$setupEdit): ?>
+                <button type="button" class="setup-x" id="setupClose" aria-label="<?php echo e($isEn ? 'Close' : 'إغلاق'); ?>">×</button>
+                <?php endif; ?>
             </div>
         </div>
         <?php if ($setupError !== ''): ?><p class="setup-err"><?php echo e($setupError); ?></p><?php endif; ?>
@@ -1245,7 +1249,7 @@ if ($setupOpen):
         <section class="setup-step" data-step="1">
             <h3><?php echo e($isEn ? 'Master card' : 'حساب الماستر'); ?></h3>
             <p><?php echo e($isEn ? 'Optional. Used in payment messages.' : 'اختياري. ينزل برسائل التسديد.'); ?></p>
-            <label class="setup-switch"><input type="checkbox" id="setupMasterOn" <?php echo $setupMaster ? 'checked' : ''; ?>><span><?php echo e($isEn ? 'Enable master account' : 'تفعيل حساب الماستر'); ?></span></label>
+            <label class="setup-switch setup-toggle"><input type="checkbox" id="setupMasterOn" <?php echo $setupMaster ? 'checked' : ''; ?>><i></i><span><?php echo e($isEn ? 'Use master account' : 'تفعيل حساب الماستر'); ?></span></label>
             <div id="setupMasterBox" <?php echo $setupMaster ? '' : 'hidden'; ?>>
                 <label><?php echo e($isEn ? 'Account number (10 digits or more)' : 'رقم الحساب (10 أرقام أو أكثر)'); ?></label>
                 <input class="ltr" name="setup_pan" id="setupPan" inputmode="numeric" maxlength="32" value="<?php echo e($setupPan); ?>" placeholder="0000000000">
@@ -1310,6 +1314,7 @@ if ($setupOpen):
 </div>
 <style>
 .setup-veil{position:fixed;inset:0;z-index:100080;background:rgba(15,23,42,.45);display:flex;align-items:flex-start;justify-content:center;overflow:auto;padding:18px 12px 28px}
+.setup-veil[hidden]{display:none !important}
 .setup-card{width:min(480px,100%);margin:auto;background:#fff;border-radius:22px;padding:22px 20px 16px;box-shadow:0 24px 60px rgba(15,23,42,.2);display:flex;flex-direction:column;gap:12px;box-sizing:border-box}
 .setup-card.is-edit{width:min(1140px,calc(100vw - 24px))}
 .setup-card.is-edit .setup-body{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;align-items:start}
@@ -1329,6 +1334,9 @@ if ($setupOpen):
 .setup-top{display:flex;justify-content:space-between;align-items:center;gap:12px}
 .setup-top b{display:block;font-size:18px}
 .setup-top small{color:#64748b;font-weight:700}
+.setup-top-end{display:flex;align-items:center;gap:10px}
+.setup-x{border:0;background:#f1f5f9;color:#0f172a;width:34px;height:34px;border-radius:50%;font-size:22px;line-height:1;cursor:pointer;font-weight:700}
+.setup-x:hover{background:#e2e8f0}
 .setup-dots{display:flex;gap:8px}
 .setup-dots i{width:12px;height:12px;border-radius:50%;background:#e2e8f0;display:block;transition:transform .25s,background .25s}
 .setup-dots i.is-on{background:#16a34a;transform:scale(1.25)}
@@ -1341,6 +1349,12 @@ if ($setupOpen):
 .setup-step p{margin:0 0 10px;color:#64748b;font-weight:700;font-size:13px}
 .setup-step input{width:100%;min-height:44px;border:1px solid #e2e8f0;border-radius:12px;padding:0 12px;font:inherit;font-weight:700}
 .setup-switch{display:flex;align-items:center;gap:8px;font-weight:800;margin-bottom:8px}
+.setup-toggle{cursor:pointer}
+.setup-toggle input{position:absolute;opacity:0;width:1px;height:1px}
+.setup-toggle i{width:42px;height:24px;border-radius:999px;background:#cbd5e1;display:inline-block;position:relative;flex:0 0 auto}
+.setup-toggle i::after{content:"";position:absolute;top:3px;right:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:right .15s}
+.setup-toggle input:checked + i{background:#16a34a}
+.setup-toggle input:checked + i::after{right:21px}
 .setup-nav{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
 .setup-err{margin:0;color:#be123c;font-weight:800}
 @keyframes setupIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
@@ -1355,8 +1369,7 @@ if ($onDash && $adminNow && $setupRow && !$setupOpen && !$infoRemindOff) {
     $infoAct = isset($setupRow['activity_name']) ? trim((string) $setupRow['activity_name']) : '';
     $infoPan = preg_replace('/\D+/', '', isset($setupRow['master_pan']) ? (string) $setupRow['master_pan'] : '');
     $infoHolder = isset($setupRow['master_holder']) ? trim((string) $setupRow['master_holder']) : '';
-    $infoMaster = !empty($setupRow['master_on']) && $infoPan !== '' && $infoHolder !== '';
-    if (!$infoMaster) {
+    if (!empty($setupRow['master_on']) && ($infoPan === '' || $infoHolder === '')) {
         $infoMissing[] = $isEn ? 'Master card' : 'معلومات الماستر';
     }
     if ($infoAct === '') {
@@ -1380,7 +1393,7 @@ if ($infoMissing):
         <input type="hidden" name="info_remind_skip" value="1">
         <input type="hidden" name="info_remind_back" value="index.php">
         <b style="font-size:18px"><?php echo e($isEn ? 'Complete your details' : 'تذكير: كمّل معلوماتك'); ?></b>
-        <p class="meta" style="margin:0"><?php echo e($isEn ? 'These are still empty, so messages show ******.' : 'هذي لسه فاضية، والرسائل تطلع مكانها ******.'); ?></p>
+        <p class="meta" style="margin:0"><?php echo e($isEn ? 'Fill in your personal details so you can use every feature of the system.' : 'قم بملئ معلوماتك الشخصية لكي تتمكن من استخدام كل مميزات النظام'); ?></p>
         <ul style="margin:0;padding-inline-start:18px;font-weight:800">
             <?php foreach ($infoMissing as $miss): ?><li><?php echo e($miss); ?></li><?php endforeach; ?>
         </ul>
@@ -1516,6 +1529,17 @@ if ($infoMissing):
     form.submit();
   });
   if (prev) prev.addEventListener('click', function () { if (i > 0) { i--; paint(); } });
+  var closeBtn = document.getElementById('setupClose');
+  var veil = document.getElementById('setupVeil');
+  function closeSetup() {
+    if (veil) veil.hidden = true;
+    if (veil) veil.style.display = 'none';
+    document.body.style.overflow = '';
+  }
+  if (closeBtn) closeBtn.addEventListener('click', closeSetup);
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && veil && veil.style.display !== 'none') closeSetup();
+  });
   paint();
 })();
 </script>
@@ -2128,7 +2152,7 @@ if ($infoMissing):
                 display: flex; align-items: flex-start; gap: 10px;
                 opacity: 1;
                 transform: translateY(0);
-                transition: opacity .7s ease, transform .7s ease;
+                transition: opacity .55s ease, top .2s ease;
             }
             /* كل الإشعارات المؤقتة: أعلى الوسط، تطلع لفوق وتتلاشى */
             .sas-toast.sas-toast-mid {
@@ -2155,11 +2179,10 @@ if ($infoMissing):
             .sas-toast[hidden] { display: none !important; }
             .sas-toast.is-out {
                 opacity: 0 !important;
-                transform: translateY(-56px) !important;
             }
             .sas-toast.sas-toast-mid.is-out {
                 opacity: 0 !important;
-                transform: translateX(-50%) translateY(-56px) !important;
+                transform: translateX(-50%) !important;
             }
             .sas-toast-text { flex: 1; line-height: 1.45; word-break: break-word; }
             .sas-toast.sas-toast-mid .sas-toast-text { flex: 0 1 auto; }
@@ -2183,7 +2206,7 @@ if ($infoMissing):
                 .sas-toast.is-out,
                 .sas-toast.sas-toast-mid.is-out {
                     opacity: 0 !important;
-                    transform: translateX(-50%) translateY(-56px) !important;
+                    transform: translateX(-50%) !important;
                 }
             }
             .sas-toast-success { background: #146c43; color: #fff; }
@@ -2455,6 +2478,27 @@ body.nav-pending .nav-progress { display: block; }
   setInterval(fireTick, 25000);
 })();
 
+window.stackCornerToasts = function () {
+  var phone = window.matchMedia && window.matchMedia('(max-width: 640px)').matches;
+  var top = phone ? 10 : 8;
+  var nodes = document.querySelectorAll('.sas-toast');
+  var list = [];
+  for (var i = 0; i < nodes.length; i++) {
+    var n = nodes[i];
+    if (!n || n.hidden || n.getAttribute('hidden') !== null) continue;
+    if (n.classList.contains('is-out')) continue;
+    list.push(n);
+  }
+  list.sort(function (a, b) {
+    var as = a.classList.contains('sas-toast-stay') ? 0 : 1;
+    var bs = b.classList.contains('sas-toast-stay') ? 0 : 1;
+    return as - bs;
+  });
+  for (var j = 0; j < list.length; j++) {
+    list[j].style.setProperty('top', top + 'px', 'important');
+    top += (list[j].offsetHeight || 48) + 8;
+  }
+};
 window.placeCornerToast = function (el) {
   if (!el || !el.style) return;
   if (el.parentNode && el.parentNode !== document.body) document.body.appendChild(el);
@@ -2462,8 +2506,6 @@ window.placeCornerToast = function (el) {
   set('position', 'fixed');
   set('z-index', '100050');
   var fading = !el.classList.contains('sas-toast-stay');
-  if (fading && el.classList.contains('is-out')) return;
-  /* كل إشعار مؤقت = أعلى الوسط (موبايل ودسكتوب). الثابت يبقى فوق أيضاً */
   if (fading) {
     el.classList.add('sas-toast-mid');
     el.classList.remove('is-in');
@@ -2473,7 +2515,6 @@ window.placeCornerToast = function (el) {
   });
   var phone = window.matchMedia && window.matchMedia('(max-width: 640px)').matches;
   set('bottom', 'auto');
-  set('top', phone ? '10px' : '8px');
   if (fading || el.classList.contains('sas-toast-mid') || phone) {
     set('left', '50%');
     set('right', 'auto');
@@ -2483,32 +2524,28 @@ window.placeCornerToast = function (el) {
     set('text-align', 'center');
     set('justify-content', 'center');
     set('transform', 'translateX(-50%)');
-    return;
-  }
-  var main = document.querySelector('.main');
-  var r = main ? main.getBoundingClientRect() : null;
-  set('width', 'min(340px, 42vw)');
-  set('max-width', '340px');
-  if (!r || r.width < 80) {
-    set('left', '16px');
-    set('right', 'auto');
-    return;
-  }
-  if (document.body.classList.contains('rtl')) {
-    set('right', Math.max(12, Math.round(window.innerWidth - r.right + 14)) + 'px');
-    set('left', 'auto');
   } else {
-    set('left', Math.max(12, Math.round(r.left + 14)) + 'px');
-    set('right', 'auto');
+    var main = document.querySelector('.main');
+    var r = main ? main.getBoundingClientRect() : null;
+    set('width', 'min(340px, 42vw)');
+    set('max-width', '340px');
+    if (!r || r.width < 80) {
+      set('left', '16px');
+      set('right', 'auto');
+    } else if (document.body.classList.contains('rtl')) {
+      set('right', Math.max(12, Math.round(window.innerWidth - r.right + 14)) + 'px');
+      set('left', 'auto');
+    } else {
+      set('left', Math.max(12, Math.round(r.left + 14)) + 'px');
+      set('right', 'auto');
+    }
   }
+  if (window.stackCornerToasts) window.stackCornerToasts();
 };
 window.showCornerToast = function (msg, kind, href) {
   var text = String(msg || '').replace(/^\s+|\s+$/g, '');
   if (!text) return;
-  var old = document.getElementById('appCornerToast');
-  if (old && old.parentNode) old.parentNode.removeChild(old);
   var el = document.createElement('div');
-  el.id = 'appCornerToast';
   el.className = 'sas-toast sas-toast-mid ' + (kind === 'error' ? 'sas-toast-error' : 'sas-toast-success');
   el.setAttribute('role', 'status');
   var span = document.createElement('span');
@@ -2534,7 +2571,8 @@ window.showCornerToast = function (msg, kind, href) {
     el.classList.add('is-out');
     setTimeout(function () {
       if (el.parentNode) el.parentNode.removeChild(el);
-    }, 820);
+      if (window.stackCornerToasts) window.stackCornerToasts();
+    }, 560);
   };
   el.addEventListener('click', closeEl);
   setTimeout(closeEl, href ? 8000 : 3000);
@@ -2720,6 +2758,7 @@ document.addEventListener('DOMContentLoaded', function () {
         var picks = results.querySelectorAll('.login-as-item');
         for (var i = 0; i < picks.length; i++) picks[i].classList.remove('is-picked');
         b.classList.add('is-picked');
+        if (window.appBusySet) window.appBusySet({ force: true });
         var csrfEl = form ? form.querySelector('input[name="csrf"]') : null;
         var body = new FormData();
         body.append('csrf', csrfEl ? csrfEl.value : '');
@@ -2736,10 +2775,12 @@ document.addEventListener('DOMContentLoaded', function () {
             }
             results.removeAttribute('data-busy');
             b.classList.remove('is-picked');
+            if (window.appBusyDone) window.appBusyDone();
           })
           .catch(function () {
             results.removeAttribute('data-busy');
             b.classList.remove('is-picked');
+            if (window.appBusyDone) window.appBusyDone();
           });
       });
       results.appendChild(b);
@@ -2968,29 +3009,32 @@ document.addEventListener('DOMContentLoaded', function () {
   for (var ti = 0; ti < toastBoxes.length; ti++) {
     toastBoxes[ti].addEventListener('scroll', placeAllToasts, { passive: true });
   }
-  var toast = document.querySelector('.sas-toast:not(#sasSyncOkBanner)');
-  if (toast) {
-    var toastClosed = false;
-    var closeToast = function () {
-      if (toastClosed) return;
-      toastClosed = true;
-      toast.classList.add('is-out');
-      setTimeout(function () {
-        if (toast.parentNode) toast.parentNode.removeChild(toast);
-      }, 820);
-    };
-    var xbtn = toast.querySelector('.sas-toast-x');
-    if (xbtn) xbtn.addEventListener('click', function (ev) {
-      if (ev && ev.stopPropagation) ev.stopPropagation();
-      if (toast.getAttribute('data-card-seen') === '1') {
-        try { fetch('cards.php?ajax=xfer_seen', { credentials: 'same-origin' }); } catch (e) {}
+  var toastNodes = document.querySelectorAll('.sas-toast:not(#sasSyncOkBanner)');
+  for (var txi = 0; txi < toastNodes.length; txi++) {
+    (function (toast) {
+      var toastClosed = false;
+      var closeToast = function () {
+        if (toastClosed) return;
+        toastClosed = true;
+        toast.classList.add('is-out');
+        setTimeout(function () {
+          if (toast.parentNode) toast.parentNode.removeChild(toast);
+          if (window.stackCornerToasts) window.stackCornerToasts();
+        }, 560);
+      };
+      var xbtn = toast.querySelector('.sas-toast-x');
+      if (xbtn) xbtn.addEventListener('click', function (ev) {
+        if (ev && ev.stopPropagation) ev.stopPropagation();
+        if (toast.getAttribute('data-card-seen') === '1') {
+          try { fetch('cards.php?ajax=xfer_seen', { credentials: 'same-origin' }); } catch (e) {}
+        }
+        closeToast();
+      });
+      if (!toast.classList.contains('sas-toast-stay')) {
+        toast.addEventListener('click', closeToast);
+        setTimeout(closeToast, 3000);
       }
-      closeToast();
-    });
-    if (!toast.classList.contains('sas-toast-stay')) {
-      toast.addEventListener('click', closeToast);
-      setTimeout(closeToast, 3000);
-    }
+    })(toastNodes[txi]);
   }
 })();
 </script>

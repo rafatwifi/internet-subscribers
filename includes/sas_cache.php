@@ -6087,7 +6087,15 @@ function sas_finish_local_activation($pdo, $config, $username, $fields, $okMsg)
     }
     if ($localId <= 0 || !function_exists('activate_one_subscriber')) {
         if ($sendWa && function_exists('sas_notify_activation_whatsapp')) {
-            sas_notify_activation_whatsapp($pdo, $config, $username, $sendOld, $payMode);
+            if (!empty($fields['defer_whatsapp'])) {
+                $GLOBALS['activate_wa_notify'] = array(
+                    'username' => $username,
+                    'send_old' => $sendOld,
+                    'pay_mode' => $payMode,
+                );
+            } else {
+                sas_notify_activation_whatsapp($pdo, $config, $username, $sendOld, $payMode);
+            }
         }
         return 'تم تفعيل المشترك';
     }
@@ -6129,6 +6137,7 @@ function sas_finish_local_activation($pdo, $config, $username, $fields, $okMsg)
         'pay_mode' => $payMode,
         'send_whatsapp' => $sendWa,
         'send_old_debts' => $sendOld,
+        'defer_whatsapp' => !empty($fields['defer_whatsapp']),
         'skip_sas' => true,
         'skip_grace' => true,
         'simple_msg' => true,
