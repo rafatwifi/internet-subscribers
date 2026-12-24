@@ -1577,6 +1577,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $cpePassSave = (string) post('cpe_http_pass', 'ubnt');
         if (function_exists('cpe_agency_creds_save') && function_exists('current_tenant_id')) {
             cpe_agency_creds_save($pdo, (int) current_tenant_id(), $cpeUserSave, $cpePassSave);
+            if (function_exists('cpe_agency_pass_extra_save')) {
+                $extraSave = isset($_POST['cpe_http_pass_extra']) && is_array($_POST['cpe_http_pass_extra'])
+                    ? $_POST['cpe_http_pass_extra'] : array();
+                cpe_agency_pass_extra_save($pdo, (int) current_tenant_id(), $extraSave);
+            }
         }
         // HTTPS تفضيل عام؛ اليوزر/الباسورد صاروا لكل وكالة في جدول tenants
         $data = array(
@@ -3129,11 +3134,16 @@ $brandIconUrl = function_exists('brand_icon_url') ? brand_icon_url($s) : '';
             : 'الباسورد يخص هذي الوكالة فقط وما يعمّم على وكالات ثانية. يُستخدم بفحص الأجهزة وعند فتح الـ IP.'); ?>
     </p>
     <?php
+    $cpeSetTid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 1;
     list($cpeSetUser, $cpeSetPass) = cpe_agency_creds(
         $pdo,
-        function_exists('current_tenant_id') ? (int) current_tenant_id() : 1,
+        $cpeSetTid,
         isset($config) ? $config : null
     );
+    $cpeSetExtra = function_exists('cpe_agency_pass_extra') ? cpe_agency_pass_extra($pdo, $cpeSetTid) : array();
+    if (!$cpeSetExtra) {
+        $cpeSetExtra = array('');
+    }
     ?>
     <form method="post">
         <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
@@ -3151,6 +3161,17 @@ $brandIconUrl = function_exists('brand_icon_url') ? brand_icon_url($s) : '';
                        value="<?php echo e($cpeSetPass); ?>"
                        placeholder="ubnt">
             </div>
+            <div id="cpeExtraPassBox">
+                <?php foreach ($cpeSetExtra as $cpeExtraOne): ?>
+                <div class="cpe-extra-pass">
+                    <label><?php echo e($lang === 'en' ? 'Another password' : 'باسورد ثاني'); ?></label>
+                    <input class="ltr" name="cpe_http_pass_extra[]" value="<?php echo e($cpeExtraOne); ?>" autocomplete="off">
+                </div>
+                <?php endforeach; ?>
+            </div>
+            <div>
+                <button class="btn ghost" type="button" id="cpeAddPass">+</button>
+            </div>
             <div>
                 <label class="toggle" style="display:flex;align-items:center;gap:10px;margin-top:22px">
                     <input type="checkbox" name="cpe_use_https" value="1" <?php echo !isset($s['cpe_use_https']) || !empty($s['cpe_use_https']) ? 'checked' : ''; ?>>
@@ -3163,6 +3184,21 @@ $brandIconUrl = function_exists('brand_icon_url') ? brand_icon_url($s) : '';
             <button class="btn" type="submit"><?php echo e(t('save')); ?></button>
         </div>
     </form>
+    <script>
+    (function () {
+      var btn = document.getElementById('cpeAddPass');
+      var box = document.getElementById('cpeExtraPassBox');
+      if (!btn || !box) return;
+      btn.addEventListener('click', function () {
+        var wrap = document.createElement('div');
+        wrap.className = 'cpe-extra-pass';
+        wrap.innerHTML = '<label><?php echo e($lang === 'en' ? 'Another password' : 'باسورد ثاني'); ?></label><input class="ltr" name="cpe_http_pass_extra[]" value="" autocomplete="off">';
+        box.appendChild(wrap);
+        var inp = wrap.querySelector('input');
+        if (inp) inp.focus();
+      });
+    })();
+    </script>
 </div>
 <?php endif; ?>
 

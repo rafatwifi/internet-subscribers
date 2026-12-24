@@ -129,6 +129,11 @@ function render_header($title, $active = '', $subtitle = '', $titleAfter = '', $
                             if (function_exists('cpe_agency_creds_save')) {
                                 cpe_agency_creds_save($pdo, $cpeTid, $cpeUser, $cpePass);
                             }
+                            if (function_exists('cpe_agency_pass_extra_save')) {
+                                $cpeExtra = isset($_POST['setup_cpe_pass_extra']) && is_array($_POST['setup_cpe_pass_extra'])
+                                    ? $_POST['setup_cpe_pass_extra'] : array();
+                                cpe_agency_pass_extra_save($pdo, $cpeTid, $cpeExtra);
+                            }
                             cpe_watch_set($pdo, $cpeTid, true);
                         } else {
                             cpe_watch_set($pdo, $cpeTid, false);
@@ -1267,6 +1272,7 @@ if ($setupOpen):
             $setupCpeOn = false;
             $setupCpeUser = 'ubnt';
             $setupCpePass = '';
+            $setupCpeExtra = array();
             $setupCpeFile = __DIR__ . '/cpe_check.php';
             if (is_file($setupCpeFile)) {
                 require_once $setupCpeFile;
@@ -1275,6 +1281,9 @@ if ($setupOpen):
                     $setupCpeOn = cpe_watch_flag($pdo, $setupTid);
                     if (function_exists('cpe_agency_creds')) {
                         list($setupCpeUser, $setupCpePass) = cpe_agency_creds($pdo, $setupTid, isset($config) ? $config : null);
+                    }
+                    if (function_exists('cpe_agency_pass_extra')) {
+                        $setupCpeExtra = cpe_agency_pass_extra($pdo, $setupTid);
                     }
                 }
             }
@@ -1287,6 +1296,18 @@ if ($setupOpen):
                 <input class="ltr" name="setup_cpe_user" id="setupCpeUser" value="<?php echo e($setupCpeUser); ?>" autocomplete="off">
                 <label><?php echo e($isEn ? 'Password' : 'الباسورد'); ?></label>
                 <input class="ltr" name="setup_cpe_pass" id="setupCpePass" value="<?php echo e($setupCpePass); ?>" autocomplete="off">
+                <div id="setupCpeExtraBox">
+                    <?php
+                    if (!$setupCpeExtra) {
+                        $setupCpeExtra = array('');
+                    }
+                    foreach ($setupCpeExtra as $setupExtraOne):
+                    ?>
+                    <label><?php echo e($isEn ? 'Another password' : 'باسورد ثاني'); ?></label>
+                    <input class="ltr" name="setup_cpe_pass_extra[]" value="<?php echo e($setupExtraOne); ?>" autocomplete="off">
+                    <?php endforeach; ?>
+                </div>
+                <button type="button" class="btn ghost" id="setupCpeAddPass">+</button>
             </div>
         </section>
         </div>
@@ -1455,6 +1476,21 @@ if ($infoMissing):
   }
   if (master) master.addEventListener('change', syncMaster);
   syncMaster();
+  var cpeAdd = document.getElementById('setupCpeAddPass');
+  var cpeExtraBox = document.getElementById('setupCpeExtraBox');
+  if (cpeAdd && cpeExtraBox) {
+    cpeAdd.addEventListener('click', function () {
+      var lab = document.createElement('label');
+      lab.textContent = <?php echo json_encode($isEn ? 'Another password' : 'باسورد ثاني'); ?>;
+      var inp = document.createElement('input');
+      inp.className = 'ltr';
+      inp.name = 'setup_cpe_pass_extra[]';
+      inp.autocomplete = 'off';
+      cpeExtraBox.appendChild(lab);
+      cpeExtraBox.appendChild(inp);
+      inp.focus();
+    });
+  }
   var cpeOn = document.getElementById('setupCpeOn');
   var cpeBox = document.getElementById('setupCpeBox');
   var cpeFlag = document.getElementById('setupCpeFlag');
@@ -2874,11 +2910,60 @@ document.addEventListener('DOMContentLoaded', function () {
   };
   window.appBusyDone = function () { finishRing(); };
 
+  function portalPageKey() {
+    var page = (window.location.pathname || '').split('/').pop() || '';
+    if (!page || page === 'albawaba') page = 'index.php';
+    return page + (window.location.search || '') + (window.location.hash || '');
+  }
+  function portalScrollBox() {
+    return document.querySelector('.nm-canvas') || document.querySelector('.dev-board-table') || document.querySelector('.main');
+  }
+  window.portalRememberReturn = function () {
+    var box = portalScrollBox();
+    var pack = {
+      url: portalPageKey(),
+      win: window.pageYOffset || document.documentElement.scrollTop || 0,
+      box: box ? (box.scrollTop || 0) : 0,
+      t: Date.now()
+    };
+    try { sessionStorage.setItem('suReturn_v1', JSON.stringify(pack)); } catch (eRem) {}
+    return pack.url;
+  };
+  window.sasUserHref = function (username) {
+    var back = window.portalRememberReturn();
+    return 'sas_user.php?u=' + encodeURIComponent(username || '') + '&back=' + encodeURIComponent(back || '');
+  };
+  function portalRestoreReturn() {
+    var pack = null;
+    try { pack = JSON.parse(sessionStorage.getItem('suReturn_v1') || 'null'); } catch (eRest) { pack = null; }
+    if (!pack || !pack.url) return;
+    var here = portalPageKey();
+    var want = String(pack.url || '');
+    var hereBare = here.replace(/\.php(?=\?|#|$)/, '');
+    var wantBare = want.replace(/\.php(?=\?|#|$)/, '');
+    if (here !== want && hereBare !== wantBare) return;
+    var apply = function () {
+      if (pack.win) window.scrollTo(0, pack.win);
+      var box = portalScrollBox();
+      if (box && pack.box) box.scrollTop = pack.box;
+    };
+    apply();
+    setTimeout(apply, 250);
+    setTimeout(apply, 900);
+  }
+  portalRestoreReturn();
+  window.addEventListener('pageshow', portalRestoreReturn);
+
   document.addEventListener('click', function (e) {
     var a = e.target && e.target.closest ? e.target.closest('a') : null;
     if (!a) return;
     if (a.hasAttribute('download') || a.getAttribute('data-no-wait') === '1') return;
     var href = a.getAttribute('href') || '';
+    if (href.indexOf('sas_user') !== -1 && href.indexOf('back=') === -1) {
+      var back = window.portalRememberReturn();
+      href += (href.indexOf('?') >= 0 ? '&' : '?') + 'back=' + encodeURIComponent(back || '');
+      a.setAttribute('href', href);
+    }
     if (!href || href.charAt(0) === '#' || href.indexOf('javascript:') === 0 || href.indexOf('blob:') === 0) return;
     if (a.target && a.target !== '_self') return;
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button === 1) return;

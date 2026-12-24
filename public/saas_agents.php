@@ -298,17 +298,28 @@ $rows = array();
 try {
     $rows = $pdo->query(
         'SELECT t.*, u.username AS owner_username, u.display_name AS owner_name, u.is_active AS owner_active,
-                u.allow_login_as AS owner_allow_login_as
+                u.allow_login_as AS owner_allow_login_as, u.last_login_ip AS owner_login_ip
          FROM tenants t
          LEFT JOIN admin_users u ON u.id = t.owner_user_id
          WHERE t.id > 1
          ORDER BY FIELD(t.status, "pending", "active", "expired", "suspended"), t.id DESC'
     )->fetchAll();
 } catch (Exception $e) {
-    $rows = tenants_list($pdo);
-    $rows = array_values(array_filter($rows, function ($r) {
-        return (int) $r['id'] > 1;
-    }));
+    try {
+        $rows = $pdo->query(
+            'SELECT t.*, u.username AS owner_username, u.display_name AS owner_name, u.is_active AS owner_active,
+                    u.allow_login_as AS owner_allow_login_as
+             FROM tenants t
+             LEFT JOIN admin_users u ON u.id = t.owner_user_id
+             WHERE t.id > 1
+             ORDER BY FIELD(t.status, "pending", "active", "expired", "suspended"), t.id DESC'
+        )->fetchAll();
+    } catch (Exception $e2) {
+        $rows = tenants_list($pdo);
+        $rows = array_values(array_filter($rows, function ($r) {
+            return (int) $r['id'] > 1;
+        }));
+    }
 }
 
 $ownerTid = function_exists('saas_owner_tenant_id') ? saas_owner_tenant_id($settings) : 0;
@@ -318,6 +329,69 @@ if ($ownerTid > 1) {
     }));
 }
 $allRows = $rows;
+$agencyMap = array();
+$ipMap = array();
+try {
+    if (function_exists('ensure_tenant_sas_accounts_schema')) {
+        ensure_tenant_sas_accounts_schema($pdo);
+    }
+    $accRows = $pdo->query(
+        'SELECT tenant_id, label, sas_username
+         FROM tenant_sas_accounts
+         WHERE tenant_id > 1
+         ORDER BY is_default DESC, id ASC'
+    )->fetchAll();
+    foreach ($accRows as $acc) {
+        $tidAcc = (int) $acc['tenant_id'];
+        $labelAcc = trim((string) (isset($acc['label']) ? $acc['label'] : ''));
+        $userAcc = trim((string) (isset($acc['sas_username']) ? $acc['sas_username'] : ''));
+        $bit = $labelAcc;
+        if ($userAcc !== '' && strcasecmp($userAcc, $labelAcc) !== 0) {
+            $bit = ($bit !== '' ? ($bit . ' · ') : '') . $userAcc;
+        }
+        if ($bit === '') {
+            continue;
+        }
+        if (!isset($agencyMap[$tidAcc])) {
+            $agencyMap[$tidAcc] = array();
+        }
+        if (!in_array($bit, $agencyMap[$tidAcc], true)) {
+            $agencyMap[$tidAcc][] = $bit;
+        }
+    }
+} catch (Exception $eAcc) {
+    $agencyMap = array();
+}
+foreach ($allRows as $ipRow) {
+    $uidIp = !empty($ipRow['owner_user_id']) ? (int) $ipRow['owner_user_id'] : 0;
+    $savedIp = isset($ipRow['owner_login_ip']) ? trim((string) $ipRow['owner_login_ip']) : '';
+    if ($uidIp > 0 && $savedIp !== '' && filter_var($savedIp, FILTER_VALIDATE_IP)) {
+        $ipMap[$uidIp] = $savedIp;
+    }
+}
+try {
+    $logIps = $pdo->query(
+        "SELECT actor_user_id, actor_ip
+         FROM activity_logs
+         WHERE action = 'login' AND actor_user_id IS NOT NULL AND actor_ip IS NOT NULL AND actor_ip <> ''
+         ORDER BY id DESC
+         LIMIT 4000"
+    )->fetchAll();
+    foreach ($logIps as $logIp) {
+        $uidLog = (int) $logIp['actor_user_id'];
+        $oneIp = trim((string) $logIp['actor_ip']);
+        if ($uidLog <= 0 || $oneIp === '' || !filter_var($oneIp, FILTER_VALIDATE_IP)) {
+            continue;
+        }
+        $have = isset($ipMap[$uidLog]) ? $ipMap[$uidLog] : '';
+        $onePublic = function_exists('activity_ip_is_public') ? activity_ip_is_public($oneIp) : false;
+        $havePublic = ($have !== '' && function_exists('activity_ip_is_public')) ? activity_ip_is_public($have) : false;
+        if ($have === '' || ($onePublic && !$havePublic)) {
+            $ipMap[$uidLog] = $oneIp;
+        }
+    }
+} catch (Exception $eIp) {
+}
 $view = isset($_GET['view']) ? (string) $_GET['view'] : '';
 if (!in_array($view, array('pending', 'active', 'expired'), true)) {
     $view = '';
@@ -357,6 +431,14 @@ if ($q !== '') {
     foreach ($rows as $r) {
         $stRow = isset($r['status']) ? (string) $r['status'] : '';
         $bits = array(isset($statusLabel[$stRow]) ? $statusLabel[$stRow] : '');
+        $tidSearch = (int) $r['id'];
+        if (!empty($agencyMap[$tidSearch])) {
+            $bits[] = implode(' ', $agencyMap[$tidSearch]);
+        }
+        $uidSearch = !empty($r['owner_user_id']) ? (int) $r['owner_user_id'] : 0;
+        if ($uidSearch > 0 && !empty($ipMap[$uidSearch])) {
+            $bits[] = $ipMap[$uidSearch];
+        }
         foreach ($r as $val) {
             if (is_scalar($val) && $val !== null && $val !== '') {
                 $bits[] = $val;
@@ -381,14 +463,9 @@ $viewLabel = array(
 <div class="panel">
     <div class="sys-head">
         <h2><?php echo e($view !== '' && isset($viewLabel[$view]) ? $viewLabel[$view] : ($isEn ? 'Agents' : 'الوكلاء')); ?></h2>
-        <details class="ag-ops ag-ops-all" id="agOpsAll">
-            <summary><?php echo e($isEn ? 'Actions' : 'عمليات'); ?></summary>
-            <div class="ag-ops-menu">
-                <button type="button" id="agOpsEdit" hidden><?php echo e($isEn ? 'Edit' : 'تعديل'); ?></button>
-                <button type="button" id="agOpsAdd"><?php echo e($isEn ? 'Add' : 'إضافة'); ?></button>
-                <button type="button" id="agOpsDel" hidden><?php echo e($isEn ? 'Delete' : 'حذف'); ?></button>
-            </div>
-        </details>
+        <div class="subs-ops-anchor" id="agOpsAnchor">
+            <button type="button" class="btn ops-top-btn" id="agOpsBtn" aria-haspopup="true" aria-expanded="false"><?php echo e($isEn ? 'Actions' : 'العمليات'); ?></button>
+        </div>
         <button class="btn" type="button" id="sysUserToggle"><?php echo e($editRow ? ($isEn ? 'Edit system user' : 'تعديل مستخدم النظام') : ($isEn ? 'Add system user' : 'إضافة مستخدم نظام')); ?></button>
     </div>
     <?php
@@ -562,27 +639,59 @@ $viewLabel = array(
                 <th>#</th>
                 <th><?php echo e($isEn ? 'Username' : 'اسم المستخدم'); ?></th>
                 <th><?php echo e($isEn ? 'Owner' : 'المالك'); ?></th>
+                <th><?php echo e($isEn ? 'Agencies' : 'الوكالات'); ?></th>
+                <th><?php echo e($isEn ? 'Real IP' : 'العنوان الحقيقي'); ?></th>
                 <th><?php echo e($isEn ? 'Status' : 'الحالة'); ?></th>
                 <th class="ag-as-col" title="<?php echo e($isEn ? 'Allow login-as' : 'السماح بالدخول بـ'); ?>"><?php echo e($isEn ? 'Login-as' : 'دخول بـ'); ?></th>
                 <th><?php echo e($isEn ? 'Days left' : 'أيام متبقية'); ?></th>
-                <th></th>
             </tr>
             </thead>
             <tbody>
             <?php if (!$rows): ?>
-                <tr><td colspan="8" class="msg-empty"><?php echo e($q !== '' ? ($isEn ? 'No matches' : 'ماكو نتيجة') : ($isEn ? 'No registrations yet' : 'ماكو تسجيلات بعد')); ?></td></tr>
+                <tr><td colspan="9" class="msg-empty"><?php echo e($q !== '' ? ($isEn ? 'No matches' : 'ماكو نتيجة') : ($isEn ? 'No registrations yet' : 'ماكو تسجيلات بعد')); ?></td></tr>
             <?php endif; ?>
             <?php $rowNo = 0; foreach ($rows as $r):
                 $rowNo++;
                 $tid = (int) $r['id'];
                 $st = isset($r['status']) ? $r['status'] : 'active';
+                $ownerUidRow = !empty($r['owner_user_id']) ? (int) $r['owner_user_id'] : 0;
+                $loginUidRow = $ownerUidRow;
+                if ($loginUidRow <= 0 && $st === 'active') {
+                    try {
+                        $ownSt = $pdo->prepare('SELECT id FROM admin_users WHERE tenant_id = :t AND role = "admin" AND is_active = 1 ORDER BY id ASC LIMIT 1');
+                        $ownSt->execute(array(':t' => $tid));
+                        $loginUidRow = (int) $ownSt->fetchColumn();
+                    } catch (Exception $e) {
+                        $loginUidRow = 0;
+                    }
+                }
+                $renewBaseRow = time();
+                $renewCurRow = !empty($r['subscription_expires_at']) ? strtotime((string) $r['subscription_expires_at']) : 0;
+                if ($renewCurRow > $renewBaseRow) {
+                    $renewBaseRow = $renewCurRow;
+                }
+                $renewTrialRow = !empty($r['trial_ends_at']) ? strtotime((string) $r['trial_ends_at']) : 0;
+                if ($renewTrialRow > $renewBaseRow) {
+                    $renewBaseRow = $renewTrialRow;
+                }
+                $rowUser = !empty($r['owner_username']) ? (string) $r['owner_username'] : (string) $r['name'];
+                $rowPhone = !empty($r['contact_phone']) ? (string) $r['contact_phone'] : '';
+                $rowIp = ($ownerUidRow > 0 && !empty($ipMap[$ownerUidRow])) ? (string) $ipMap[$ownerUidRow] : '';
+                if ($rowIp !== '' && function_exists('activity_ip_is_public') && !activity_ip_is_public($rowIp)) {
+                    $rowIp = '';
+                }
+                $rowAgencies = !empty($agencyMap[$tid]) ? $agencyMap[$tid] : array();
+                $rowPlan = !empty($r['plan_code']) ? (string) $r['plan_code'] : '';
+                if ($rowPlan === '' && function_exists('saas_default_plan_code')) {
+                    $rowPlan = saas_default_plan_code($settings);
+                }
                 ?>
-                <tr class="saas-agent-main">
+                <tr class="saas-agent-main" data-tid="<?php echo $tid; ?>" data-status="<?php echo e($st); ?>" data-user="<?php echo e($rowUser); ?>" data-phone="<?php echo e($rowPhone); ?>" data-login-uid="<?php echo (int) $loginUidRow; ?>" data-base="<?php echo (int) $renewBaseRow; ?>" data-plan="<?php echo e($rowPlan); ?>">
                     <td class="ag-check" data-label=""><input type="checkbox" class="ag-row-check" value="<?php echo $tid; ?>"></td>
                     <td data-label="#"><?php echo (int) $rowNo; ?></td>
                     <td data-label="<?php echo e($isEn ? 'Username' : 'اسم المستخدم'); ?>">
                         <div class="ag-id">
-                            <b class="ltr"><?php echo e(!empty($r['owner_username']) ? $r['owner_username'] : $r['name']); ?></b>
+                            <a class="ag-user-link ltr" href="saas_agents.php?edit=<?php echo $tid; ?>"><?php echo e($rowUser); ?></a>
                             <?php if (!empty($r['contact_phone'])): ?>
                                 <small class="ag-phone ltr" data-phone="<?php echo e($r['contact_phone']); ?>"><?php echo e($r['contact_phone']); ?></small>
                             <?php else: ?>
@@ -600,6 +709,18 @@ $viewLabel = array(
                             <?php endif; ?>
                         </div>
                     </td>
+                    <td data-label="<?php echo e($isEn ? 'Agencies' : 'الوكالات'); ?>">
+                        <?php if ($rowAgencies): ?>
+                            <div class="ag-agencies">
+                                <?php foreach ($rowAgencies as $agBit): ?>
+                                    <span><?php echo e($agBit); ?></span>
+                                <?php endforeach; ?>
+                            </div>
+                        <?php else: ?>
+                            <span class="ag-sub">—</span>
+                        <?php endif; ?>
+                    </td>
+                    <td class="ag-ip ltr" data-label="<?php echo e($isEn ? 'Real IP' : 'العنوان الحقيقي'); ?>"><?php echo $rowIp !== '' ? e($rowIp) : '—'; ?></td>
                     <td data-label="<?php echo e($isEn ? 'Status' : 'الحالة'); ?>"><span class="sys-st st-<?php echo e($st); ?>"><?php echo e(isset($statusLabel[$st]) ? $statusLabel[$st] : $st); ?></span></td>
                     <td class="ag-as-col" data-label="<?php echo e($isEn ? 'Login-as' : 'دخول بـ'); ?>">
                         <?php
@@ -693,92 +814,61 @@ $viewLabel = array(
                         <small class="ag-sale">—</small>
                         <?php endif; ?>
                     </td>
-                    <td class="ag-actions" data-label="">
-                        <a class="btn sm ghost" href="saas_agents.php?edit=<?php echo $tid; ?>"><?php echo e($isEn ? 'Edit' : 'تعديل'); ?></a>
-                        <?php if ($st === 'pending'):
-                            $saasPend = function_exists('saas_settings') ? saas_settings($settings) : array('plans' => array());
-                            $pendPlans = isset($saasPend['plans']) && is_array($saasPend['plans']) ? $saasPend['plans'] : array();
-                            $pendPick = !empty($r['plan_code']) ? (string) $r['plan_code'] : '';
-                            if ($pendPick === '' || empty($pendPlans[$pendPick])) {
-                                $pendPick = function_exists('saas_default_plan_code') ? saas_default_plan_code($settings) : '';
-                            }
-                        ?>
-                            <form method="post" class="inline-form ag-approve">
-                                <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
-                                <input type="hidden" name="action" value="approve">
-                                <input type="hidden" name="tenant_id" value="<?php echo $tid; ?>">
-                                <select name="plan_code" required>
-                                    <option value=""><?php echo e($isEn ? 'Package' : 'الباقة'); ?></option>
-                                    <?php foreach ($pendPlans as $pendCode => $pendRow):
-                                        if (!is_array($pendRow)) {
-                                            continue;
-                                        }
-                                        $pendLabel = isset($pendRow['label']) ? (string) $pendRow['label'] : (string) $pendCode;
-                                        $pendDays = isset($pendRow['days']) ? (int) $pendRow['days'] : 0;
-                                    ?>
-                                    <option value="<?php echo e($pendCode); ?>"<?php echo ((string) $pendCode === $pendPick) ? ' selected' : ''; ?>><?php echo e($pendLabel . ($pendDays > 0 ? (' — ' . $pendDays . ($isEn ? 'd' : ' يوم')) : '')); ?></option>
-                                    <?php endforeach; ?>
-                                </select>
-                                <button class="btn sm" type="submit"><?php echo e($isEn ? 'Approve' : 'موافقة'); ?></button>
-                            </form>
-                            <form method="post" class="inline-form" onsubmit="return confirm(<?php echo json_encode($isEn ? 'Reject/suspend?' : 'رفض/تعليق؟'); ?>);">
-                                <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
-                                <input type="hidden" name="action" value="reject">
-                                <input type="hidden" name="tenant_id" value="<?php echo $tid; ?>">
-                                <button class="btn ghost sm" type="submit"><?php echo e($isEn ? 'Reject' : 'رفض'); ?></button>
-                            </form>
-                        <?php else: ?>
-                            <?php
-                            $renewBase = time();
-                            $renewCur = !empty($r['subscription_expires_at']) ? strtotime((string) $r['subscription_expires_at']) : 0;
-                            if ($renewCur > $renewBase) {
-                                $renewBase = $renewCur;
-                            }
-                            $renewTrial = !empty($r['trial_ends_at']) ? strtotime((string) $r['trial_ends_at']) : 0;
-                            if ($renewTrial > $renewBase) {
-                                $renewBase = $renewTrial;
-                            }
-                            $renewPhone = !empty($r['contact_phone']) ? (string) $r['contact_phone'] : '';
-                            $renewName = !empty($r['owner_username']) ? (string) $r['owner_username'] : (string) $r['name'];
-                            ?>
-                            <button class="btn sm js-renew-open" type="button"
-                                data-tid="<?php echo $tid; ?>"
-                                data-name="<?php echo e($renewName); ?>"
-                                data-phone="<?php echo e($renewPhone); ?>"
-                                data-base="<?php echo (int) $renewBase; ?>"><?php echo e($isEn ? 'Renew' : 'تجديد'); ?></button>
-                            <form method="post" class="inline-form">
-                                <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
-                                <input type="hidden" name="action" value="<?php echo $st === 'suspended' ? 'resume' : 'reject'; ?>">
-                                <input type="hidden" name="tenant_id" value="<?php echo $tid; ?>">
-                                <button class="btn sm <?php echo $st === 'suspended' ? 'ag-resume' : 'ag-hold'; ?>" type="submit"><?php echo e($st === 'suspended' ? ($isEn ? 'Resume' : 'استئناف') : ($isEn ? 'Suspend' : 'تعليق')); ?></button>
-                            </form>
-                        <?php endif; ?>
-                        <?php
-                        $loginUid = !empty($r['owner_user_id']) ? (int) $r['owner_user_id'] : 0;
-                        if ($loginUid <= 0 && $st === 'active') {
-                            try {
-                                $ownSt = $pdo->prepare('SELECT id FROM admin_users WHERE tenant_id = :t AND role = "admin" AND is_active = 1 ORDER BY id ASC LIMIT 1');
-                                $ownSt->execute(array(':t' => $tid));
-                                $loginUid = (int) $ownSt->fetchColumn();
-                            } catch (Exception $e) {
-                                $loginUid = 0;
-                            }
-                        }
-                        ?>
-                        <?php if ($st === 'active' && $loginUid > 0): ?>
-                        <form method="post" action="impersonate.php" class="inline-form">
-                            <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
-                            <input type="hidden" name="action" value="start">
-                            <input type="hidden" name="user_id" value="<?php echo $loginUid; ?>">
-                            <button class="btn sm" type="submit"><?php echo e($isEn ? 'Login as user' : 'دخول'); ?></button>
-                        </form>
-                        <?php endif; ?>
-                    </td>
                 </tr>
             <?php endforeach; ?>
             </tbody>
         </table>
     </div>
+</div>
+<div class="ops-dropdown hidden" id="agOpsDropdown" role="menu">
+    <button type="button" class="ops-item" id="agOpsAdd"><?php echo e($isEn ? 'Add' : 'إضافة'); ?></button>
+    <div class="ops-sep" id="agOpsSep" hidden></div>
+    <div class="ops-item" id="agOpsHint" style="cursor:default;color:#64748b"><?php echo e($isEn ? 'Select a row first' : 'حدد قيداً من الجدول أولاً'); ?></div>
+    <button type="button" class="ops-item" id="agOpsEdit" hidden><?php echo e($isEn ? 'Edit' : 'تعديل'); ?></button>
+    <button type="button" class="ops-item" id="agOpsRenew" hidden><?php echo e($isEn ? 'Renew' : 'تجديد'); ?></button>
+    <button type="button" class="ops-item" id="agOpsApprove" hidden><?php echo e($isEn ? 'Approve' : 'موافقة'); ?></button>
+    <button type="button" class="ops-item" id="agOpsDisable" hidden><?php echo e($isEn ? 'Disable' : 'تعطيل'); ?></button>
+    <button type="button" class="ops-item" id="agOpsEnable" hidden><?php echo e($isEn ? 'Enable' : 'تفعيل'); ?></button>
+    <button type="button" class="ops-item" id="agOpsLogin" hidden><?php echo e($isEn ? 'Login as user' : 'دخول'); ?></button>
+    <button type="button" class="ops-item ops-danger" id="agOpsDel" hidden><?php echo e($isEn ? 'Delete' : 'حذف'); ?></button>
+</div>
+<form method="post" id="agActForm" hidden>
+    <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
+    <input type="hidden" name="action" id="agActName" value="">
+    <input type="hidden" name="tenant_id" id="agActTid" value="">
+    <input type="hidden" name="plan_code" id="agActPlan" value="">
+</form>
+<form method="post" action="impersonate.php" id="agLoginForm" hidden>
+    <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
+    <input type="hidden" name="action" value="start">
+    <input type="hidden" name="user_id" id="agLoginUid" value="">
+</form>
+<div class="ag-approve-veil" id="agApproveVeil" hidden>
+    <form method="post" class="ag-approve-card" id="agApproveForm">
+        <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
+        <input type="hidden" name="action" value="approve">
+        <input type="hidden" name="tenant_id" id="agApproveTid" value="">
+        <b><?php echo e($isEn ? 'Approve and choose a package' : 'موافقة واختيار الباقة'); ?></b>
+        <select name="plan_code" id="agApprovePlan" required>
+            <option value=""><?php echo e($isEn ? 'Choose package' : 'اختار الباقة'); ?></option>
+            <?php
+            $saasPendAll = function_exists('saas_settings') ? saas_settings($settings) : array('plans' => array());
+            $pendPlansAll = isset($saasPendAll['plans']) && is_array($saasPendAll['plans']) ? $saasPendAll['plans'] : array();
+            foreach ($pendPlansAll as $pendCode => $pendRow):
+                if (!is_array($pendRow)) {
+                    continue;
+                }
+                $pendLabel = isset($pendRow['label']) ? (string) $pendRow['label'] : (string) $pendCode;
+                $pendDays = isset($pendRow['days']) ? (int) $pendRow['days'] : 0;
+            ?>
+            <option value="<?php echo e($pendCode); ?>"><?php echo e($pendLabel . ($pendDays > 0 ? (' — ' . $pendDays . ($isEn ? 'd' : ' يوم')) : '')); ?></option>
+            <?php endforeach; ?>
+        </select>
+        <div class="actions">
+            <button class="btn" type="submit"><?php echo e($isEn ? 'Approve' : 'موافقة'); ?></button>
+            <button class="btn ghost" type="button" id="agApproveClose"><?php echo e($isEn ? 'Cancel' : 'إلغاء'); ?></button>
+        </div>
+    </form>
 </div>
 <style>
 .sys-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin:0 0 12px; flex-wrap:wrap; }
@@ -793,11 +883,21 @@ $viewLabel = array(
 .st-pending { background:#fef9c3; color:#854d0e; }
 .st-expired { background:#fee2e2; color:#991b1b; }
 .st-suspended { background:#f1f5f9; color:#475569; }
-#saasAgentTable { width: 100%; border-collapse: separate; border-spacing: 0 8px; }
-#saasAgentTable th, #saasAgentTable td { padding: 12px; line-height: 1.35; font-size: 13px; vertical-align: middle; }
-#saasAgentTable tbody tr.saas-agent-main td { background: #fff; border-top: 1px solid #e2e8f0; border-bottom: 1px solid #e2e8f0; }
-#saasAgentTable tbody tr.saas-agent-main td:first-child { border-inline-start: 1px solid #e2e8f0; border-radius: 0 12px 12px 0; }
-#saasAgentTable tbody tr.saas-agent-main td:last-child { border-inline-end: 1px solid #e2e8f0; border-radius: 12px 0 0 12px; }
+#saasAgentTable { width: 100%; border-collapse: collapse; border-spacing: 0; background: #fff; }
+#saasAgentTable th, #saasAgentTable td { padding: 7px 8px; line-height: 1.35; font-size: 13px; vertical-align: middle; border: 1px solid #d7dee8; }
+#saasAgentTable th { background: #f4f4f4; color: #475569; font-weight: 700; }
+#saasAgentTable tbody tr.saas-agent-main td { background: #fff; border-radius: 0; }
+#saasAgentTable tbody tr.saas-agent-main:nth-child(even) td { background: #f8fafc; }
+#saasAgentTable tbody tr.saas-agent-main.is-on td, #saasAgentTable tbody tr.saas-agent-main:hover td { background: #eef6ff; }
+.ag-user-link { color: #0f4c81; font-weight: 800; text-decoration: none; }
+.ag-user-link:hover { text-decoration: underline; }
+.ag-agencies { display: flex; flex-direction: column; gap: 2px; }
+.ag-agencies span { font-weight: 700; }
+.ag-ip { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ag-approve-veil { position: fixed; inset: 0; z-index: 100040; background: rgba(15,23,42,.45); display: flex; align-items: center; justify-content: center; padding: 16px; }
+.ag-approve-veil[hidden] { display: none !important; }
+.ag-approve-card { width: min(420px, 100%); background: #fff; border-radius: 16px; padding: 16px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 24px 60px rgba(15,23,42,.22); }
+.ag-approve-card select { height: 40px; font: inherit; }
 .ag-id { display: flex; flex-direction: column; gap: 4px; min-height: 38px; justify-content: center; }
 .ag-id b { font-size: 13px; line-height: 1.3; }
 .ag-sub, .ag-sale { display: block; min-height: 16px; color: #64748b; font-size: 12px; font-weight: 700; }
@@ -871,13 +971,6 @@ $viewLabel = array(
   #saasAgentTable tr.saas-agent-main td::before {
     content: attr(data-label); font-weight: 800; color: #64748b; flex: 0 0 auto;
   }
-  #saasAgentTable tr.saas-agent-main td.ag-actions {
-    flex-wrap: wrap; justify-content: flex-start; gap: 8px; padding-top: 10px;
-  }
-  #saasAgentTable tr.saas-agent-main td.ag-actions::before { content: none; }
-  .ag-ops-menu { position: static; box-shadow: none; border: 0; padding: 0; }
-  #saasAgentTable tr.saas-agent-main td.ag-actions .inline-form,
-  #saasAgentTable tr.saas-agent-main td.ag-actions .btn { flex: 1 1 calc(50% - 8px); }
   #saasAgentTable { border-spacing: 0; }
   #saasAgentTable tbody tr.saas-agent-main td { border: 0; border-radius: 0; background: transparent; }
 }
@@ -1005,20 +1098,15 @@ foreach ($renewPlans as $pCode => $pRow) {
     picked = '';
     paint();
   });
-  var opens = document.querySelectorAll('.js-renew-open');
-  for (var i = 0; i < opens.length; i++) {
-    opens[i].addEventListener('click', function () {
-      base = parseInt(this.getAttribute('data-base'), 10) || Math.floor(Date.now() / 1000);
-      if (tidEl) tidEl.value = this.getAttribute('data-tid') || '';
-      var name = this.getAttribute('data-name') || '';
-      var phone = this.getAttribute('data-phone') || '';
-      if (title) title.textContent = (isEn ? 'Renew ' : 'تجديد ') + name;
-      if (who) who.textContent = phone ? ((isEn ? 'WhatsApp: ' : 'واتساب على: ') + phone) : (isEn ? 'No phone saved' : 'ماكو رقم محفوظ');
-      if (plans.length) choose(plans[0].code, plans[0].days);
-      else choose('', 30);
-      veil.hidden = false;
-    });
-  }
+  window.agOpenRenew = function (tid, name, phone, baseTs) {
+    base = parseInt(baseTs, 10) || Math.floor(Date.now() / 1000);
+    if (tidEl) tidEl.value = tid || '';
+    if (title) title.textContent = (isEn ? 'Renew ' : 'تجديد ') + (name || '');
+    if (who) who.textContent = phone ? ((isEn ? 'WhatsApp: ' : 'واتساب على: ') + phone) : (isEn ? 'No phone saved' : 'ماكو رقم محفوظ');
+    if (plans.length) choose(plans[0].code, plans[0].days);
+    else choose('', 30);
+    veil.hidden = false;
+  };
   var closeBtn = document.getElementById('renewClose');
   if (closeBtn) closeBtn.addEventListener('click', function () { veil.hidden = true; });
   veil.addEventListener('click', function (e) { if (e.target === veil) veil.hidden = true; });
@@ -1057,15 +1145,166 @@ foreach ($renewPlans as $pCode => $pRow) {
   var editBtn = document.getElementById('agOpsEdit');
   var addBtn = document.getElementById('agOpsAdd');
   var delBtn = document.getElementById('agOpsDel');
+  var opsBtn = document.getElementById('agOpsBtn');
+  var opsDrop = document.getElementById('agOpsDropdown');
+  var opsHint = document.getElementById('agOpsHint');
+  var opsSep = document.getElementById('agOpsSep');
+  var renewBtn = document.getElementById('agOpsRenew');
+  var approveBtn = document.getElementById('agOpsApprove');
+  var disableBtn = document.getElementById('agOpsDisable');
+  var enableBtn = document.getElementById('agOpsEnable');
+  var loginBtn = document.getElementById('agOpsLogin');
+  var actForm = document.getElementById('agActForm');
+  var approveVeil = document.getElementById('agApproveVeil');
+  function selectedRows() {
+    var ids = checkedIds();
+    var rows = [];
+    for (var i = 0; i < ids.length; i++) {
+      var tr = document.querySelector('tr.saas-agent-main[data-tid="' + ids[i] + '"]');
+      if (tr) rows.push(tr);
+    }
+    return rows;
+  }
+  function markSelected() {
+    var rows = document.querySelectorAll('tr.saas-agent-main');
+    for (var i = 0; i < rows.length; i++) {
+      var box = rows[i].querySelector('.ag-row-check');
+      rows[i].classList.toggle('is-on', !!(box && box.checked));
+    }
+  }
   function syncEdit() {
-    var n = checkedIds().length;
+    var rows = selectedRows();
+    var n = rows.length;
+    var one = n === 1 ? rows[0] : null;
+    var st = one ? (one.getAttribute('data-status') || '') : '';
+    if (opsHint) opsHint.hidden = n > 0;
+    if (opsSep) opsSep.hidden = n < 1;
     if (editBtn) editBtn.hidden = n !== 1;
+    if (renewBtn) renewBtn.hidden = !(one && st !== 'pending');
+    if (approveBtn) approveBtn.hidden = !(one && st === 'pending');
+    if (disableBtn) disableBtn.hidden = !(one && st !== 'suspended');
+    if (enableBtn) enableBtn.hidden = !(one && (st === 'suspended' || st === 'pending'));
+    if (loginBtn) loginBtn.hidden = !(one && st === 'active' && parseInt(one.getAttribute('data-login-uid') || '0', 10) > 0);
     if (delBtn) delBtn.hidden = n < 1;
+    markSelected();
+  }
+  function closeOps() {
+    if (!opsDrop) return;
+    opsDrop.classList.add('hidden');
+    opsDrop.classList.remove('ops-float');
+    if (opsBtn) opsBtn.setAttribute('aria-expanded', 'false');
+  }
+  function placeOps(x, y) {
+    if (!opsDrop) return;
+    opsDrop.classList.remove('hidden');
+    opsDrop.classList.add('ops-float');
+    var w = opsDrop.offsetWidth || 210;
+    var h = opsDrop.offsetHeight || 180;
+    var left = Math.max(8, Math.min(x, window.innerWidth - w - 8));
+    var top = Math.max(8, Math.min(y, window.innerHeight - h - 8));
+    opsDrop.style.left = left + 'px';
+    opsDrop.style.top = top + 'px';
+    if (opsBtn) opsBtn.setAttribute('aria-expanded', 'true');
+  }
+  function selectOnly(tr) {
+    var boxes = document.querySelectorAll('.ag-row-check');
+    for (var i = 0; i < boxes.length; i++) boxes[i].checked = false;
+    var box = tr ? tr.querySelector('.ag-row-check') : null;
+    if (box) box.checked = true;
+    syncEdit();
+  }
+  function postAct(action, tid, plan) {
+    if (!actForm) return;
+    document.getElementById('agActName').value = action;
+    document.getElementById('agActTid').value = tid;
+    document.getElementById('agActPlan').value = plan || '';
+    actForm.submit();
   }
   if (editBtn) editBtn.addEventListener('click', function () {
     var ids = checkedIds();
     if (ids.length !== 1) return;
     window.location.href = 'saas_agents.php?edit=' + encodeURIComponent(ids[0]);
+  });
+  if (renewBtn) renewBtn.addEventListener('click', function () {
+    var rows = selectedRows();
+    if (rows.length !== 1 || typeof window.agOpenRenew !== 'function') return;
+    closeOps();
+    window.agOpenRenew(rows[0].getAttribute('data-tid'), rows[0].getAttribute('data-user'), rows[0].getAttribute('data-phone'), rows[0].getAttribute('data-base'));
+  });
+  if (disableBtn) disableBtn.addEventListener('click', function () {
+    var rows = selectedRows();
+    if (rows.length !== 1) return;
+    var stOff = rows[0].getAttribute('data-status') || '';
+    if (!confirm(stOff === 'pending'
+      ? <?php echo json_encode($isEn ? 'Reject this request?' : 'رفض هذا الطلب؟'); ?>
+      : <?php echo json_encode($isEn ? 'Disable this user?' : 'تعطيل هذا المستخدم؟'); ?>)) return;
+    postAct('reject', rows[0].getAttribute('data-tid'));
+  });
+  if (enableBtn) enableBtn.addEventListener('click', function () {
+    var rows = selectedRows();
+    if (rows.length !== 1) return;
+    var st = rows[0].getAttribute('data-status') || '';
+    if (st === 'pending') {
+      if (approveBtn) approveBtn.click();
+      return;
+    }
+    postAct('resume', rows[0].getAttribute('data-tid'));
+  });
+  if (approveBtn) approveBtn.addEventListener('click', function () {
+    var rows = selectedRows();
+    if (rows.length !== 1 || !approveVeil) return;
+    closeOps();
+    document.getElementById('agApproveTid').value = rows[0].getAttribute('data-tid') || '';
+    var planSel = document.getElementById('agApprovePlan');
+    if (planSel) planSel.value = rows[0].getAttribute('data-plan') || '';
+    approveVeil.hidden = false;
+  });
+  var approveClose = document.getElementById('agApproveClose');
+  if (approveClose && approveVeil) approveClose.addEventListener('click', function () { approveVeil.hidden = true; });
+  if (approveVeil) approveVeil.addEventListener('click', function (e) { if (e.target === approveVeil) approveVeil.hidden = true; });
+  if (loginBtn) loginBtn.addEventListener('click', function () {
+    var rows = selectedRows();
+    var uid = rows.length === 1 ? (rows[0].getAttribute('data-login-uid') || '') : '';
+    if (!uid) return;
+    document.getElementById('agLoginUid').value = uid;
+    document.getElementById('agLoginForm').submit();
+  });
+  if (opsBtn && opsDrop) {
+    opsBtn.addEventListener('click', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      syncEdit();
+      if (!opsDrop.classList.contains('hidden') && !opsDrop.classList.contains('ops-float')) {
+        closeOps();
+        return;
+      }
+      var rect = opsBtn.getBoundingClientRect();
+      placeOps(rect.left, rect.bottom + 4);
+      opsDrop.classList.remove('ops-float');
+      opsDrop.style.left = rect.left + 'px';
+      opsDrop.style.top = (rect.bottom + 4) + 'px';
+    });
+  }
+  var agentTable = document.getElementById('saasAgentTable');
+  if (agentTable) {
+    agentTable.addEventListener('click', function (e) {
+      if (e.target.closest('a,button,input,label,select,textarea')) return;
+      var tr = e.target.closest('tr.saas-agent-main');
+      if (!tr) return;
+      selectOnly(tr);
+    });
+    agentTable.addEventListener('contextmenu', function (e) {
+      var tr = e.target.closest('tr.saas-agent-main');
+      if (!tr) return;
+      e.preventDefault();
+      selectOnly(tr);
+      placeOps(e.clientX, e.clientY);
+    });
+  }
+  document.addEventListener('click', function (e) {
+    if (!opsDrop || opsDrop.classList.contains('hidden')) return;
+    if (e.target.closest('#agOpsDropdown') || e.target.closest('#agOpsBtn')) return;
+    closeOps();
   });
   var rowChecks = document.querySelectorAll('.ag-row-check');
   for (var rc = 0; rc < rowChecks.length; rc++) {

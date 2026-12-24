@@ -130,17 +130,28 @@ function createWindow() {
   mainWin.loadURL(cfg.portalUrl);
 }
 
+function currentPortalUrl() {
+  if (!mainWin) return cfg.portalUrl;
+  try {
+    const url = mainWin.webContents.getURL();
+    const u = new URL(url);
+    if (hostAllowed(u.hostname)) return url;
+  } catch (e) {}
+  return cfg.portalUrl;
+}
+
 function refreshFromServer() {
   if (cache) cache.clear();
   if (!mainWin) return;
   const ses = mainWin.webContents.session;
+  const stay = currentPortalUrl();
   Promise.resolve()
     .then(function () {
       return ses.clearCache();
     })
     .catch(function () {})
     .then(function () {
-      mainWin.loadURL(cfg.portalUrl);
+      mainWin.loadURL(stay);
     });
 }
 

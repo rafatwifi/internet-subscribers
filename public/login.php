@@ -20,6 +20,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $error = ($lang === 'en') ? 'Invalid request' : 'طلب غير صالح';
     } elseif (attempt_login($pdo, $config, (string) post('username', ''), (string) post('password', ''))) {
         activity_log($pdo, null, 'system', null, 'login', 'تسجيل دخول: ' . current_admin_label(), '');
+        if (function_exists('admin_store_login_ip') && function_exists('current_admin')) {
+            $loginUser = current_admin();
+            if ($loginUser && !empty($loginUser['id'])) {
+                admin_store_login_ip($pdo, (int) $loginUser['id']);
+            }
+        }
         if (!empty($_SESSION['saas_force_billing'])) {
             redirect('billing.php');
         }

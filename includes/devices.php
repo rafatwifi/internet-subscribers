@@ -89,6 +89,80 @@ function devices_role_label($id, $useLang = null)
     return ($useLang === 'en') ? $all[$id]['en'] : $all[$id]['ar'];
 }
 
+function devices_topo_kinds()
+{
+    return array(
+        'gateway' => array('ar' => 'كيتوي', 'en' => 'Gateway'),
+        'hub' => array('ar' => 'هب', 'en' => 'Hub'),
+        'switch' => array('ar' => 'سويج', 'en' => 'Switch'),
+        'link' => array('ar' => 'لنك', 'en' => 'Link'),
+    );
+}
+
+function devices_topo_get($pdo)
+{
+    $out = array('kind' => 'switch', 'link_id' => 0, 'label' => 'سويج');
+    $tid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 1;
+    if (!$pdo || $tid <= 0) {
+        return $out;
+    }
+    if (function_exists('tenants_ensure_column')) {
+        tenants_ensure_column($pdo, 'tenants', 'devices_topo_kind', "VARCHAR(20) NOT NULL DEFAULT 'switch'");
+        tenants_ensure_column($pdo, 'tenants', 'devices_topo_link', 'INT UNSIGNED NOT NULL DEFAULT 0');
+    }
+    try {
+        $st = $pdo->prepare('SELECT devices_topo_kind, devices_topo_link FROM tenants WHERE id = :id LIMIT 1');
+        $st->execute(array(':id' => $tid));
+        $row = $st->fetch(PDO::FETCH_ASSOC);
+        if ($row) {
+            $kind = isset($row['devices_topo_kind']) ? (string) $row['devices_topo_kind'] : 'switch';
+            $kinds = devices_topo_kinds();
+            if (!isset($kinds[$kind])) {
+                $kind = 'switch';
+            }
+            $out['kind'] = $kind;
+            $out['link_id'] = isset($row['devices_topo_link']) ? (int) $row['devices_topo_link'] : 0;
+            $out['label'] = $kinds[$kind]['ar'];
+        }
+    } catch (Exception $e) {
+    }
+    return $out;
+}
+
+function devices_topo_save($pdo, $kind, $linkId)
+{
+    $kinds = devices_topo_kinds();
+    $kind = (string) $kind;
+    if (!isset($kinds[$kind])) {
+        $kind = 'switch';
+    }
+    $linkId = (int) $linkId;
+    if ($kind !== 'link') {
+        $linkId = 0;
+    }
+    $tid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 1;
+    if (!$pdo || $tid <= 0) {
+        return false;
+    }
+    devices_topo_get($pdo);
+    try {
+        $prev = devices_topo_get($pdo);
+        $pdo->prepare('UPDATE tenants SET devices_topo_kind = :k, devices_topo_link = :l WHERE id = :id')
+            ->execute(array(':k' => $kind, ':l' => $linkId, ':id' => $tid));
+        $prevLink = isset($prev['link_id']) ? (int) $prev['link_id'] : 0;
+        if ($kind === 'link' && $linkId > 0) {
+            $pdo->prepare('UPDATE network_devices SET uplink_id = :l WHERE tenant_id = :t AND id <> :l2 AND (uplink_id = 0 OR uplink_id = :old)')
+                ->execute(array(':l' => $linkId, ':t' => $tid, ':l2' => $linkId, ':old' => $prevLink));
+        } elseif ($prevLink > 0) {
+            $pdo->prepare('UPDATE network_devices SET uplink_id = 0 WHERE tenant_id = :t AND uplink_id = :old')
+                ->execute(array(':t' => $tid, ':old' => $prevLink));
+        }
+        return true;
+    } catch (Exception $e) {
+        return false;
+    }
+}
+
 function devices_status_label($id, $useLang = null)
 {
     if ($useLang === null) {
@@ -221,6 +295,11 @@ function ensure_network_devices_schema($pdo)
     devices_add_column($pdo, 'network_devices', 'mgmt_port', 'ALTER TABLE network_devices ADD COLUMN mgmt_port INT UNSIGNED NOT NULL DEFAULT 0 AFTER mgmt_ip');
     devices_add_column($pdo, 'network_devices', 'site', 'ALTER TABLE network_devices ADD COLUMN site VARCHAR(120) NOT NULL DEFAULT "" AFTER name');
     devices_add_column($pdo, 'network_devices', 'live_snap', 'ALTER TABLE network_devices ADD COLUMN live_snap TEXT NULL DEFAULT NULL AFTER station_macs');
+    devices_add_column($pdo, 'network_devices', 'uplink_id', 'ALTER TABLE network_devices ADD COLUMN uplink_id INT UNSIGNED NOT NULL DEFAULT 0 AFTER site');
+    if (function_exists('tenants_ensure_column')) {
+        tenants_ensure_column($pdo, 'tenants', 'devices_topo_kind', "VARCHAR(20) NOT NULL DEFAULT 'switch'");
+        tenants_ensure_column($pdo, 'tenants', 'devices_topo_link', 'INT UNSIGNED NOT NULL DEFAULT 0');
+    }
     try {
         $pdo->exec(
             'CREATE TABLE IF NOT EXISTS network_device_clients (
@@ -246,6 +325,9 @@ function ensure_network_devices_schema($pdo)
     }
     devices_add_column($pdo, 'network_device_clients', 'tx_rate', 'ALTER TABLE network_device_clients ADD COLUMN tx_rate VARCHAR(40) NOT NULL DEFAULT "" AFTER sinr');
     devices_add_column($pdo, 'network_device_clients', 'rx_rate', 'ALTER TABLE network_device_clients ADD COLUMN rx_rate VARCHAR(40) NOT NULL DEFAULT "" AFTER tx_rate');
+    devices_add_column($pdo, 'network_device_clients', 'signal_remote_dbm', 'ALTER TABLE network_device_clients ADD COLUMN signal_remote_dbm DECIMAL(8,2) NULL DEFAULT NULL AFTER signal_dbm');
+    devices_add_column($pdo, 'network_device_clients', 'uptime_sec', 'ALTER TABLE network_device_clients ADD COLUMN uptime_sec INT UNSIGNED NULL DEFAULT NULL AFTER uptime_txt');
+    devices_add_column($pdo, 'network_device_clients', 'latency_ms', 'ALTER TABLE network_device_clients ADD COLUMN latency_ms DECIMAL(8,1) NULL DEFAULT NULL AFTER uptime_sec');
     try {
         $pdo->exec("UPDATE network_devices SET device_type = 'ubiquiti' WHERE device_type IN ('nanostation','powerbeam','litebeam')");
     } catch (Exception $e) {
@@ -513,8 +595,12 @@ function devices_save($pdo, $id, $fields)
             : (isset($fields['username']) ? trim((string) $fields['username']) : ''),
         ':notes' => isset($fields['notes']) ? trim((string) $fields['notes']) : '',
         ':agent_user_id' => $agentId,
+        ':uplink_id' => isset($fields['uplink_id']) ? max(0, (int) $fields['uplink_id']) : 0,
     );
     $id = (int) $id;
+    if (!empty($params[':uplink_id']) && (int) $params[':uplink_id'] === $id) {
+        $params[':uplink_id'] = 0;
+    }
     if ($id > 0) {
         $cur = devices_get($pdo, $id);
         if (!$cur) {
@@ -530,7 +616,7 @@ function devices_save($pdo, $id, $fields)
         // الماك ما يُطلب يدوياً — يبقى من فحص المرسلة (station list)
         $pdo->prepare(
             'UPDATE network_devices SET
-                name = :name, site = :site, device_type = :device_type, device_role = :device_role,
+                name = :name, site = :site, uplink_id = :uplink_id, device_type = :device_type, device_role = :device_role,
                 mgmt_ip = :mgmt_ip, mgmt_port = :mgmt_port, username = :username, password = :password,
                 notes = :notes, agent_user_id = :agent_user_id,
                 updated_at = :updated_at
@@ -544,9 +630,9 @@ function devices_save($pdo, $id, $fields)
     $params[':created_at'] = $now;
     $pdo->prepare(
         'INSERT INTO network_devices
-            (tenant_id, agent_user_id, name, site, device_type, device_role, mgmt_ip, mgmt_port, username, password, mac, notes, status, created_at)
+            (tenant_id, agent_user_id, name, site, uplink_id, device_type, device_role, mgmt_ip, mgmt_port, username, password, mac, notes, status, created_at)
          VALUES
-            (:tenant_id, :agent_user_id, :name, :site, :device_type, :device_role, :mgmt_ip, :mgmt_port, :username, :password, :mac, :notes, "unknown", :created_at)'
+            (:tenant_id, :agent_user_id, :name, :site, :uplink_id, :device_type, :device_role, :mgmt_ip, :mgmt_port, :username, :password, :mac, :notes, "unknown", :created_at)'
     )->execute($params);
     return array(true, '', (int) $pdo->lastInsertId());
 }
@@ -1073,6 +1159,110 @@ function devices_ping_status($ip)
     return 'ok';
 }
 
+function devices_cache_dir()
+{
+    $dir = dirname(__DIR__) . '/storage/cache';
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0775, true);
+    }
+    return $dir;
+}
+
+function devices_ubnt_cookie_path($ip)
+{
+    return devices_cache_dir() . '/ubntck_' . md5((string) $ip) . '.json';
+}
+
+function devices_ubnt_cookie_load($ip)
+{
+    $path = devices_ubnt_cookie_path($ip);
+    if (!is_file($path)) {
+        return '';
+    }
+    $raw = @file_get_contents($path);
+    $j = is_string($raw) ? json_decode($raw, true) : null;
+    if (!is_array($j) || empty($j['cookie']) || empty($j['at'])) {
+        return '';
+    }
+    if ((time() - (int) $j['at']) > 900) {
+        return '';
+    }
+    return (string) $j['cookie'];
+}
+
+function devices_ubnt_cookie_save($ip, $cookie, $base = '')
+{
+    $cookie = trim((string) $cookie);
+    if ($cookie === '') {
+        return;
+    }
+    $payload = json_encode(array(
+        'cookie' => $cookie,
+        'base' => (string) $base,
+        'at' => time(),
+    ));
+    if ($payload) {
+        @file_put_contents(devices_ubnt_cookie_path($ip), $payload, LOCK_EX);
+    }
+}
+
+function devices_ubnt_cookie_base($ip)
+{
+    $path = devices_ubnt_cookie_path($ip);
+    if (!is_file($path)) {
+        return '';
+    }
+    $raw = @file_get_contents($path);
+    $j = is_string($raw) ? json_decode($raw, true) : null;
+    if (!is_array($j) || empty($j['base'])) {
+        return '';
+    }
+    return (string) $j['base'];
+}
+
+function devices_poll_lock_handle($id)
+{
+    $path = devices_cache_dir() . '/devpoll_' . (int) $id . '.lock';
+    $fp = @fopen($path, 'c');
+    if (!$fp) {
+        return null;
+    }
+    if (!flock($fp, LOCK_EX | LOCK_NB)) {
+        fclose($fp);
+        return false;
+    }
+    return $fp;
+}
+
+function devices_poll_unlock($fp)
+{
+    if (is_resource($fp)) {
+        flock($fp, LOCK_UN);
+        fclose($fp);
+    }
+}
+
+function devices_poll_cached_result($device)
+{
+    $status = (is_array($device) && isset($device['status']) && $device['status'] !== '')
+        ? (string) $device['status']
+        : 'unknown';
+    $meta = array(
+        'skipped' => 1,
+        'ping_ms' => (is_array($device) && isset($device['ping_ms'])) ? $device['ping_ms'] : null,
+        'login_ok' => (is_array($device) && array_key_exists('login_ok', $device)) ? $device['login_ok'] : null,
+        'stations' => array(),
+        'error' => (is_array($device) && isset($device['last_error'])) ? $device['last_error'] : null,
+    );
+    if (is_array($device) && !empty($device['live_snap'])) {
+        $snap = json_decode((string) $device['live_snap'], true);
+        if (is_array($snap)) {
+            $meta['live'] = $snap;
+        }
+    }
+    return array(true, $status, $meta);
+}
+
 function devices_ubiquiti_login($base, $user, $pass)
 {
     $base = rtrim((string) $base, '/');
@@ -1397,18 +1587,32 @@ function devices_poll_ubiquiti($device)
         $user = 'ubnt';
     }
     $base = devices_host($device);
-    $auth = devices_ubiquiti_login($base, $user, $pass);
-    if (empty($auth['ok'])) {
-        $alt = (strpos($base, 'https://') === 0)
-            ? ('http://' . $ip)
-            : ('https://' . $ip);
-        $auth = devices_ubiquiti_login($alt, $user, $pass);
-        if (!empty($auth['ok'])) {
-            $base = $alt;
+    $cachedBase = devices_ubnt_cookie_base($ip);
+    if ($cachedBase !== '') {
+        $base = $cachedBase;
+    }
+    $cookie = devices_ubnt_cookie_load($ip);
+    $j = null;
+    if ($cookie !== '') {
+        $j = devices_ubiquiti_status($base, $user, $pass, $cookie);
+    }
+    if (!is_array($j)) {
+        $auth = devices_ubiquiti_login($base, $user, $pass);
+        if (empty($auth['ok'])) {
+            $alt = (strpos($base, 'https://') === 0)
+                ? ('http://' . $ip)
+                : ('https://' . $ip);
+            $auth = devices_ubiquiti_login($alt, $user, $pass);
+            if (!empty($auth['ok'])) {
+                $base = $alt;
+            }
+        }
+        $cookie = !empty($auth['cookie']) ? (string) $auth['cookie'] : '';
+        $j = devices_ubiquiti_status($base, $user, $pass, $cookie);
+        if (is_array($j) && $cookie !== '') {
+            devices_ubnt_cookie_save($ip, $cookie, $base);
         }
     }
-    $cookie = !empty($auth['cookie']) ? (string) $auth['cookie'] : '';
-    $j = devices_ubiquiti_status($base, $user, $pass, $cookie);
     $st = array('ok' => is_array($j), 'body' => is_array($j) ? json_encode($j) : '');
     if (empty($st['ok']) || $st['body'] === '') {
         return array('ok' => false, 'login_ok' => 0, 'error' => 'auth_or_status');
@@ -1429,10 +1633,23 @@ function devices_poll_ubiquiti($device)
     } elseif (isset($j['signal'])) {
         $signal = devices_norm_dbm($j['signal'], false);
     }
-    if (isset($j['wireless']['noisefloor'])) {
-        $noise = devices_norm_dbm($j['wireless']['noisefloor'], true);
-    } elseif (isset($j['noisefloor'])) {
-        $noise = devices_norm_dbm($j['noisefloor'], true);
+    $noiseBags = array();
+    if (isset($j['wireless']) && is_array($j['wireless'])) {
+        $noiseBags[] = $j['wireless'];
+    }
+    $noiseBags[] = $j;
+    foreach ($noiseBags as $nBag) {
+        if ($noise !== null) {
+            break;
+        }
+        foreach (array('noisefloor', 'noisef', 'noise_floor', 'noise', 'nf') as $nk) {
+            if (isset($nBag[$nk])) {
+                $noise = devices_norm_dbm($nBag[$nk], true);
+                if ($noise !== null) {
+                    break;
+                }
+            }
+        }
     }
     if ($noise === null && $signal !== null) {
         $snrTry = null;
@@ -1466,14 +1683,52 @@ function devices_poll_ubiquiti($device)
     if (isset($j['wireless']['rxrate'])) {
         $rx = (string) $j['wireless']['rxrate'];
     }
+    $acBw = 20;
+    if (isset($j['wireless']['chanbw']) && is_numeric($j['wireless']['chanbw'])) {
+        $acBw = (int) $j['wireless']['chanbw'];
+    }
+    if (($tx === null || $tx === '') && isset($j['wireless']['tx_idx'])) {
+        $tx = devices_phy_rate_from_idx(
+            $j['wireless']['tx_idx'],
+            isset($j['wireless']['tx_nss']) ? $j['wireless']['tx_nss'] : 1,
+            $acBw
+        );
+    }
+    if (($rx === null || $rx === '') && isset($j['wireless']['rx_idx'])) {
+        $rx = devices_phy_rate_from_idx(
+            $j['wireless']['rx_idx'],
+            isset($j['wireless']['rx_nss']) ? $j['wireless']['rx_nss'] : 1,
+            $acBw
+        );
+    }
     if (isset($j['wireless']['frequency'])) {
         $freq = (float) $j['wireless']['frequency'];
     } elseif (isset($j['frequency'])) {
         $freq = (float) $j['frequency'];
     }
+    $staList = array();
     if (!empty($j['wireless']['sta']) && is_array($j['wireless']['sta'])) {
-        foreach ($j['wireless']['sta'] as $sta) {
-            if (empty($sta['mac'])) {
+        $staList = $j['wireless']['sta'];
+    }
+    if (!$staList) {
+        $staFetch = devices_http_request(rtrim($base, '/') . '/sta.cgi', array(
+            'user' => $user,
+            'pass' => $pass,
+            'cookie' => $cookie,
+            'timeout' => 5,
+            'headers' => array('Accept: application/json'),
+        ));
+        $staBody = isset($staFetch['body']) ? (string) $staFetch['body'] : '';
+        if ($staBody !== '' && isset($staBody[0]) && $staBody[0] === '[') {
+            $staDecoded = json_decode($staBody, true);
+            if (is_array($staDecoded)) {
+                $staList = $staDecoded;
+            }
+        }
+    }
+    if ($staList) {
+        foreach ($staList as $sta) {
+            if (!is_array($sta) || empty($sta['mac'])) {
                 continue;
             }
             $sinr = null;
@@ -1508,15 +1763,44 @@ function devices_poll_ubiquiti($device)
             if ($rxR === '' && !empty($sta['remote']['rx']) && !is_array($sta['remote']['rx'])) {
                 $rxR = devices_rate_txt($sta['remote']['rx']);
             }
+            if ($txR === '' && isset($sta['tx_idx'])) {
+                $txR = devices_phy_rate_from_idx(
+                    $sta['tx_idx'],
+                    isset($sta['tx_nss']) ? $sta['tx_nss'] : 1,
+                    $acBw
+                );
+            }
+            if ($rxR === '' && isset($sta['rx_idx'])) {
+                $rxR = devices_phy_rate_from_idx(
+                    $sta['rx_idx'],
+                    isset($sta['rx_nss']) ? $sta['rx_nss'] : 1,
+                    $acBw
+                );
+            }
+            $ccqSta = null;
+            if (isset($sta['ccq']) && is_numeric($sta['ccq'])) {
+                $ccqSta = (float) $sta['ccq'];
+                if ($ccqSta > 100) {
+                    $ccqSta = round($ccqSta / 10, 1);
+                }
+            }
+            $sigRemote = null;
+            if (isset($sta['remote']['signal']) && is_numeric($sta['remote']['signal'])) {
+                $sigRemote = devices_norm_dbm($sta['remote']['signal'], false);
+            } elseif (isset($sta['remote_signal']) && is_numeric($sta['remote_signal'])) {
+                $sigRemote = devices_norm_dbm($sta['remote_signal'], false);
+            }
             $stations[] = array(
                 'mac' => devices_normalize_mac($sta['mac']),
                 'signal' => isset($sta['signal']) && is_numeric($sta['signal']) ? devices_norm_dbm($sta['signal'], false) : null,
+                'signal_remote' => $sigRemote,
                 'name' => $staName,
-                'ccq' => isset($sta['ccq']) && is_numeric($sta['ccq']) ? (float) $sta['ccq'] : null,
+                'ccq' => $ccqSta,
                 'sinr' => $sinr,
+                'latency' => devices_sta_latency($sta),
                 'tx_rate' => $txR,
                 'rx_rate' => $rxR,
-                'uptime' => isset($sta['uptime']) && is_numeric($sta['uptime']) ? (int) $sta['uptime'] : null,
+                'uptime' => isset($sta['uptime']) && is_numeric($sta['uptime']) ? (int) round((float) $sta['uptime']) : null,
             );
         }
     }
@@ -1551,9 +1835,10 @@ function devices_poll_ubiquiti($device)
             continue;
         }
         $low = strtolower($nm);
-        if (strpos($low, 'ath') !== false || strpos($low, 'wifi') !== false || strpos($low, 'wlan') !== false || strpos($low, 'br') === 0) {
+        if ($low === 'lo' || strpos($low, 'ath') !== false || strpos($low, 'wifi') !== false || strpos($low, 'wlan') !== false || strpos($low, 'br') === 0) {
             continue;
         }
+        $stIf = (isset($if['status']) && is_array($if['status'])) ? $if['status'] : array();
         $errN = 0;
         foreach (array('rx_errors', 'tx_errors', 'errors', 'rx_dropped', 'tx_dropped') as $ek) {
             if (isset($if[$ek]) && is_numeric($if[$ek])) {
@@ -1561,15 +1846,18 @@ function devices_poll_ubiquiti($device)
             }
         }
         $sp = '';
-        foreach (array('speed', 'link_speed', 'negotiated', 'rate') as $sk) {
-            if (isset($if[$sk]) && $if[$sk] !== '' && !is_array($if[$sk])) {
-                $sp = (string) $if[$sk];
-                break;
+        foreach (array($if, $stIf) as $bag) {
+            foreach (array('speed', 'link_speed', 'negotiated', 'rate') as $sk) {
+                if (isset($bag[$sk]) && $bag[$sk] !== '' && !is_array($bag[$sk]) && (string) $bag[$sk] !== '0') {
+                    $sp = (string) $bag[$sk];
+                    break 2;
+                }
             }
         }
+        $plugged = !empty($if['up']) || !empty($if['plugged']) || !empty($stIf['plugged']);
         $ethernet[] = array(
             'name' => $nm,
-            'up' => !empty($if['up']) || !empty($if['plugged']) || (isset($if['status']) && (string) $if['status'] !== '0') ? 1 : 0,
+            'up' => $plugged ? 1 : 0,
             'speed' => $sp,
             'errors' => $errN,
         );
@@ -1694,6 +1982,7 @@ function devices_poll_ubiquiti($device)
             'bandwidth' => $bw,
             'ssid' => $ssid,
             'identity' => $identity,
+            'model' => (isset($j['host']['devmodel']) && !is_array($j['host']['devmodel'])) ? trim((string) $j['host']['devmodel']) : ((isset($j['host']['model']) && !is_array($j['host']['model'])) ? trim((string) $j['host']['model']) : ''),
             'link_name' => $linkName,
             'connected' => $connected,
             'spectrum' => $spectrum,
@@ -1720,6 +2009,7 @@ function devices_normalize_stations($list)
         $name = '';
         $ccq = null;
         $sinr = null;
+        $latency = null;
         $upSec = null;
         if (is_array($item)) {
             $mac = devices_normalize_mac(isset($item['mac']) ? (string) $item['mac'] : '');
@@ -1732,6 +2022,9 @@ function devices_normalize_stations($list)
             }
             if (isset($item['sinr']) && is_numeric($item['sinr'])) {
                 $sinr = (float) $item['sinr'];
+            }
+            if (isset($item['latency']) && $item['latency'] !== null && $item['latency'] !== '' && is_numeric($item['latency'])) {
+                $latency = (float) $item['latency'];
             }
             if (isset($item['uptime']) && $item['uptime'] !== '' && $item['uptime'] !== null) {
                 $upSec = is_numeric($item['uptime']) ? (int) $item['uptime'] : trim((string) $item['uptime']);
@@ -1758,12 +2051,18 @@ function devices_normalize_stations($list)
                 $rxR = devices_rate_txt($item['rx']);
             }
         }
+        $sigRemote = null;
+        if (is_array($item) && isset($item['signal_remote']) && $item['signal_remote'] !== null && $item['signal_remote'] !== '' && is_numeric($item['signal_remote'])) {
+            $sigRemote = (float) $item['signal_remote'];
+        }
         $out[] = array(
             'mac' => $mac,
             'signal' => $sig,
+            'signal_remote' => $sigRemote,
             'name' => $name,
             'ccq' => $ccq,
             'sinr' => $sinr,
+            'latency' => $latency,
             'tx_rate' => $txR,
             'rx_rate' => $rxR,
             'rates' => devices_rates_pair($txR, $rxR),
@@ -2067,13 +2366,14 @@ function devices_poll_mimosa($device)
                     break;
                 }
             }
-            $upSec = isset($conn['ConnectingUptime']) && is_numeric($conn['ConnectingUptime']) ? (int) $conn['ConnectingUptime'] : null;
+            $upSec = isset($conn['ConnectingUptime']) && is_numeric($conn['ConnectingUptime']) ? (int) round((float) $conn['ConnectingUptime']) : null;
             $stations[] = array(
                 'mac' => $remoteMac,
                 'signal' => $signal,
                 'name' => $rName,
                 'ccq' => $ccq,
                 'sinr' => $sinr,
+                'latency' => devices_sta_latency($sm),
                 'tx_rate' => devices_rate_txt($tx),
                 'rx_rate' => devices_rate_txt($rx),
                 'uptime' => $upSec,
@@ -2115,7 +2415,7 @@ function devices_poll_mimosa($device)
                 'connected' => !empty($conn['connected']) && (string) $conn['connected'] === '1',
                 'distance_m' => isset($conn['distance']) && is_numeric($conn['distance']) ? (float) $conn['distance'] : null,
                 'availability' => isset($conn['availability']) && is_numeric($conn['availability']) ? (float) $conn['availability'] : null,
-                'uptime_sec' => isset($conn['ConnectingUptime']) && is_numeric($conn['ConnectingUptime']) ? (int) $conn['ConnectingUptime'] : null,
+                'uptime_sec' => isset($conn['ConnectingUptime']) && is_numeric($conn['ConnectingUptime']) ? (int) round((float) $conn['ConnectingUptime']) : null,
                 'uptime' => '',
                 'freq' => $freq,
                 'ethernet' => devices_mimosa_ethernet($dev),
@@ -2190,6 +2490,7 @@ function devices_row_public($row)
         'bandwidth' => isset($snap['bandwidth']) ? (string) $snap['bandwidth'] : '',
         'ssid' => isset($snap['ssid']) ? (string) $snap['ssid'] : '',
         'identity' => isset($snap['identity']) ? (string) $snap['identity'] : '',
+        'model' => isset($snap['model']) ? (string) $snap['model'] : '',
         'link_name' => isset($snap['link_name']) ? (string) $snap['link_name'] : '',
         'connected' => array_key_exists('connected', $snap) ? $snap['connected'] : null,
         'uptime' => isset($snap['uptime']) ? (string) $snap['uptime'] : '',
@@ -2519,6 +2820,7 @@ function devices_mikrotik_parse_poll($resource, $ifRows, $ethRows, $regRows, $wl
                 'name' => isset($st['comment']) ? trim((string) $st['comment']) : (isset($st['last-ip']) ? trim((string) $st['last-ip']) : ''),
                 'ccq' => $ccq,
                 'sinr' => $snr,
+                'latency' => devices_sta_latency($st),
                 'tx_rate' => $txR,
                 'rx_rate' => $rxR,
                 'uptime' => isset($st['uptime']) ? (string) $st['uptime'] : null,
@@ -2884,78 +3186,18 @@ function devices_spectrum_best($bins, $fallback)
 
 function devices_ubiquiti_spectrum($base, $user, $pass, $cookie, $freq, $noise, $bw)
 {
+    // لا نستدعي survey.cgi / survey.json.cgi: على أجهزة M تعمل مسح قنوات
+    // وتفصل كل المشتركين وتوقف قراءة النويز حتى الريموت.
+    unset($base, $user, $pass, $cookie, $bw);
     $bins = devices_spectrum_empty($freq, $noise);
-    list($lo, $hi, $step) = devices_spectrum_band($freq);
-    $width = 40;
-    if ($bw !== null && $bw !== '' && preg_match('/(\d+)/', (string) $bw, $m)) {
-        $width = max(20, (float) $m[1]);
-    }
-    $opt = array(
-        'user' => $user,
-        'pass' => $pass,
-        'timeout' => 4,
-        'cookie' => $cookie,
-    );
-    $paths = array('/survey.json', '/survey.json.cgi', '/survey.cgi', '/airos-html/survey.json');
-    $survey = null;
-    foreach ($paths as $path) {
-        $r = devices_http_request(rtrim($base, '/') . $path, $opt);
-        if (empty($r['ok']) || $r['body'] === '') {
-            continue;
-        }
-        $j = json_decode($r['body'], true);
-        if (is_array($j)) {
-            $survey = $j;
-            break;
-        }
-    }
-    $rows = array();
-    if (is_array($survey)) {
-        if (isset($survey['survey']) && is_array($survey['survey'])) {
-            $rows = $survey['survey'];
-        } elseif (isset($survey[0])) {
-            $rows = $survey;
-        }
-    }
-    foreach ($rows as $row) {
-        if (!is_array($row)) {
-            continue;
-        }
-        $f = null;
-        foreach (array('freq', 'frequency', 'center_freq', 'channel') as $fk) {
-            if (isset($row[$fk]) && is_numeric($row[$fk])) {
-                $f = (float) $row[$fk];
-                if ($fk === 'channel' && $f < 200) {
-                    // ignore channel index without MHz
-                    $f = null;
-                    continue;
-                }
-                break;
-            }
-        }
-        if ($f === null || $f < $lo || $f > $hi) {
-            continue;
-        }
-        $sig = null;
-        foreach (array('signal', 'rssi', 'level', 'power') as $sk) {
-            if (isset($row[$sk]) && is_numeric($row[$sk])) {
-                $sig = (float) $row[$sk];
-                break;
-            }
-        }
-        if ($sig === null) {
-            continue;
-        }
-        // إشارة الشبكات الأخرى = انشغال تقريبي على ذلك التردد
-        devices_spectrum_apply_hit($bins, $f, max((float) ($noise !== null ? $noise : -95), $sig - 8), $width, $lo, $hi, $step);
-    }
     if ($freq !== null && $noise !== null) {
-        // ثبّت النويز الحقيقي على ترددك الحالي
+        list($lo, $hi, $step) = devices_spectrum_band($freq);
         foreach ($bins as $i => $b) {
             if (abs((float) $b['f'] - (float) $freq) <= $step) {
                 $bins[$i]['db'] = round((float) $noise, 1);
             }
         }
+        unset($lo, $hi);
     }
     return $bins;
 }
@@ -3101,6 +3343,80 @@ function devices_fmt_dur($sec)
     return implode(' ', $parts);
 }
 
+function devices_uptime_seconds($raw)
+{
+    if ($raw === null || $raw === '') {
+        return null;
+    }
+    if (is_numeric($raw)) {
+        return max(0, (int) $raw);
+    }
+    $s = trim((string) $raw);
+    if (preg_match('/^(\d+)\s*D\s+(\d{1,2}):(\d{2}):(\d{2})$/i', $s, $m)) {
+        return ((int) $m[1] * 86400) + ((int) $m[2] * 3600) + ((int) $m[3] * 60) + (int) $m[4];
+    }
+    $sec = 0;
+    $hit = false;
+    if (preg_match('/(\d+)\s*يوم/u', $s, $m)) {
+        $sec += ((int) $m[1]) * 86400;
+        $hit = true;
+    }
+    if (preg_match('/(\d+)\s*ساع/u', $s, $m)) {
+        $sec += ((int) $m[1]) * 3600;
+        $hit = true;
+    }
+    if (preg_match('/(\d+)\s*د/u', $s, $m)) {
+        $sec += ((int) $m[1]) * 60;
+        $hit = true;
+    }
+    return $hit ? $sec : null;
+}
+
+function devices_uptime_clock($raw)
+{
+    $sec = devices_uptime_seconds($raw);
+    if ($sec === null) {
+        return '—';
+    }
+    $d = (int) floor($sec / 86400);
+    $h = (int) floor(($sec % 86400) / 3600);
+    $m = (int) floor(($sec % 3600) / 60);
+    $s = (int) ($sec % 60);
+    $clock = sprintf('%02d:%02d:%02d', $h, $m, $s);
+    if ($d > 0) {
+        return $d . 'D ' . $clock;
+    }
+    return $clock;
+}
+
+function devices_rate_m($v)
+{
+    $t = devices_rate_txt($v);
+    if ($t === '') {
+        return '—';
+    }
+    if (preg_match('/[GM]$/i', $t)) {
+        return strtoupper($t);
+    }
+    return $t . 'M';
+}
+
+function devices_signal_pair($local, $remote)
+{
+    $a = ($local !== null && $local !== '' && is_numeric($local)) ? (string) ((int) round((float) $local)) : '';
+    $b = ($remote !== null && $remote !== '' && is_numeric($remote)) ? (string) ((int) round((float) $remote)) : '';
+    if ($a === '' && $b === '') {
+        return '—';
+    }
+    if ($b === '') {
+        return $a;
+    }
+    if ($a === '') {
+        return $b;
+    }
+    return $a . '/' . $b;
+}
+
 function devices_dur_text($raw)
 {
     if ($raw === null || $raw === '') {
@@ -3136,7 +3452,13 @@ function devices_cpu_pct($v)
  */
 function devices_norm_dbm($v, $asNoise = false)
 {
-    if ($v === null || $v === '' || !is_numeric($v)) {
+    if ($v === null || $v === '') {
+        return null;
+    }
+    if (!is_numeric($v) && is_string($v) && preg_match('/-?\d+(?:\.\d+)?/', $v, $nm)) {
+        $v = $nm[0];
+    }
+    if (!is_numeric($v)) {
         return null;
     }
     $n = (float) $v;
@@ -3151,6 +3473,87 @@ function devices_norm_dbm($v, $asNoise = false)
         return null;
     }
     return round($n, 1);
+}
+
+function devices_phy_rate_from_idx($idx, $nss, $bwMhz)
+{
+    if (!is_numeric($idx) || !is_numeric($nss)) {
+        return '';
+    }
+    $idx = (int) $idx;
+    $nss = (int) $nss;
+    if ($nss < 1) {
+        $nss = 1;
+    }
+    $bw = is_numeric($bwMhz) ? (int) $bwMhz : 20;
+    if ($bw <= 0) {
+        $bw = 20;
+    }
+    $base = null;
+    if ($idx >= 0 && $idx <= 9) {
+        $vht20 = array(6.5, 13, 19.5, 26, 39, 52, 58.5, 65, 78, null);
+        $vht40 = array(13.5, 27, 40.5, 54, 81, 108, 121.5, 135, 162, 180);
+        $vht80 = array(29.3, 58.5, 87.8, 117, 175.5, 234, 263.3, 292.5, 351, 390);
+        if ($bw >= 80) {
+            $base = $vht80[$idx];
+        } elseif ($bw >= 40) {
+            $base = $vht40[$idx];
+        } else {
+            $base = $vht20[$idx];
+        }
+        if ($base === null) {
+            return '';
+        }
+        $base = $base * $nss;
+    } elseif ($idx >= 0 && $idx <= 31) {
+        $htNss = (int) floor($idx / 8) + 1;
+        $htMcs = $idx % 8;
+        $ht20 = array(6.5, 13, 19.5, 26, 39, 52, 58.5, 65);
+        $ht40 = array(13.5, 27, 40.5, 54, 81, 108, 121.5, 135);
+        $one = ($bw >= 40) ? $ht40[$htMcs] : $ht20[$htMcs];
+        $base = $one * $htNss;
+    }
+    if ($base === null || $base <= 0) {
+        return '';
+    }
+    // Short GI مثل واجهة AirOS: 65 تصير 72.2 و 130 تصير 144.4
+    $rate = $base * 10 / 9;
+    return devices_rate_txt($rate);
+}
+
+function devices_sta_latency($sta)
+{
+    if (!is_array($sta)) {
+        return null;
+    }
+    foreach (array('tx_latency', 'latency', 'rx_latency', 'tx-latency') as $lk) {
+        if (isset($sta[$lk]) && is_numeric($sta[$lk])) {
+            return round((float) $sta[$lk], 1);
+        }
+    }
+    if (!empty($sta['remote']) && is_array($sta['remote'])) {
+        foreach (array('tx_latency', 'latency', 'rx_latency') as $lk) {
+            if (isset($sta['remote'][$lk]) && is_numeric($sta['remote'][$lk])) {
+                return round((float) $sta['remote'][$lk], 1);
+            }
+        }
+    }
+    return null;
+}
+
+function devices_latency_tone($v)
+{
+    if ($v === null || $v === '' || !is_numeric($v)) {
+        return '';
+    }
+    $n = (float) $v;
+    if ($n <= 3) {
+        return 'ok';
+    }
+    if ($n <= 6) {
+        return 'mid';
+    }
+    return 'bad';
 }
 
 function devices_rate_txt($v)
@@ -3253,7 +3656,10 @@ function devices_snap_from_poll($poll, $stations)
         }
         $sp = isset($if['speed']) ? trim((string) $if['speed']) : '';
         if ($sp !== '' && $sp !== '0') {
-            $speed = $sp;
+            $nmEth = isset($if['name']) ? strtolower((string) $if['name']) : '';
+            if ($speed === '' || strpos($nmEth, 'eth') !== false || $nmEth === 'lan' || $nmEth === 'ethernet') {
+                $speed = $sp;
+            }
         }
         $en = isset($if['errors']) ? (int) $if['errors'] : 0;
         $down = isset($if['up']) && !(int) $if['up'];
@@ -3295,6 +3701,239 @@ function devices_snap_from_poll($poll, $stations)
     );
 }
 
+function devices_ccq_cache_path($tenantId, $mac)
+{
+    return devices_cache_dir() . '/cpeccq_' . (int) $tenantId . '_' . devices_mac_fold($mac) . '.json';
+}
+
+function devices_ccq_cache_get($tenantId, $mac)
+{
+    $path = devices_ccq_cache_path($tenantId, $mac);
+    if (!is_file($path)) {
+        return null;
+    }
+    $raw = @file_get_contents($path);
+    $j = is_string($raw) ? json_decode($raw, true) : null;
+    if (!is_array($j) || empty($j['at'])) {
+        return null;
+    }
+    $ttl = !empty($j['ok']) ? 90 : 60;
+    if ((time() - (int) $j['at']) > $ttl) {
+        return null;
+    }
+    return $j;
+}
+
+function devices_ccq_cache_set($tenantId, $mac, $ok, $ccq)
+{
+    $payload = json_encode(array(
+        'ok' => $ok ? 1 : 0,
+        'ccq' => $ccq,
+        'at' => time(),
+    ));
+    if ($payload) {
+        @file_put_contents(devices_ccq_cache_path($tenantId, $mac), $payload, LOCK_EX);
+    }
+}
+
+function devices_ccq_norm($v)
+{
+    if ($v === null || $v === '' || !is_numeric($v)) {
+        return null;
+    }
+    $n = (float) $v;
+    if ($n > 100) {
+        $n = $n / 10;
+    }
+    if ($n < 0 || $n > 100) {
+        return null;
+    }
+    return round($n, 1);
+}
+
+function devices_cpe_read_ccq($ip, $user, $passwords)
+{
+    $ip = trim((string) $ip);
+    if ($ip === '' || !filter_var($ip, FILTER_VALIDATE_IP) || !is_array($passwords) || !$passwords) {
+        return null;
+    }
+    if ($user === '') {
+        $user = 'ubnt';
+    }
+    foreach ($passwords as $pass) {
+        $pass = (string) $pass;
+        if ($pass === '') {
+            continue;
+        }
+        $base = 'http://' . $ip;
+        $auth = devices_ubiquiti_login($base, $user, $pass);
+        if (empty($auth['ok'])) {
+            $base = 'https://' . $ip;
+            $auth = devices_ubiquiti_login($base, $user, $pass);
+        }
+        if (empty($auth['ok'])) {
+            continue;
+        }
+        $cookie = !empty($auth['cookie']) ? (string) $auth['cookie'] : '';
+        if (!empty($auth['base'])) {
+            $base = rtrim((string) $auth['base'], '/');
+        }
+        $j = devices_ubiquiti_status($base, $user, $pass, $cookie);
+        if (!is_array($j)) {
+            continue;
+        }
+        if (isset($j['wireless']['ccq'])) {
+            return devices_ccq_norm($j['wireless']['ccq']);
+        }
+        if (isset($j['wireless']['polling']['quality'])) {
+            return devices_ccq_norm($j['wireless']['polling']['quality']);
+        }
+        return null;
+    }
+    return null;
+}
+
+function devices_fill_missing_ccq($pdo, $device, &$stations)
+{
+    if (!$pdo || !is_array($device) || !is_array($stations) || !$stations) {
+        return;
+    }
+    $need = false;
+    foreach ($stations as $s) {
+        if (is_array($s) && (!isset($s['ccq']) || $s['ccq'] === null || $s['ccq'] === '')) {
+            $need = true;
+            break;
+        }
+    }
+    if (!$need) {
+        return;
+    }
+    $tid = isset($device['tenant_id']) ? (int) $device['tenant_id'] : 0;
+    if ($tid <= 0) {
+        return;
+    }
+    if (!function_exists('cpe_agency_pass_list')) {
+        $cpeFile = __DIR__ . '/cpe_check.php';
+        if (is_file($cpeFile)) {
+            require_once $cpeFile;
+        }
+    }
+    $byMac = array();
+    try {
+        $st = $pdo->query('SELECT tenant_id, username, mac_address, framed_ip FROM sas_users_cache WHERE mac_address IS NOT NULL AND mac_address <> "" AND framed_ip IS NOT NULL AND framed_ip <> ""');
+        foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $sr) {
+            $fold = devices_mac_fold($sr['mac_address']);
+            if ($fold === '') {
+                continue;
+            }
+            if (!isset($byMac[$fold])) {
+                $byMac[$fold] = array();
+            }
+            $byMac[$fold][] = $sr;
+        }
+    } catch (Exception $e) {
+        return;
+    }
+    $cpeUser = 'ubnt';
+    if (function_exists('cpe_agency_creds')) {
+        list($cpeUser) = cpe_agency_creds($pdo, $tid);
+    }
+    $fetched = 0;
+    foreach ($stations as $i => $s) {
+        if (!is_array($s) || (isset($s['ccq']) && $s['ccq'] !== null && $s['ccq'] !== '')) {
+            continue;
+        }
+        $mac = isset($s['mac']) ? (string) $s['mac'] : '';
+        $fold = devices_mac_fold($mac);
+        if ($fold === '') {
+            continue;
+        }
+        $cached = devices_ccq_cache_get($tid, $mac);
+        if (is_array($cached)) {
+            if (!empty($cached['ok']) && isset($cached['ccq']) && $cached['ccq'] !== null && $cached['ccq'] !== '') {
+                $stations[$i]['ccq'] = $cached['ccq'];
+            }
+            continue;
+        }
+        if ($fetched >= 8) {
+            continue;
+        }
+        $cands = isset($byMac[$fold]) && is_array($byMac[$fold]) ? $byMac[$fold] : array();
+        if (!$cands) {
+            devices_ccq_cache_set($tid, $mac, false, null);
+            continue;
+        }
+        usort($cands, function ($a, $b) use ($tid) {
+            $as = ((int) $a['tenant_id'] === $tid) ? 0 : 1;
+            $bs = ((int) $b['tenant_id'] === $tid) ? 0 : 1;
+            if ($as === $bs) {
+                return 0;
+            }
+            return ($as < $bs) ? -1 : 1;
+        });
+        $fetched++;
+        $ccq = null;
+        $triedIp = array();
+        foreach ($cands as $sub) {
+            $ip = !empty($sub['framed_ip']) ? trim((string) $sub['framed_ip']) : '';
+            if ($ip === '' || isset($triedIp[$ip])) {
+                continue;
+            }
+            $triedIp[$ip] = 1;
+            $passes = array();
+            $rowCpe = null;
+            $subTid = !empty($sub['tenant_id']) ? (int) $sub['tenant_id'] : $tid;
+            if (!empty($sub['username'])) {
+                try {
+                    $stC = $pdo->prepare('SELECT * FROM subscriber_cpe WHERE tenant_id = :t AND username = :u LIMIT 1');
+                    $stC->execute(array(':t' => $subTid, ':u' => (string) $sub['username']));
+                    $rowCpe = $stC->fetch(PDO::FETCH_ASSOC);
+                } catch (Exception $eC) {
+                    $rowCpe = null;
+                }
+            }
+            if (is_array($rowCpe) && !empty($rowCpe['pass_custom'])) {
+                $passes[] = (string) $rowCpe['pass_custom'];
+            }
+            if (function_exists('cpe_sub_pass_extra') && is_array($rowCpe)) {
+                foreach (cpe_sub_pass_extra($rowCpe) as $extra) {
+                    if ($extra !== '' && !in_array($extra, $passes, true)) {
+                        $passes[] = $extra;
+                    }
+                }
+            }
+            if (function_exists('cpe_agency_pass_list')) {
+                foreach (cpe_agency_pass_list($pdo, $subTid) as $agencyPass) {
+                    if ($agencyPass !== '' && !in_array($agencyPass, $passes, true)) {
+                        $passes[] = $agencyPass;
+                    }
+                }
+                if ($subTid !== $tid) {
+                    foreach (cpe_agency_pass_list($pdo, $tid) as $agencyPass) {
+                        if ($agencyPass !== '' && !in_array($agencyPass, $passes, true)) {
+                            $passes[] = $agencyPass;
+                        }
+                    }
+                }
+            }
+            $tryUser = $cpeUser;
+            if (function_exists('cpe_agency_creds')) {
+                list($tryUser) = cpe_agency_creds($pdo, $subTid);
+            }
+            $ccq = devices_cpe_read_ccq($ip, $tryUser, $passes);
+            if ($ccq !== null) {
+                break;
+            }
+        }
+        if ($ccq !== null) {
+            $stations[$i]['ccq'] = $ccq;
+            devices_ccq_cache_set($tid, $mac, true, $ccq);
+        } else {
+            devices_ccq_cache_set($tid, $mac, false, null);
+        }
+    }
+}
+
 function devices_sync_clients($pdo, $device, $stations)
 {
     if (!$pdo || !is_array($device) || empty($device['id'])) {
@@ -3317,8 +3956,15 @@ function devices_sync_clients($pdo, $device, $stations)
         }
         $seen[] = $mac;
         $up = '';
+        $upSec = null;
         if (isset($s['uptime']) && $s['uptime'] !== null && $s['uptime'] !== '') {
-            $up = is_numeric($s['uptime']) ? devices_fmt_dur((int) $s['uptime']) : (string) $s['uptime'];
+            if (is_numeric($s['uptime'])) {
+                $upSec = (int) $s['uptime'];
+                $up = devices_fmt_dur($upSec);
+            } else {
+                $up = (string) $s['uptime'];
+                $upSec = devices_uptime_seconds($up);
+            }
         }
         $name = isset($s['name']) ? trim((string) $s['name']) : '';
         try {
@@ -3326,17 +3972,20 @@ function devices_sync_clients($pdo, $device, $stations)
             $rxR = isset($s['rx_rate']) ? devices_rate_txt($s['rx_rate']) : '';
             $pdo->prepare(
                 'INSERT INTO network_device_clients
-                    (tenant_id, device_id, mac, sta_name, signal_dbm, ccq, sinr, tx_rate, rx_rate, uptime_txt, online, last_seen_at)
+                    (tenant_id, device_id, mac, sta_name, signal_dbm, signal_remote_dbm, ccq, sinr, latency_ms, tx_rate, rx_rate, uptime_txt, uptime_sec, online, last_seen_at)
                  VALUES
-                    (:t, :d, :m, :n, :sig, :ccq, :sinr, :tx, :rx, :up, 1, :seen)
+                    (:t, :d, :m, :n, :sig, :sigr, :ccq, :sinr, :lat, :tx, :rx, :up, :ups, 1, :seen)
                  ON DUPLICATE KEY UPDATE
                     sta_name = IF(VALUES(sta_name) = "", sta_name, VALUES(sta_name)),
                     signal_dbm = VALUES(signal_dbm),
-                    ccq = VALUES(ccq),
+                    signal_remote_dbm = VALUES(signal_remote_dbm),
+                    ccq = IF(VALUES(ccq) IS NULL, ccq, VALUES(ccq)),
                     sinr = VALUES(sinr),
+                    latency_ms = IF(VALUES(latency_ms) IS NULL, latency_ms, VALUES(latency_ms)),
                     tx_rate = IF(VALUES(tx_rate) = "", tx_rate, VALUES(tx_rate)),
                     rx_rate = IF(VALUES(rx_rate) = "", rx_rate, VALUES(rx_rate)),
                     uptime_txt = VALUES(uptime_txt),
+                    uptime_sec = VALUES(uptime_sec),
                     online = 1,
                     last_seen_at = VALUES(last_seen_at)'
             )->execute(array(
@@ -3345,11 +3994,14 @@ function devices_sync_clients($pdo, $device, $stations)
                 ':m' => $mac,
                 ':n' => $name,
                 ':sig' => isset($s['signal']) && $s['signal'] !== null && $s['signal'] !== '' ? $s['signal'] : null,
+                ':sigr' => isset($s['signal_remote']) && $s['signal_remote'] !== null && $s['signal_remote'] !== '' ? $s['signal_remote'] : null,
                 ':ccq' => isset($s['ccq']) && $s['ccq'] !== null && $s['ccq'] !== '' ? $s['ccq'] : null,
                 ':sinr' => isset($s['sinr']) && $s['sinr'] !== null && $s['sinr'] !== '' ? $s['sinr'] : null,
+                ':lat' => isset($s['latency']) && $s['latency'] !== null && $s['latency'] !== '' ? $s['latency'] : null,
                 ':tx' => $txR,
                 ':rx' => $rxR,
                 ':up' => $up,
+                ':ups' => $upSec,
                 ':seen' => $now,
             ));
         } catch (Exception $e) {
@@ -3372,6 +4024,95 @@ function devices_sync_clients($pdo, $device, $stations)
         }
     } catch (Exception $e) {
     }
+}
+
+function devices_tree_clients($pdo, $deviceId)
+{
+    $rows = devices_clients_for($pdo, $deviceId, false);
+    $online = array();
+    $recent = array();
+    $now = time();
+    foreach ($rows as $r) {
+        if (!empty($r['online'])) {
+            $online[] = $r;
+            continue;
+        }
+        $seen = !empty($r['last_seen_at']) ? strtotime((string) $r['last_seen_at']) : 0;
+        if ($seen && ($now - $seen) <= 900) {
+            $recent[] = $r;
+        }
+    }
+    return $online ? $online : $recent;
+}
+
+function devices_tree_client_view($row, $sub, $no)
+{
+    $user = '';
+    $who = isset($row['sta_name']) ? trim((string) $row['sta_name']) : '';
+    if (is_array($sub)) {
+        $user = isset($sub['username']) ? (string) $sub['username'] : '';
+        if ($who === '') {
+            $who = trim((string) (isset($sub['display_name']) ? $sub['display_name'] : ''));
+        }
+        if ($who === '') {
+            $who = $user;
+        }
+    }
+    if ($who === '') {
+        $who = isset($row['mac']) && $row['mac'] !== '' ? (string) $row['mac'] : '—';
+    }
+    $upRaw = '';
+    if (isset($row['uptime_sec']) && $row['uptime_sec'] !== null && $row['uptime_sec'] !== '') {
+        $upRaw = $row['uptime_sec'];
+    } elseif (isset($row['uptime_txt'])) {
+        $upRaw = $row['uptime_txt'];
+    }
+    $ccq = '—';
+    if (isset($row['ccq']) && $row['ccq'] !== null && $row['ccq'] !== '' && is_numeric($row['ccq'])) {
+        $ccqN = (float) $row['ccq'];
+        $ccq = ($ccqN == (int) $ccqN) ? (string) ((int) $ccqN) : (string) round($ccqN, 1);
+    }
+    $lat = '—';
+    $latTone = '';
+    if (isset($row['latency_ms']) && $row['latency_ms'] !== null && $row['latency_ms'] !== '' && is_numeric($row['latency_ms'])) {
+        $latN = (float) $row['latency_ms'];
+        $lat = ($latN == (int) $latN) ? (string) ((int) $latN) : (string) round($latN, 1);
+        $latTone = devices_latency_tone($latN);
+    }
+    return array(
+        'no' => (int) $no,
+        'name' => $who,
+        'user' => $user,
+        'mac' => isset($row['mac']) ? (string) $row['mac'] : '',
+        'ip' => (is_array($sub) && !empty($sub['framed_ip'])) ? (string) $sub['framed_ip'] : '',
+        'signal' => devices_signal_pair(
+            isset($row['signal_dbm']) ? $row['signal_dbm'] : null,
+            isset($row['signal_remote_dbm']) ? $row['signal_remote_dbm'] : null
+        ),
+        'signal_n' => (isset($row['signal_dbm']) && $row['signal_dbm'] !== null && $row['signal_dbm'] !== '' && is_numeric($row['signal_dbm'])) ? (float) $row['signal_dbm'] : null,
+        'signal_r' => (isset($row['signal_remote_dbm']) && $row['signal_remote_dbm'] !== null && $row['signal_remote_dbm'] !== '' && is_numeric($row['signal_remote_dbm'])) ? (float) $row['signal_remote_dbm'] : null,
+        'ccq' => $ccq,
+        'latency' => $lat,
+        'latency_tone' => $latTone,
+        'uptime' => devices_uptime_clock($upRaw),
+        'rates' => devices_rate_m(isset($row['tx_rate']) ? $row['tx_rate'] : '') . ' / ' . devices_rate_m(isset($row['rx_rate']) ? $row['rx_rate'] : ''),
+        'online' => !empty($row['online']) ? 1 : 0,
+    );
+}
+
+function devices_tree_image_key($type, $role, $model, $identity, $name)
+{
+    $hay = strtolower(trim((string) $model . ' ' . (string) $identity . ' ' . (string) $name));
+    if ((string) $type === 'mimosa' || (string) $role === 'link') {
+        return 'mimosa';
+    }
+    if ((string) $type === 'mikrotik') {
+        return 'mikrotik';
+    }
+    if (strpos($hay, 'powerbeam') !== false || strpos($hay, 'litebeam') !== false || strpos($hay, 'nanobeam') !== false) {
+        return 'powerbeam';
+    }
+    return 'sector';
 }
 
 function devices_clients_for($pdo, $deviceId, $onlyOnline = false)
@@ -3421,10 +4162,19 @@ function devices_client_search($pdo, $q)
     }
 }
 
-function devices_poll($pdo, $device)
+function devices_poll($pdo, $device, $force = false)
 {
     if (!is_array($device) || empty($device['id'])) {
         return array(false, 'missing');
+    }
+    $force = !empty($force);
+    $polledAt = !empty($device['polled_at']) ? strtotime((string) $device['polled_at']) : 0;
+    if (!$force && $polledAt && (time() - $polledAt) < 45) {
+        return devices_poll_cached_result($device);
+    }
+    $lock = devices_poll_lock_handle((int) $device['id']);
+    if ($lock === false) {
+        return devices_poll_cached_result($device);
     }
     $ip = trim((string) $device['mgmt_ip']);
     $pingMs = devices_ping_ms($ip);
@@ -3472,6 +4222,9 @@ function devices_poll($pdo, $device)
         }
     }
     $best = devices_suggest_best_freq($poll);
+    if (!empty($poll['ok']) && !empty($poll['stations']) && is_array($poll['stations'])) {
+        devices_fill_missing_ccq($pdo, $device, $poll['stations']);
+    }
     $stations = array();
     if (!empty($poll['stations']) && is_array($poll['stations'])) {
         $stations = devices_normalize_stations($poll['stations']);
@@ -3542,6 +4295,7 @@ function devices_poll($pdo, $device)
     if (!empty($poll['via'])) {
         $meta['via'] = (string) $poll['via'];
     }
+    devices_poll_unlock($lock);
     return array(true, $status, $meta);
 }
 

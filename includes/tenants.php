@@ -78,6 +78,8 @@ function ensure_tenants_schema($pdo, $config = null)
     }
 
     tenants_ensure_column($pdo, 'admin_users', 'tenant_id', 'INT UNSIGNED NOT NULL DEFAULT 1');
+    tenants_ensure_column($pdo, 'admin_users', 'last_login_ip', 'VARCHAR(45) NULL DEFAULT NULL');
+    tenants_ensure_column($pdo, 'admin_users', 'last_login_at', 'DATETIME NULL DEFAULT NULL');
     tenants_ensure_column($pdo, 'subscribers', 'tenant_id', 'INT UNSIGNED NOT NULL DEFAULT 1');
     try {
         $pdo->exec('UPDATE admin_users SET tenant_id = 1 WHERE tenant_id IS NULL OR tenant_id = 0');

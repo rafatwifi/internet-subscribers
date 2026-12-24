@@ -25,6 +25,25 @@ if (isset($_GET['tenant_id'])) {
     $tidOpen = max(1, (int) $_GET['tenant_id']);
 }
 list($user, $pass) = cpe_agency_creds(isset($pdo) ? $pdo : null, $tidOpen, isset($config) ? $config : null);
+$openUser = isset($_GET['u']) ? trim((string) $_GET['u']) : '';
+$openRow = array();
+if ($openUser !== '' && isset($pdo) && function_exists('cpe_check_get')) {
+    $openRow = cpe_check_get($pdo, $tidOpen, $openUser);
+    if (!empty($openRow['user_custom'])) {
+        $user = trim((string) $openRow['user_custom']);
+    }
+}
+$passList = function_exists('cpe_open_passwords')
+    ? cpe_open_passwords(isset($pdo) ? $pdo : null, $tidOpen, $openRow, isset($config) ? $config : null)
+    : (function_exists('cpe_agency_pass_list')
+        ? cpe_agency_pass_list(isset($pdo) ? $pdo : null, $tidOpen, isset($config) ? $config : null)
+        : array($pass));
+if (!$passList) {
+    $passList = array($pass);
+}
+if (!empty($passList[0])) {
+    $pass = (string) $passList[0];
+}
 $preferHttps = !isset($config['cpe_use_https']) || !empty($config['cpe_use_https']);
 $isEn = (isset($lang) && $lang === 'en');
 
@@ -33,36 +52,39 @@ $ticket = '';
 $ticketScheme = $preferHttps ? 'https' : 'http';
 if (function_exists('curl_init')) {
     $schemes = $preferHttps ? array('https', 'http') : array('http', 'https');
-    foreach ($schemes as $sch) {
-        $ch = curl_init();
-        if ($ch === false) {
-            break;
-        }
-        curl_setopt_array($ch, array(
-            CURLOPT_URL => $sch . '://' . $ip . '/api/auth',
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_FOLLOWLOCATION => true,
-            CURLOPT_CONNECTTIMEOUT => 1,
-            CURLOPT_TIMEOUT => 2,
-            CURLOPT_SSL_VERIFYPEER => false,
-            CURLOPT_SSL_VERIFYHOST => 0,
-            CURLOPT_POST => true,
-            CURLOPT_POSTFIELDS => http_build_query(array('username' => $user, 'password' => $pass)),
-            CURLOPT_HTTPHEADER => array('Expect:'),
-            CURLOPT_USERAGENT => 'Mozilla/5.0 WiFiNetSales-CPE/2.0',
-        ));
-        $body = curl_exec($ch);
-        curl_close($ch);
-        if (is_string($body) && preg_match('/([a-f0-9]{32})/i', $body, $m)) {
-            if (preg_match('/ticketid["\']?\s*[:=]\s*["\']?([a-f0-9]{32})/i', $body, $m2)) {
-                $ticket = $m2[1];
-            } elseif (preg_match('/"ticket"\s*:\s*"([a-f0-9]{32})"/i', $body, $m3)) {
-                $ticket = $m3[1];
+    foreach ($passList as $tryPass) {
+        foreach ($schemes as $sch) {
+            $ch = curl_init();
+            if ($ch === false) {
+                break 2;
             }
-        }
-        if ($ticket !== '') {
-            $ticketScheme = $sch;
-            break;
+            curl_setopt_array($ch, array(
+                CURLOPT_URL => $sch . '://' . $ip . '/api/auth',
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_FOLLOWLOCATION => true,
+                CURLOPT_CONNECTTIMEOUT => 1,
+                CURLOPT_TIMEOUT => 2,
+                CURLOPT_SSL_VERIFYPEER => false,
+                CURLOPT_SSL_VERIFYHOST => 0,
+                CURLOPT_POST => true,
+                CURLOPT_POSTFIELDS => http_build_query(array('username' => $user, 'password' => $tryPass)),
+                CURLOPT_HTTPHEADER => array('Expect:'),
+                CURLOPT_USERAGENT => 'Mozilla/5.0 WiFiNetSales-CPE/2.0',
+            ));
+            $body = curl_exec($ch);
+            curl_close($ch);
+            if (is_string($body) && preg_match('/([a-f0-9]{32})/i', $body, $m)) {
+                if (preg_match('/ticketid["\']?\s*[:=]\s*["\']?([a-f0-9]{32})/i', $body, $m2)) {
+                    $ticket = $m2[1];
+                } elseif (preg_match('/"ticket"\s*:\s*"([a-f0-9]{32})"/i', $body, $m3)) {
+                    $ticket = $m3[1];
+                }
+            }
+            if ($ticket !== '') {
+                $pass = $tryPass;
+                $ticketScheme = $sch;
+                break 2;
+            }
         }
     }
 }
@@ -100,6 +122,7 @@ small{opacity:.7}
   var ip = <?php echo json_encode($ip); ?>;
   var user = <?php echo json_encode($user); ?>;
   var pass = <?php echo json_encode($pass); ?>;
+  var passList = <?php echo json_encode(array_values($passList)); ?>;
   var preferHttps = <?php echo $preferHttps ? 'true' : 'false'; ?>;
   var schemes = preferHttps ? ['https', 'http'] : ['http', 'https'];
   var msg = document.getElementById('msg');
@@ -191,8 +214,12 @@ small{opacity:.7}
   }
 
   (async function () {
-    for (var i = 0; i < schemes.length; i++) {
-      if (await tryFetchAuth(schemes[i])) return;
+    var tries = (passList && passList.length) ? passList : [pass];
+    for (var p = 0; p < tries.length; p++) {
+      pass = tries[p];
+      for (var i = 0; i < schemes.length; i++) {
+        if (await tryFetchAuth(schemes[i])) return;
+      }
     }
     if (msg) msg.textContent = <?php echo json_encode($isEn ? 'Signing in…' : 'تسجيل الدخول للجهاز…'); ?>;
     // من blob حتى لا يمنع المتصفح POST من صفحة HTTPS إلى جهاز HTTP

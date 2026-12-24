@@ -40,6 +40,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 trim((string) post('cpe_http_user', 'ubnt')),
                 (string) post('cpe_http_pass', '')
             );
+        if ($okSave && function_exists('cpe_agency_pass_extra_save')) {
+            $extraSave = isset($_POST['cpe_http_pass_extra']) && is_array($_POST['cpe_http_pass_extra'])
+                ? $_POST['cpe_http_pass_extra'] : array();
+            cpe_agency_pass_extra_save($pdo, $tidSave, $extraSave);
+        }
         if (post('ajax') === '1') {
             header('Content-Type: application/json; charset=utf-8');
             echo json_encode(array('ok' => (bool) $okSave));
@@ -523,6 +528,21 @@ td.cpe-ip, th.cpe-ip {
                         <input class="ltr" name="cpe_http_user" value="<?php echo e($cpeUser); ?>" autocomplete="off">
                         <label><?php echo e($isEn ? 'Shared password' : 'الباسورد الموحّد'); ?></label>
                         <input class="ltr" name="cpe_http_pass" type="text" value="<?php echo e($cpePass); ?>" autocomplete="off">
+                        <div id="cpeExtraPassBox">
+                            <?php
+                            $cpeExtra = function_exists('cpe_agency_pass_extra')
+                                ? cpe_agency_pass_extra($pdo, function_exists('current_tenant_id') ? (int) current_tenant_id() : 1)
+                                : array();
+                            if (!$cpeExtra) {
+                                $cpeExtra = array('');
+                            }
+                            foreach ($cpeExtra as $cpeExtraOne):
+                            ?>
+                            <label><?php echo e($isEn ? 'Another password' : 'باسورد ثاني'); ?></label>
+                            <input class="ltr" name="cpe_http_pass_extra[]" type="text" value="<?php echo e($cpeExtraOne); ?>" autocomplete="off">
+                            <?php endforeach; ?>
+                        </div>
+                        <button class="btn ghost sm" type="button" id="cpeAddPass">+</button>
                         <button class="btn sm" type="submit"><?php echo e(t('save')); ?></button>
                     </form>
                 </div>
@@ -755,6 +775,22 @@ td.cpe-ip, th.cpe-ip {
           }
         })
         .catch(function () {});
+    });
+  }
+  var cpeAddPass = document.getElementById('cpeAddPass');
+  var cpeExtraBox = document.getElementById('cpeExtraPassBox');
+  if (cpeAddPass && cpeExtraBox) {
+    cpeAddPass.addEventListener('click', function () {
+      var lab = document.createElement('label');
+      lab.textContent = <?php echo json_encode($isEn ? 'Another password' : 'باسورد ثاني'); ?>;
+      var inp = document.createElement('input');
+      inp.className = 'ltr';
+      inp.name = 'cpe_http_pass_extra[]';
+      inp.type = 'text';
+      inp.autocomplete = 'off';
+      cpeExtraBox.appendChild(lab);
+      cpeExtraBox.appendChild(inp);
+      inp.focus();
     });
   }
 

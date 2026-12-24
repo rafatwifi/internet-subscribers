@@ -93,6 +93,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && empty($_POST['setup_wizard'])) {
         }
         $cpeTid = !empty($me['tenant_id']) ? (int) $me['tenant_id'] : 1;
         $okTower = function_exists('cpe_agency_creds_save') && cpe_agency_creds_save($pdo, $cpeTid, $cpeUser, $cpePass);
+        if ($okTower && function_exists('cpe_agency_pass_extra_save')) {
+            $extraSave = isset($_POST['cpe_pass_extra']) && is_array($_POST['cpe_pass_extra']) ? $_POST['cpe_pass_extra'] : array();
+            cpe_agency_pass_extra_save($pdo, $cpeTid, $extraSave);
+        }
         flash($okTower ? 'success' : 'error', $okTower
             ? ($lang === 'en' ? 'Tower login saved' : 'تم حفظ يوزر وباسورد البرج')
             : ($lang === 'en' ? 'Save failed' : 'فشل الحفظ'));
@@ -105,12 +109,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && empty($_POST['setup_wizard'])) {
 $role = normalize_admin_role(isset($row['role']) ? $row['role'] : $me['role']);
 $cpeUserNow = 'ubnt';
 $cpePassNow = '';
+$cpeExtraNow = array();
 $cpeFileView = __DIR__ . '/../includes/cpe_check.php';
 if (is_file($cpeFileView)) {
     require_once $cpeFileView;
     $cpeTidView = !empty($me['tenant_id']) ? (int) $me['tenant_id'] : 1;
     if (function_exists('cpe_agency_creds')) {
         list($cpeUserNow, $cpePassNow) = cpe_agency_creds($pdo, $cpeTidView, isset($config) ? $config : null);
+    }
+    if (function_exists('cpe_agency_pass_extra')) {
+        $cpeExtraNow = cpe_agency_pass_extra($pdo, $cpeTidView);
     }
 }
 $waveOuter = '';
@@ -297,7 +305,19 @@ $infoBlank = '******';
             <input class="ltr" name="cpe_user" value="<?php echo e($cpeUserNow); ?>" autocomplete="off">
             <label><?php echo e($lang === 'en' ? 'Password' : 'الباسورد'); ?></label>
             <input class="ltr" name="cpe_pass" value="<?php echo e($cpePassNow); ?>" autocomplete="off">
+            <div id="meTowerExtra">
+                <?php
+                if (!$cpeExtraNow) {
+                    $cpeExtraNow = array('');
+                }
+                foreach ($cpeExtraNow as $cpeExtraOne):
+                ?>
+                <label><?php echo e($lang === 'en' ? 'Another password' : 'باسورد ثاني'); ?></label>
+                <input class="ltr" name="cpe_pass_extra[]" value="<?php echo e($cpeExtraOne); ?>" autocomplete="off">
+                <?php endforeach; ?>
+            </div>
             <div class="me-actions">
+                <button class="btn ghost" type="button" id="meTowerAddPass">+</button>
                 <button class="btn" type="submit"><?php echo e($lang === 'en' ? 'Save tower login' : 'حفظ باسورد البرج'); ?></button>
             </div>
         </form>
@@ -338,6 +358,21 @@ $infoBlank = '******';
   if (file && name) {
     file.addEventListener('change', function () {
       name.textContent = (file.files && file.files[0]) ? file.files[0].name : '';
+    });
+  }
+  var addPass = document.getElementById('meTowerAddPass');
+  var extraBox = document.getElementById('meTowerExtra');
+  if (addPass && extraBox) {
+    addPass.addEventListener('click', function () {
+      var lab = document.createElement('label');
+      lab.textContent = <?php echo json_encode($lang === 'en' ? 'Another password' : 'باسورد ثاني'); ?>;
+      var inp = document.createElement('input');
+      inp.className = 'ltr';
+      inp.name = 'cpe_pass_extra[]';
+      inp.autocomplete = 'off';
+      extraBox.appendChild(lab);
+      extraBox.appendChild(inp);
+      inp.focus();
     });
   }
   var btn = document.getElementById('mePassBtn');

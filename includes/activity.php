@@ -78,6 +78,7 @@ function activity_request_ip()
     if (!empty($_SERVER['REMOTE_ADDR'])) {
         $candidates[] = (string) $_SERVER['REMOTE_ADDR'];
     }
+    $fallback = '';
     foreach ($candidates as $ip) {
         $ip = trim((string) $ip);
         if ($ip === '') {
@@ -90,11 +91,51 @@ function activity_request_ip()
                 $ip = $bits[0];
             }
         }
-        if (filter_var($ip, FILTER_VALIDATE_IP)) {
+        if (!filter_var($ip, FILTER_VALIDATE_IP)) {
+            continue;
+        }
+        if ($fallback === '') {
+            $fallback = $ip;
+        }
+        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
             return $ip;
         }
     }
-    return '';
+    return $fallback;
+}
+
+function activity_ip_is_public($ip)
+{
+    $ip = trim((string) $ip);
+    return $ip !== '' && (bool) filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE);
+}
+
+function admin_store_login_ip($pdo, $userId)
+{
+    $userId = (int) $userId;
+    if (!$pdo || $userId <= 0 || !function_exists('tenants_ensure_column')) {
+        return;
+    }
+    $ip = activity_request_ip();
+    if ($ip === '' || !filter_var($ip, FILTER_VALIDATE_IP)) {
+        return;
+    }
+    try {
+        tenants_ensure_column($pdo, 'admin_users', 'last_login_ip', 'VARCHAR(45) NULL DEFAULT NULL');
+        tenants_ensure_column($pdo, 'admin_users', 'last_login_at', 'DATETIME NULL DEFAULT NULL');
+        $prev = '';
+        $st = $pdo->prepare('SELECT last_login_ip FROM admin_users WHERE id = :id LIMIT 1');
+        $st->execute(array(':id' => $userId));
+        $prev = trim((string) $st->fetchColumn());
+        if ($prev !== '' && activity_ip_is_public($prev) && !activity_ip_is_public($ip)) {
+            $pdo->prepare('UPDATE admin_users SET last_login_at = NOW() WHERE id = :id')
+                ->execute(array(':id' => $userId));
+            return;
+        }
+        $pdo->prepare('UPDATE admin_users SET last_login_ip = :ip, last_login_at = NOW() WHERE id = :id')
+            ->execute(array(':ip' => $ip, ':id' => $userId));
+    } catch (Exception $e) {
+    }
 }
 
 /**

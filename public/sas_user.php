@@ -9,6 +9,12 @@ require_perm('subscribers');
 $isNew = isset($_GET['new']) && (string) $_GET['new'] === '1';
 $username = isset($_GET['u']) ? trim((string) $_GET['u']) : '';
 $isEn = ($lang === 'en');
+$suBack = 'sas.php';
+if (isset($_GET['back']) && function_exists('portal_safe_back_url')) {
+    $suBack = portal_safe_back_url($_GET['back'], 'sas.php');
+} elseif (!empty($_SERVER['HTTP_REFERER']) && function_exists('portal_safe_back_url')) {
+    $suBack = portal_safe_back_url($_SERVER['HTTP_REFERER'], 'sas.php');
+}
 
 if (isset($_GET['ajax']) && (string) $_GET['ajax'] === 'check_phone') {
     header('Content-Type: application/json; charset=utf-8');
@@ -75,14 +81,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($cpeTidSave <= 0) {
             $cpeTidSave = 1;
         }
+        $extraSave = isset($_POST['cpe_pass_extra']) && is_array($_POST['cpe_pass_extra']) ? $_POST['cpe_pass_extra'] : array();
         $okCpe = cpe_check_save_setup(
             $pdo,
             $cpeTidSave,
             $username,
             post('cpe_kind', 'ubnt'),
             post('cpe_pass', ''),
-            post('cpe_user', '')
+            post('cpe_user', ''),
+            $extraSave
         );
+        if ($okCpe && function_exists('cpe_check_named')) {
+            cpe_check_named($pdo, $config, $username, $cpeTidSave);
+        }
         flash($okCpe ? 'success' : 'error', $okCpe ? ($isEn ? 'Saved' : 'تم الحفظ') : ($isEn ? 'Save failed' : 'فشل الحفظ'));
         redirect(sas_user_url($username));
     }
@@ -486,7 +497,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             if (function_exists('cpe_check_save_setup')) {
                 $linkKind = function_exists('cpe_check_kind') ? cpe_check_kind(post('link_kind', 'ubnt')) : 'ubnt';
-                cpe_check_save_setup($pdo, $madeTid, $made, $linkKind, (string) post('cpe_pass', ''), (string) post('cpe_user', ''));
+                $extraNew = isset($_POST['cpe_pass_extra']) && is_array($_POST['cpe_pass_extra']) ? $_POST['cpe_pass_extra'] : array();
+                cpe_check_save_setup($pdo, $madeTid, $made, $linkKind, (string) post('cpe_pass', ''), (string) post('cpe_user', ''), $extraNew);
             }
             if (function_exists('rental_system_is_on') && rental_system_is_on()
                 && post('rental_on') === '1' && function_exists('sas_save_user_rental')
@@ -825,10 +837,7 @@ if ($ipShow === '' && $username !== '' && isset($pdo)) {
 }
 $ipUrl = '';
 if ($ipShow !== '') {
-    $ipUrl = function_exists('sas_cpe_login_url') ? sas_cpe_login_url($ipShow) : '';
-    if ($ipUrl === '') {
-        $ipUrl = 'http://' . $ipShow . '/';
-    }
+    $ipUrl = 'cpe_open.php?ip=' . rawurlencode($ipShow) . '&u=' . rawurlencode($username);
 }
 $macShow = isset($cache['mac_address']) ? trim((string) $cache['mac_address']) : '';
 $phoneShow = function_exists('format_phone_display') ? format_phone_display($phone) : $phone;
@@ -1632,7 +1641,7 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
         <?php if (!$isNew): ?>
         <button type="button" class="su-back" id="idPrintOpen"><?php echo e($isEn ? 'Print card' : 'طباعة الهوية'); ?></button>
         <?php endif; ?>
-        <a class="su-back" href="sas.php"><?php echo e($isEn ? 'Back' : 'رجوع'); ?></a>
+        <a class="su-back" id="suBackBtn" href="<?php echo e($suBack); ?>"><?php echo e($isEn ? 'Back' : 'رجوع'); ?></a>
     </div>
 </div>
 <?php if (!$isNew): ?>
@@ -1998,6 +2007,10 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
     $cpeKind = cpe_check_kind(isset($cpeRow['kind']) ? $cpeRow['kind'] : 'ubnt');
     $cpeUser = isset($cpeRow['user_custom']) ? (string) $cpeRow['user_custom'] : '';
     $cpePass = isset($cpeRow['pass_custom']) ? (string) $cpeRow['pass_custom'] : '';
+    $cpeExtra = function_exists('cpe_sub_pass_extra') ? cpe_sub_pass_extra($cpeRow) : array();
+    if (!$cpeExtra) {
+        $cpeExtra = array('');
+    }
     $cpeEth = isset($cpeRow['eth_mbps']) ? (int) $cpeRow['eth_mbps'] : 0;
     $cpeHad10 = $cpeRow && !empty($cpeRow['eth_had_10']);
     $cpeChecked = $cpeRow && !empty($cpeRow['last_check_at']);
@@ -2028,8 +2041,7 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
     <?php if ($cpeEthTxt !== ''): ?>
     <p class="meta" style="margin:0 0 8px"><?php echo e($isEn ? 'Ethernet' : 'سرعة الإيثرنت'); ?>: <b style="color:<?php echo e($cpeEthColor); ?>"><?php echo e($cpeEthTxt); ?></b></p>
     <?php endif; ?>
-    <?php if ($cpeChecked && !$cpeOk): ?>
-    <form method="post" id="cpeFixForm" hidden>
+    <form method="post" id="cpeFixForm">
         <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
         <input type="hidden" name="action" value="cpe_save">
         <div class="sas-grid">
@@ -2049,10 +2061,34 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
                 <label><?php echo e($isEn ? 'Password' : 'الباسورد'); ?></label>
                 <input class="ltr" name="cpe_pass" value="<?php echo e($cpePass); ?>" placeholder="<?php echo e($isEn ? 'Empty = agency password' : 'فارغ = باسورد الوكالة'); ?>" autocomplete="off">
             </div>
+            <div id="cpeProfExtraBox">
+                <?php foreach ($cpeExtra as $cpeExtraOne): ?>
+                <div>
+                    <label><?php echo e($isEn ? 'Another password' : 'باسورد ثاني'); ?></label>
+                    <input class="ltr" name="cpe_pass_extra[]" value="<?php echo e($cpeExtraOne); ?>" autocomplete="off">
+                </div>
+                <?php endforeach; ?>
+            </div>
+            <div>
+                <button class="btn ghost sm" type="button" id="cpeProfAddPass">+</button>
+            </div>
         </div>
         <button class="btn sm" type="submit" style="margin-top:10px"><?php echo e(t('save')); ?></button>
     </form>
-    <?php endif; ?>
+    <script>
+    (function () {
+      var btn = document.getElementById('cpeProfAddPass');
+      var box = document.getElementById('cpeProfExtraBox');
+      if (!btn || !box) return;
+      btn.addEventListener('click', function () {
+        var wrap = document.createElement('div');
+        wrap.innerHTML = '<label><?php echo e($isEn ? 'Another password' : 'باسورد ثاني'); ?></label><input class="ltr" name="cpe_pass_extra[]" value="" autocomplete="off">';
+        box.appendChild(wrap);
+        var inp = wrap.querySelector('input');
+        if (inp) inp.focus();
+      });
+    })();
+    </script>
 </section>
 <?php endif; ?>
 <?php if ($isNew):
@@ -2173,6 +2209,11 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
             <input class="ltr" name="cpe_user" value="<?php echo e($wizCpeUser); ?>" autocomplete="off" dir="ltr">
             <label style="display:block;margin-top:10px"><?php echo e($isEn ? 'Password' : 'الباسورد'); ?></label>
             <input class="ltr" name="cpe_pass" value="<?php echo e($wizCpePass); ?>" autocomplete="off" dir="ltr">
+            <div id="cpeWizExtraBox">
+                <label style="display:block;margin-top:10px"><?php echo e($isEn ? 'Another password' : 'باسورد ثاني'); ?></label>
+                <input class="ltr" name="cpe_pass_extra[]" value="" autocomplete="off" dir="ltr">
+            </div>
+            <button type="button" class="btn ghost sm" id="cpeWizAddPass" style="margin-top:8px">+</button>
         </section>
         <div class="su-wiz-nav">
             <button type="button" class="btn ghost" id="suWizPrev" hidden><?php echo e($isEn ? 'Back' : 'رجوع'); ?></button>
@@ -2185,6 +2226,24 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
 (function () {
   var form = document.getElementById('suNewForm');
   if (!form) return;
+  var wizAdd = document.getElementById('cpeWizAddPass');
+  var wizBox = document.getElementById('cpeWizExtraBox');
+  if (wizAdd && wizBox) {
+    wizAdd.addEventListener('click', function () {
+      var lab = document.createElement('label');
+      lab.style.display = 'block';
+      lab.style.marginTop = '10px';
+      lab.textContent = <?php echo json_encode($isEn ? 'Another password' : 'باسورد ثاني'); ?>;
+      var inp = document.createElement('input');
+      inp.className = 'ltr';
+      inp.name = 'cpe_pass_extra[]';
+      inp.autocomplete = 'off';
+      inp.dir = 'ltr';
+      wizBox.appendChild(lab);
+      wizBox.appendChild(inp);
+      inp.focus();
+    });
+  }
   var steps = Array.prototype.slice.call(form.querySelectorAll('.su-wiz-step'));
   var dotsBox = document.getElementById('suWizDots');
   var prev = document.getElementById('suWizPrev');
@@ -3121,6 +3180,16 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
         }
       });
   });
+})();
+</script>
+<script>
+(function () {
+  var btn = document.getElementById('suBackBtn');
+  if (!btn) return;
+  try {
+    var pack = JSON.parse(sessionStorage.getItem('suReturn_v1') || 'null');
+    if (pack && pack.url) btn.setAttribute('href', pack.url);
+  } catch (eBack) {}
 })();
 </script>
 <?php

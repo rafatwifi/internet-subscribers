@@ -6713,7 +6713,7 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
     var one = rows.length === 1 ? rows[0] : null;
     closeMenus();
     if (action === 'open' && one) {
-      window.location.href = 'sas_user.php?u=' + encodeURIComponent(one.id);
+      window.location.href = (window.sasUserHref ? window.sasUserHref(one.id) : ('sas_user.php?u=' + encodeURIComponent(one.id)));
       return;
     }
     if (action === 'profile' && one) {
@@ -8370,7 +8370,7 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
           releaseActivatedRow(actName);
           if (fromIdentity && fromIdentity.toLowerCase() === String(actName || '').toLowerCase()) {
             window.__sasActFromIdentity = '';
-            window.location.href = 'sas_user.php?u=' + encodeURIComponent(fromIdentity);
+            window.location.href = (window.sasUserHref ? window.sasUserHref(fromIdentity) : ('sas_user.php?u=' + encodeURIComponent(fromIdentity)));
             return;
           }
           var msg = alreadyPrinted
@@ -9788,7 +9788,7 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
           el.setAttribute('data-display', shown);
           if (field === 'username' && data.username) {
             el.setAttribute('data-id', data.username);
-            el.setAttribute('href', 'sas_user.php?u=' + encodeURIComponent(data.username));
+            el.setAttribute('href', window.sasUserHref ? window.sasUserHref(data.username) : ('sas_user.php?u=' + encodeURIComponent(data.username)));
             var tr = el.closest('tr');
             if (tr) tr.setAttribute('data-id', data.username);
           }

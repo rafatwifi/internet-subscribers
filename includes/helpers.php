@@ -249,6 +249,43 @@ function redirect($path)
     exit;
 }
 
+function portal_safe_back_url($raw, $fallback = 'sas.php')
+{
+    $raw = trim((string) $raw);
+    if ($raw === '') {
+        return $fallback;
+    }
+    if (preg_match('#^https?://#i', $raw)) {
+        $parts = parse_url($raw);
+        $host = isset($parts['host']) ? strtolower((string) $parts['host']) : '';
+        $here = isset($_SERVER['HTTP_HOST']) ? strtolower((string) $_SERVER['HTTP_HOST']) : '';
+        $here = preg_replace('/:\\d+$/', '', $here);
+        if ($host === '' || ($here !== '' && $host !== $here)) {
+            return $fallback;
+        }
+        $path = isset($parts['path']) ? (string) $parts['path'] : '';
+        $raw = basename($path);
+        if (!empty($parts['query'])) {
+            $raw .= '?' . $parts['query'];
+        }
+        if (!empty($parts['fragment'])) {
+            $raw .= '#' . $parts['fragment'];
+        }
+    }
+    $raw = ltrim($raw, '/');
+    if (strpos($raw, 'albawaba/') === 0) {
+        $raw = substr($raw, 9);
+    }
+    if (!preg_match('/^[A-Za-z0-9_\\-]+(?:\\.php)?(?:\\?[A-Za-z0-9_\\-\\.\\=&%:@+]*)?(?:#[A-Za-z0-9_\\-]+)?$/', $raw)) {
+        return $fallback;
+    }
+    $page = strtolower((string) preg_replace('/[\\?#].*$/', '', $raw));
+    if ($page === 'sas_user' || $page === 'sas_user.php' || $page === 'login' || $page === 'login.php' || $page === 'logout' || $page === 'logout.php') {
+        return $fallback;
+    }
+    return $raw;
+}
+
 /** يرد للمتصفح فوراً ويكمل الشغل حتى لو انسكر التلفون */
 function app_detach_client()
 {

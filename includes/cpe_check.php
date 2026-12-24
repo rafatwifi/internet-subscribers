@@ -37,6 +37,13 @@ function cpe_check_ensure($pdo)
     } catch (Exception $e) {
     }
     try {
+        $cols = $pdo->query('SHOW COLUMNS FROM subscriber_cpe LIKE "pass_extra"')->fetchAll();
+        if (!$cols) {
+            $pdo->exec('ALTER TABLE subscriber_cpe ADD COLUMN pass_extra TEXT NULL AFTER pass_custom');
+        }
+    } catch (Exception $e) {
+    }
+    try {
         $cols = $pdo->query('SHOW COLUMNS FROM subscriber_cpe LIKE "resolved_at"')->fetchAll();
         if (!$cols) {
             $pdo->exec('ALTER TABLE subscriber_cpe ADD COLUMN resolved_at DATETIME NULL DEFAULT NULL AFTER last_error');
@@ -128,6 +135,7 @@ function cpe_agency_creds_ensure($pdo)
     if (function_exists('tenants_ensure_column')) {
         tenants_ensure_column($pdo, 'tenants', 'cpe_http_user', 'VARCHAR(80) NOT NULL DEFAULT ""');
         tenants_ensure_column($pdo, 'tenants', 'cpe_http_pass', 'VARCHAR(120) NOT NULL DEFAULT ""');
+        tenants_ensure_column($pdo, 'tenants', 'cpe_http_pass_extra', 'TEXT NULL');
         tenants_ensure_column($pdo, 'tenants', 'cpe_watch_on', 'TINYINT(1) NOT NULL DEFAULT 0');
     } else {
         try {
@@ -275,6 +283,154 @@ function cpe_agency_creds_save($pdo, $tenantId, $user, $pass)
     }
 }
 
+function cpe_pass_extra_clean($list)
+{
+    $out = array();
+    if (!is_array($list)) {
+        return $out;
+    }
+    foreach ($list as $one) {
+        $one = trim((string) $one);
+        if ($one === '' || in_array($one, $out, true)) {
+            continue;
+        }
+        $out[] = $one;
+        if (count($out) >= 12) {
+            break;
+        }
+    }
+    return $out;
+}
+
+function cpe_agency_pass_extra($pdo, $tenantId)
+{
+    $tid = max(1, (int) $tenantId);
+    if (!$pdo) {
+        return array();
+    }
+    cpe_agency_creds_ensure($pdo);
+    try {
+        $st = $pdo->prepare('SELECT cpe_http_pass_extra FROM tenants WHERE id = :id LIMIT 1');
+        $st->execute(array(':id' => $tid));
+        $raw = (string) $st->fetchColumn();
+        $decoded = $raw !== '' ? json_decode($raw, true) : array();
+        return cpe_pass_extra_clean(is_array($decoded) ? $decoded : array());
+    } catch (Exception $e) {
+        return array();
+    }
+}
+
+function cpe_agency_pass_extra_save($pdo, $tenantId, $list)
+{
+    $tid = max(1, (int) $tenantId);
+    if (!$pdo || $tid <= 0) {
+        return false;
+    }
+    cpe_agency_creds_ensure($pdo);
+    $clean = cpe_pass_extra_clean($list);
+    try {
+        $st = $pdo->prepare('UPDATE tenants SET cpe_http_pass_extra = :x WHERE id = :id');
+        $st->execute(array(
+            ':x' => $clean ? json_encode(array_values($clean)) : null,
+            ':id' => $tid,
+        ));
+        return true;
+    } catch (Exception $e) {
+        return false;
+    }
+}
+
+function cpe_agency_pass_list($pdo, $tenantId, $config = null)
+{
+    list($user, $pass) = cpe_agency_creds($pdo, $tenantId, $config);
+    $list = array();
+    if ((string) $pass !== '') {
+        $list[] = (string) $pass;
+    }
+    foreach (cpe_agency_pass_extra($pdo, $tenantId) as $extra) {
+        if (!in_array($extra, $list, true)) {
+            $list[] = $extra;
+        }
+    }
+    return $list;
+}
+
+function cpe_login_passwords($pdo, $tenantId, $row, $config = null)
+{
+    $custom = isset($row['pass_custom']) ? (string) $row['pass_custom'] : '';
+    $loginOk = isset($row['login_ok']) ? (int) $row['login_ok'] : 0;
+    $hadCheck = !empty($row['last_check_at']);
+    if ($hadCheck && $loginOk === 1 && $custom !== '') {
+        return array($custom);
+    }
+    $list = array();
+    if ($custom !== '') {
+        $list[] = $custom;
+    }
+    foreach (cpe_sub_pass_extra($row) as $extra) {
+        if ($extra !== '' && !in_array($extra, $list, true)) {
+            $list[] = $extra;
+        }
+    }
+    foreach (cpe_agency_pass_list($pdo, $tenantId, $config) as $pass) {
+        if ($pass !== '' && !in_array($pass, $list, true)) {
+            $list[] = $pass;
+        }
+    }
+    return $list;
+}
+
+function cpe_sub_pass_extra($row)
+{
+    if (!is_array($row) || empty($row['pass_extra'])) {
+        return array();
+    }
+    $raw = $row['pass_extra'];
+    $decoded = is_array($raw) ? $raw : json_decode((string) $raw, true);
+    return cpe_pass_extra_clean(is_array($decoded) ? $decoded : array());
+}
+
+function cpe_open_passwords($pdo, $tenantId, $row, $config = null)
+{
+    $list = array();
+    $custom = is_array($row) && isset($row['pass_custom']) ? (string) $row['pass_custom'] : '';
+    if ($custom !== '') {
+        $list[] = $custom;
+    }
+    foreach (cpe_sub_pass_extra($row) as $extra) {
+        if ($extra !== '' && !in_array($extra, $list, true)) {
+            $list[] = $extra;
+        }
+    }
+    foreach (cpe_agency_pass_list($pdo, $tenantId, $config) as $pass) {
+        if ($pass !== '' && !in_array($pass, $list, true)) {
+            $list[] = $pass;
+        }
+    }
+    return $list;
+}
+
+function cpe_probe_passwords($kind, $ip, $user, $passwords)
+{
+    $last = array('ok' => false, 'error' => 'auth');
+    if (!is_array($passwords) || !$passwords) {
+        return $last;
+    }
+    foreach ($passwords as $pass) {
+        $probe = cpe_probe_kind($kind, $ip, $user, $pass);
+        if (!empty($probe['ok'])) {
+            $probe['pass'] = (string) $pass;
+            return $probe;
+        }
+        $last = $probe;
+        $err = isset($probe['error']) ? (string) $probe['error'] : '';
+        if ($err !== 'auth') {
+            return $probe;
+        }
+    }
+    return $last;
+}
+
 function cpe_scope_sql($alias = 'c')
 {
     $a = preg_replace('/[^a-zA-Z0-9_]/', '', (string) $alias);
@@ -343,7 +499,7 @@ function cpe_check_get($pdo, $tenantId, $username)
     }
 }
 
-function cpe_check_save_setup($pdo, $tenantId, $username, $kind, $passCustom, $userCustom = '')
+function cpe_check_save_setup($pdo, $tenantId, $username, $kind, $passCustom, $userCustom = '', $passExtra = null)
 {
     cpe_check_ensure($pdo);
     $username = trim((string) $username);
@@ -353,18 +509,38 @@ function cpe_check_save_setup($pdo, $tenantId, $username, $kind, $passCustom, $u
     $kind = cpe_check_kind($kind);
     $userCustom = trim((string) $userCustom);
     $passCustom = trim((string) $passCustom);
+    $extraJson = null;
+    if (is_array($passExtra)) {
+        $clean = cpe_pass_extra_clean($passExtra);
+        $extraJson = $clean ? json_encode(array_values($clean)) : null;
+    }
     try {
-        $pdo->prepare(
-            'INSERT INTO subscriber_cpe (tenant_id, username, kind, user_custom, pass_custom, updated_at)
-             VALUES (:t, :u, :k, :cu, :p, NOW())
-             ON DUPLICATE KEY UPDATE kind = VALUES(kind), user_custom = VALUES(user_custom), pass_custom = VALUES(pass_custom), updated_at = NOW()'
-        )->execute(array(
-            ':t' => (int) $tenantId,
-            ':u' => $username,
-            ':k' => $kind,
-            ':cu' => $userCustom,
-            ':p' => $passCustom,
-        ));
+        if (is_array($passExtra)) {
+            $pdo->prepare(
+                'INSERT INTO subscriber_cpe (tenant_id, username, kind, user_custom, pass_custom, pass_extra, updated_at)
+                 VALUES (:t, :u, :k, :cu, :p, :x, NOW())
+                 ON DUPLICATE KEY UPDATE kind = VALUES(kind), user_custom = VALUES(user_custom), pass_custom = VALUES(pass_custom), pass_extra = VALUES(pass_extra), updated_at = NOW()'
+            )->execute(array(
+                ':t' => (int) $tenantId,
+                ':u' => $username,
+                ':k' => $kind,
+                ':cu' => $userCustom,
+                ':p' => $passCustom,
+                ':x' => $extraJson,
+            ));
+        } else {
+            $pdo->prepare(
+                'INSERT INTO subscriber_cpe (tenant_id, username, kind, user_custom, pass_custom, updated_at)
+                 VALUES (:t, :u, :k, :cu, :p, NOW())
+                 ON DUPLICATE KEY UPDATE kind = VALUES(kind), user_custom = VALUES(user_custom), pass_custom = VALUES(pass_custom), updated_at = NOW()'
+            )->execute(array(
+                ':t' => (int) $tenantId,
+                ':u' => $username,
+                ':k' => $kind,
+                ':cu' => $userCustom,
+                ':p' => $passCustom,
+            ));
+        }
         return true;
     } catch (Exception $e) {
         return false;
@@ -1217,7 +1393,10 @@ function cpe_check_one($pdo, $config, $username, $ip, $onlineSince, $tenantId = 
         $row['tenant_id'] = $tid;
     }
     list($user, $pass, $kind) = cpe_check_credentials($config, $row, $pdo, $tid);
-    $probe = cpe_probe_kind($kind, $ip, $user, $pass);
+    $probe = cpe_probe_passwords($kind, $ip, $user, cpe_login_passwords($pdo, $tid, $row, $config));
+    if (!empty($probe['ok']) && !empty($probe['pass'])) {
+        $row['pass_custom'] = (string) $probe['pass'];
+    }
     $userUp = null;
     if ($onlineSince) {
         $ts = strtotime((string) $onlineSince);
@@ -1301,6 +1480,7 @@ function cpe_check_one($pdo, $config, $username, $ip, $onlineSince, $tenantId = 
                 (tenant_id, username, kind, user_custom, pass_custom, eth_mbps, eth_had_10, eth_session, dev_uptime, user_uptime, gap_sec, link_warn, uptime_warn, login_ok, last_error, resolved_at, fix_gap_sec, fix_ratio_bp, last_check_at, updated_at)
              VALUES (:t, :u, :k, :cu, :p, :eth, :h10, :sess, :du, :uu, :gap, :lw, :uw, :ok, :err, :ra, :fg, :rb, NOW(), NOW())
              ON DUPLICATE KEY UPDATE
+                pass_custom = IF(VALUES(login_ok) = 1 AND CHAR_LENGTH(VALUES(pass_custom)) > 0, VALUES(pass_custom), pass_custom),
                 eth_mbps = VALUES(eth_mbps),
                 eth_had_10 = VALUES(eth_had_10),
                 eth_session = VALUES(eth_session),
@@ -1595,10 +1775,16 @@ function cpe_fix_gap_reboot($pdo, $config, $username, $tenantId = 0, $isEn = fal
         return array('ok' => false, 'error' => 'kind');
     }
     $reboot = array('ok' => false);
-    foreach (array('https://' . $ip, 'http://' . $ip) as $base) {
-        $reboot = devices_ubiquiti_reboot($base, $user, $pass);
-        if (!empty($reboot['ok'])) {
-            break;
+    $rebootPasses = cpe_login_passwords($pdo, $tid, $saved, $config);
+    if (!$rebootPasses) {
+        $rebootPasses = array($pass);
+    }
+    foreach ($rebootPasses as $tryPass) {
+        foreach (array('https://' . $ip, 'http://' . $ip) as $base) {
+            $reboot = devices_ubiquiti_reboot($base, $user, $tryPass);
+            if (!empty($reboot['ok'])) {
+                break 2;
+            }
         }
     }
     if (empty($reboot['ok'])) {
