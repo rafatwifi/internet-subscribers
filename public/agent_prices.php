@@ -1437,10 +1437,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 continue;
             }
             $pid = isset($line['id']) ? (int) $line['id'] : 0;
+            $oldClear = function_exists('agent_card_price_get') ? agent_card_price_get($pdo, $agentId, $pid, $nm) : null;
+            $wasClear = (is_array($oldClear) && function_exists('account_price_row_charge')) ? (float) account_price_row_charge($oldClear) : 0;
             if (agent_card_price_save($pdo, $agentId, $pid, $nm, $cost, $cost, $cost)) {
                 $n++;
             }
-            $clearLines[] = array('pid' => $pid, 'name' => $nm, 'price' => $cost, 'retail' => $cost);
+            $clearLines[] = array('pid' => $pid, 'name' => $nm, 'price' => $cost, 'was' => $wasClear);
             if ($pid > 0) {
                 $fixPid->execute(array(
                     ':c' => $cost,
@@ -1451,7 +1453,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ));
             }
         }
-        $downCount = agent_price_copy_down($pdo, agent_price_people_under($pdo, $agentId, $agents), $clearLines);
+        $downCount = 0;
+        if ($clearLines && function_exists('account_price_copy_same_down')) {
+            $downCount = account_price_copy_same_down($pdo, $agentId, $clearLines);
+        }
         if ($n > 0 && function_exists('activity_log')) {
             activity_log($pdo, 0, 'card_price', $agentId, 'card_price', 'تصفير أسعار الوكيل على سعر التكلفة', '');
         }
@@ -1469,6 +1474,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
         $tooLow = array();
+        if ($agentId !== $homeId && function_exists('account_price_parent_floor')) {
+            foreach ($rowsIn as $liftIdx => $liftRow) {
+                if (!is_array($liftRow)) {
+                    continue;
+                }
+                $liftName = isset($liftRow['profile_name']) ? trim((string) $liftRow['profile_name']) : '';
+                if ($liftName === '') {
+                    continue;
+                }
+                $liftPid = isset($liftRow['profile_id']) ? (int) $liftRow['profile_id'] : 0;
+                $liftFloor = (float) account_price_parent_floor($pdo, $agentId, $liftName, $liftPid);
+                if ($liftFloor <= 0) {
+                    continue;
+                }
+                foreach (array('wholesale_price', 'agent_price', 'retail_price') as $liftKey) {
+                    if (!isset($liftRow[$liftKey])) {
+                        continue;
+                    }
+                    $liftVal = (float) $liftRow[$liftKey];
+                    if ($liftVal > 0 && $liftVal < $liftFloor) {
+                        $rowsIn[$liftIdx][$liftKey] = $liftFloor;
+                    }
+                }
+            }
+        }
         $openBlank = false;
         $downAllowed = array();
         if (!$isPriceAdmin && !$isAccPrice && $agentId !== $homeId) {
@@ -1578,29 +1608,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         if ($agentId !== $homeId) {
             $tooLow = array();
-            foreach ($rowsIn as $rowFloor) {
-                if (!is_array($rowFloor)) {
-                    continue;
-                }
-                $floorName = isset($rowFloor['profile_name']) ? trim((string) $rowFloor['profile_name']) : '';
-                if ($floorName === '') {
-                    continue;
-                }
-                $floorPid = isset($rowFloor['profile_id']) ? (int) $rowFloor['profile_id'] : 0;
-                $postedCost = isset($rowFloor['wholesale_price']) ? (float) $rowFloor['wholesale_price'] : 0;
-                $parentCost = function_exists('account_price_parent_floor')
-                    ? (float) account_price_parent_floor($pdo, $agentId, $floorName, $floorPid)
-                    : 0;
-                $postedAgent = isset($rowFloor['agent_price']) ? (float) $rowFloor['agent_price'] : 0;
-                $postedRetail = isset($rowFloor['retail_price']) ? (float) $rowFloor['retail_price'] : 0;
-                if ($parentCost > 0 && (
-                    ($postedCost > 0 && $postedCost < $parentCost)
-                    || ($postedAgent > 0 && $postedAgent < $parentCost)
-                    || ($postedRetail > 0 && $postedRetail < $parentCost)
-                )) {
-                    $tooLow[] = $floorName;
-                }
-            }
         } elseif ($agentId === $homeId && function_exists('account_agent_price_self_on') && account_agent_price_self_on($pdo, $homeId)) {
             $tooLow = array();
         }
@@ -1632,6 +1639,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $row['wholesale_price'] = $postedW;
             }
             $old = function_exists('agent_card_price_get') ? agent_card_price_get($pdo, $agentId, $profileId, $profileName) : null;
+            $wasCharge = (is_array($old) && function_exists('account_price_row_charge')) ? (float) account_price_row_charge($old) : 0;
             $subP = null;
             if ($isPriceAdmin || $isAccPrice) {
                 $w = $postedW;
@@ -1768,12 +1776,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
             }
             if ($downPrice > 0) {
-                $retailDown = ($rp !== null && (float) $rp > 0) ? (float) $rp : $downPrice;
                 $downLines[] = array(
                     'pid' => $profileId,
                     'name' => $profileName,
                     'price' => $downPrice,
-                    'retail' => $retailDown,
+                    'was' => isset($wasCharge) ? (float) $wasCharge : 0,
                 );
             }
         }
@@ -2476,6 +2483,20 @@ foreach ($picker as $downOpt) {
                     }
                     if ($isSelf && $hasDownline && $subagent <= 0 && $selfCost > 0 && !$openSheet) {
                         $subagent = $selfCost;
+                    }
+                    if (!$isSelf && function_exists('account_price_parent_floor')) {
+                        $parentShow = (float) account_price_parent_floor($pdo, $aid, $nm, isset($line['id']) ? (int) $line['id'] : 0);
+                        if ($parentShow > 0) {
+                            if ($orig < $parentShow) {
+                                $orig = $parentShow;
+                            }
+                            if ($sell < $parentShow) {
+                                $sell = $parentShow;
+                            }
+                            if ($retail < $parentShow) {
+                                $retail = $parentShow;
+                            }
+                        }
                     }
                     if (!$isSelf && !$openSheet && $sell > $floorR) {
                         $floorR = $sell;

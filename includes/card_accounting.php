@@ -4413,29 +4413,62 @@ function account_price_row_charge($row)
     return $wholesale > 0 ? $wholesale : 0.0;
 }
 
+function account_price_boss_map($pdo)
+{
+    static $map = null;
+    if (is_array($map)) {
+        return $map;
+    }
+    $map = array();
+    if (!$pdo) {
+        return $map;
+    }
+    try {
+        $rows = $pdo->query(
+            'SELECT id, reports_to_user_id FROM admin_users
+             WHERE role IN ("admin", "agent", "group_manager")'
+        )->fetchAll();
+    } catch (Exception $e) {
+        return $map;
+    }
+    foreach ($rows as $row) {
+        $id = isset($row['id']) ? (int) $row['id'] : 0;
+        if ($id <= 0) {
+            continue;
+        }
+        $rep = isset($row['reports_to_user_id']) ? (int) $row['reports_to_user_id'] : 0;
+        if ($rep > 0 && $rep !== $id) {
+            $map[$id] = $rep;
+        } elseif (function_exists('account_user_boss_id')) {
+            $map[$id] = (int) account_user_boss_id($pdo, $id);
+        } else {
+            $map[$id] = 0;
+        }
+    }
+    return $map;
+}
+
 function account_price_descendant_ids($pdo, $rootId)
 {
     $rootId = (int) $rootId;
     $out = array();
-    if ($rootId <= 0 || !$pdo || !function_exists('account_user_boss_id')) {
+    if ($rootId <= 0 || !$pdo) {
         return $out;
     }
-    try {
-        $rows = $pdo->query(
-            'SELECT id FROM admin_users
-             WHERE role IN ("admin", "agent", "group_manager")'
-        )->fetchAll();
-    } catch (Exception $e) {
-        return $out;
-    }
-    foreach ($rows as $row) {
-        $id = isset($row['id']) ? (int) $row['id'] : 0;
+    $bossMap = account_price_boss_map($pdo);
+    foreach ($bossMap as $id => $unusedBoss) {
+        $id = (int) $id;
         if ($id <= 0 || $id === $rootId) {
             continue;
         }
         $cur = $id;
+        $seen = array();
         for ($hop = 0; $hop < 24; $hop++) {
-            $boss = (int) account_user_boss_id($pdo, $cur);
+            if (isset($seen[$cur])) {
+                break;
+            }
+            $seen[$cur] = true;
+            $boss = isset($bossMap[$cur]) ? (int) $bossMap[$cur] : 0;
             if ($boss === $rootId) {
                 $out[] = $id;
                 break;
@@ -4447,6 +4480,26 @@ function account_price_descendant_ids($pdo, $rootId)
         }
     }
     return $out;
+}
+
+function account_price_follow_value($oldVal, $was, $price)
+{
+    $oldVal = (float) $oldVal;
+    $was = (float) $was;
+    $price = (float) $price;
+    if ($price <= 0) {
+        return $oldVal > 0 ? $oldVal : 0.0;
+    }
+    if ($oldVal <= 0) {
+        return $price;
+    }
+    if ($was > 0 && abs($oldVal - $was) < 0.009) {
+        return $price;
+    }
+    if ($oldVal < $price) {
+        return $price;
+    }
+    return $oldVal;
 }
 
 function account_price_parent_floor($pdo, $userId, $profileName, $profileId)
@@ -4466,42 +4519,142 @@ function account_price_parent_floor($pdo, $userId, $profileName, $profileId)
 function account_price_copy_same_down($pdo, $rootId, $lines)
 {
     $rootId = (int) $rootId;
-    if ($rootId <= 0 || !$pdo || !is_array($lines) || !function_exists('agent_card_price_save')) {
+    if ($rootId <= 0 || !$pdo || !is_array($lines)) {
         return 0;
     }
     $ids = account_price_descendant_ids($pdo, $rootId);
-    $nUsers = 0;
-    foreach ($ids as $uid) {
-        $uid = (int) $uid;
-        if ($uid <= 0) {
+    if (!$ids) {
+        return 0;
+    }
+    $clean = array();
+    foreach ($lines as $line) {
+        if (!is_array($line)) {
             continue;
         }
+        $name = isset($line['name']) ? trim((string) $line['name']) : '';
+        $price = isset($line['price']) ? (float) $line['price'] : 0;
+        if ($name === '' || $price <= 0) {
+            continue;
+        }
+        $clean[] = array(
+            'pid' => isset($line['pid']) ? (int) $line['pid'] : 0,
+            'name' => $name,
+            'key' => strtolower($name),
+            'price' => $price,
+            'was' => isset($line['was']) ? (float) $line['was'] : 0,
+        );
+    }
+    if (!$clean) {
+        return 0;
+    }
+    $idList = array();
+    foreach ($ids as $uid) {
+        $uid = (int) $uid;
+        if ($uid > 0) {
+            $idList[$uid] = $uid;
+        }
+    }
+    if (!$idList) {
+        return 0;
+    }
+    $in = implode(',', $idList);
+    $tenantOf = array();
+    try {
+        foreach ($pdo->query('SELECT id, tenant_id FROM admin_users WHERE id IN (' . $in . ')') as $tr) {
+            $tenantOf[(int) $tr['id']] = (int) $tr['tenant_id'];
+        }
+    } catch (Exception $eTen) {
+        $tenantOf = array();
+    }
+    $have = array();
+    try {
+        foreach ($pdo->query(
+            'SELECT agent_user_id, profile_id, profile_name, wholesale_price, agent_price, retail_price, subagent_price
+             FROM agent_card_prices WHERE agent_user_id IN (' . $in . ')'
+        ) as $pr) {
+            $uid = (int) $pr['agent_user_id'];
+            $key = strtolower(trim((string) $pr['profile_name']));
+            if ($uid <= 0 || $key === '') {
+                continue;
+            }
+            if (!isset($have[$uid])) {
+                $have[$uid] = array();
+            }
+            $have[$uid][$key] = $pr;
+        }
+    } catch (Exception $eHave) {
+        $have = array();
+    }
+    $sql = 'INSERT INTO agent_card_prices
+            (tenant_id, agent_user_id, profile_id, profile_name, wholesale_price, agent_price, retail_price, subagent_price, updated_at)
+         VALUES (:tid, :a, :p, :n, :w, :ap, :rp, :sp, NOW())
+         ON DUPLICATE KEY UPDATE
+            wholesale_price = VALUES(wholesale_price),
+            agent_price = VALUES(agent_price),
+            retail_price = VALUES(retail_price),
+            subagent_price = VALUES(subagent_price),
+            updated_at = NOW()';
+    try {
+        $st = $pdo->prepare($sql);
+    } catch (Exception $ePrep) {
+        return 0;
+    }
+    $nUsers = 0;
+    $ownTx = false;
+    try {
+        if (!$pdo->inTransaction()) {
+            $pdo->beginTransaction();
+            $ownTx = true;
+        }
+    } catch (Exception $eTx) {
+        $ownTx = false;
+    }
+    foreach ($idList as $uid) {
         $wrote = false;
-        foreach ($lines as $line) {
-            if (!is_array($line)) {
-                continue;
+        $tid = isset($tenantOf[$uid]) && (int) $tenantOf[$uid] > 0 ? (int) $tenantOf[$uid] : 1;
+        foreach ($clean as $line) {
+            $old = (isset($have[$uid]) && isset($have[$uid][$line['key']])) ? $have[$uid][$line['key']] : null;
+            $pid = $line['pid'];
+            if ($pid <= 0 && $old && isset($old['profile_id'])) {
+                $pid = (int) $old['profile_id'];
             }
-            $name = isset($line['name']) ? trim((string) $line['name']) : '';
-            $price = isset($line['price']) ? (float) $line['price'] : 0;
-            if ($name === '' || $price <= 0) {
-                continue;
+            $oldA = $old && isset($old['agent_price']) ? (float) $old['agent_price'] : 0;
+            $oldR = $old && isset($old['retail_price']) ? (float) $old['retail_price'] : 0;
+            $oldS = $old && isset($old['subagent_price']) ? (float) $old['subagent_price'] : 0;
+            $newA = account_price_follow_value($oldA, $line['was'], $line['price']);
+            $newS = account_price_follow_value($oldS, $line['was'], $line['price']);
+            $newR = account_price_follow_value($oldR, $line['was'], $line['price']);
+            if ($newR < $line['price']) {
+                $newR = $line['price'];
             }
-            $pid = isset($line['pid']) ? (int) $line['pid'] : 0;
-            $retail = isset($line['retail']) ? (float) $line['retail'] : 0;
-            if ($retail < $price) {
-                $retail = $price;
-            }
-            if (agent_card_price_save($pdo, $uid, $pid, $name, $price, $price, $retail, $price)) {
-                try {
-                    $pdo->prepare('UPDATE agent_card_prices SET price_by_agent = 0 WHERE agent_user_id = :a AND profile_name = :n')
-                        ->execute(array(':a' => $uid, ':n' => $name));
-                } catch (Exception $eBy) {
-                }
+            try {
+                $st->execute(array(
+                    ':tid' => $tid,
+                    ':a' => $uid,
+                    ':p' => $pid,
+                    ':n' => $line['name'],
+                    ':w' => $line['price'],
+                    ':ap' => $newA,
+                    ':rp' => $newR,
+                    ':sp' => $newS,
+                ));
                 $wrote = true;
+            } catch (Exception $eSave) {
             }
         }
         if ($wrote) {
             $nUsers++;
+        }
+    }
+    if ($ownTx) {
+        try {
+            $pdo->commit();
+        } catch (Exception $eCommit) {
+            try {
+                $pdo->rollBack();
+            } catch (Exception $eRb) {
+            }
+            return 0;
         }
     }
     return $nUsers;
