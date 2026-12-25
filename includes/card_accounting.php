@@ -4516,6 +4516,24 @@ function account_price_parent_floor($pdo, $userId, $profileName, $profileId)
     return account_price_row_charge($row);
 }
 
+function account_price_parent_retail($pdo, $userId, $profileName, $profileId)
+{
+    $userId = (int) $userId;
+    if ($userId <= 0 || !$pdo || !function_exists('account_user_boss_id')) {
+        return 0.0;
+    }
+    $boss = (int) account_user_boss_id($pdo, $userId);
+    if ($boss <= 0 || !function_exists('agent_card_price_get')) {
+        return 0.0;
+    }
+    $row = agent_card_price_get($pdo, $boss, (int) $profileId, (string) $profileName);
+    if (!is_array($row) || !isset($row['retail_price'])) {
+        return 0.0;
+    }
+    $retail = (float) $row['retail_price'];
+    return $retail > 0 ? $retail : 0.0;
+}
+
 function account_price_copy_same_down($pdo, $rootId, $lines)
 {
     $rootId = (int) $rootId;
@@ -4536,12 +4554,18 @@ function account_price_copy_same_down($pdo, $rootId, $lines)
         if ($name === '' || $price <= 0) {
             continue;
         }
+        $retail = isset($line['retail']) ? (float) $line['retail'] : 0;
+        if ($retail < $price) {
+            $retail = $price;
+        }
         $clean[] = array(
             'pid' => isset($line['pid']) ? (int) $line['pid'] : 0,
             'name' => $name,
             'key' => strtolower($name),
             'price' => $price,
             'was' => isset($line['was']) ? (float) $line['was'] : 0,
+            'retail' => $retail,
+            'was_retail' => isset($line['was_retail']) ? (float) $line['was_retail'] : 0,
         );
     }
     if (!$clean) {
@@ -4623,9 +4647,12 @@ function account_price_copy_same_down($pdo, $rootId, $lines)
             $oldS = $old && isset($old['subagent_price']) ? (float) $old['subagent_price'] : 0;
             $newA = account_price_follow_value($oldA, $line['was'], $line['price']);
             $newS = account_price_follow_value($oldS, $line['was'], $line['price']);
-            $newR = account_price_follow_value($oldR, $line['was'], $line['price']);
+            $newR = account_price_follow_value($oldR, $line['was_retail'], $line['retail']);
             if ($newR < $line['price']) {
                 $newR = $line['price'];
+            }
+            if ($newR < $line['retail']) {
+                $newR = $line['retail'];
             }
             try {
                 $st->execute(array(
