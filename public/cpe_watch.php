@@ -33,6 +33,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
     if ($action === 'save_pass') {
         $tidSave = function_exists('current_tenant_id') ? (int) current_tenant_id() : 1;
+        if ($tidSave <= 1) {
+            flash('error', $isEn ? 'Tower login belongs to the agency only' : 'باسورد البرج يخص الوكالة فقط');
+            redirect('cpe_watch.php');
+        }
         $okSave = function_exists('cpe_agency_creds_save')
             && cpe_agency_creds_save(
                 $pdo,
@@ -514,7 +518,7 @@ td.cpe-ip, th.cpe-ip {
         <span class="cpe-watch-state" id="cpeWatchState"><?php echo e($watchOn ? ($isEn ? 'On' : 'تشغيل') : ($isEn ? 'Off' : 'إيقاف')); ?></span>
         <div class="cpe-watch-side">
             <button type="button" class="btn sm" id="cpeScanBtn" <?php echo $watchOn ? '' : 'hidden'; ?>><?php echo e($isEn ? 'Scan now' : 'افحص الآن'); ?></button>
-            <span class="cpe-key-wrap" id="cpeKeyWrap" <?php echo $watchOn ? '' : 'hidden'; ?>>
+            <span class="cpe-key-wrap" id="cpeKeyWrap" <?php echo ($watchOn && $watchTid > 1) ? '' : 'hidden'; ?>>
                 <button type="button" class="cpe-key-btn" id="cpeKeyBtn" title="<?php echo e($isEn ? 'Shared login' : 'اليوزر والباسورد الموحّد'); ?>" aria-label="<?php echo e($isEn ? 'Shared login' : 'اليوزر والباسورد الموحّد'); ?>">
                     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.78 7.78 5.5 5.5 0 0 1 7.78-7.78zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/>

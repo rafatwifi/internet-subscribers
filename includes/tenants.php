@@ -1434,6 +1434,112 @@ function saas_notify_agent_portal($pdo, $tenantId, $case)
 }
 
 /**
+ * إشعار أدمن البوابة على نفس رقم واتسابه عند تسجيل عضوية جديدة.
+ */
+function saas_notify_portal_admin_new_membership($pdo, $tenantId)
+{
+    $tenantId = (int) $tenantId;
+    if ($tenantId <= 1 || !$pdo) {
+        return false;
+    }
+    $row = function_exists('tenant_row') ? tenant_row($pdo, $tenantId) : null;
+    if (!$row) {
+        return false;
+    }
+    if (function_exists('ensure_admin_users_table')) {
+        ensure_admin_users_table($pdo);
+    }
+    $admin = null;
+    try {
+        $st = $pdo->query(
+            "SELECT id, phone, wa_notify FROM admin_users
+             WHERE tenant_id = 1 AND role = 'admin' AND is_active = 1
+             ORDER BY id ASC LIMIT 1"
+        );
+        $admin = $st ? $st->fetch(PDO::FETCH_ASSOC) : null;
+    } catch (Exception $e) {
+        $admin = null;
+    }
+    if (!$admin) {
+        return false;
+    }
+    if (array_key_exists('wa_notify', $admin) && (int) $admin['wa_notify'] === 0) {
+        return false;
+    }
+    $config = isset($GLOBALS['config']) && is_array($GLOBALS['config']) ? $GLOBALS['config'] : array();
+    $wa = isset($config['whatsapp']) && is_array($config['whatsapp']) ? $config['whatsapp'] : array();
+    if (empty($wa['enabled'])) {
+        return false;
+    }
+    $phone = !empty($admin['phone']) ? trim((string) $admin['phone']) : '';
+    if ($phone === '' && function_exists('whatsapp_gateway_status_for_account')) {
+        $gate = whatsapp_gateway_status_for_account($wa, 'default');
+        if (!empty($gate['phone'])) {
+            $phone = trim((string) $gate['phone']);
+        }
+    }
+    if ($phone !== '' && function_exists('normalize_phone')) {
+        $phone = normalize_phone($phone);
+    }
+    if ($phone === '' || !function_exists('whatsapp_send_local')) {
+        return false;
+    }
+    $agency = !empty($row['name']) ? trim((string) $row['name']) : '';
+    $username = $agency;
+    $memberPhone = !empty($row['contact_phone']) ? trim((string) $row['contact_phone']) : '';
+    $ownerId = !empty($row['owner_user_id']) ? (int) $row['owner_user_id'] : 0;
+    if ($ownerId > 0) {
+        try {
+            $ownSt = $pdo->prepare('SELECT username, display_name, phone FROM admin_users WHERE id = :id LIMIT 1');
+            $ownSt->execute(array(':id' => $ownerId));
+            $own = $ownSt->fetch(PDO::FETCH_ASSOC);
+            if ($own) {
+                if (!empty($own['username'])) {
+                    $username = (string) $own['username'];
+                }
+                if ($agency === '' && !empty($own['display_name'])) {
+                    $agency = (string) $own['display_name'];
+                }
+                if ($memberPhone === '' && !empty($own['phone'])) {
+                    $memberPhone = trim((string) $own['phone']);
+                }
+            }
+        } catch (Exception $eOwn) {
+        }
+    }
+    if ($agency === '') {
+        $agency = $username !== '' ? $username : ('#' . $tenantId);
+    }
+    $msg = 'عضوية جديدة انضمت للبوابة' . "\n"
+        . 'العضوية: ' . $agency . "\n"
+        . 'اسم الدخول: ' . $username;
+    if ($memberPhone !== '') {
+        $msg .= "\n" . 'الرقم: ' . $memberPhone;
+    }
+    $provider = isset($wa['provider']) ? (string) $wa['provider'] : 'local';
+    if ($provider === 'local') {
+        $sent = whatsapp_send_local($wa, $phone, $msg, 'membership_joined', 'default');
+    } elseif (function_exists('whatsapp_send_meta')) {
+        $sent = whatsapp_send_meta($wa, $phone, $msg, 'membership_joined');
+    } else {
+        return false;
+    }
+    if (!is_array($sent)) {
+        $sent = array('success' => false, 'phone' => $phone, 'body' => $msg, 'type' => 'membership_joined');
+    }
+    $sent['tenant_id'] = 1;
+    $sent['type'] = 'membership_joined';
+    $sent['body'] = $msg;
+    if (function_exists('log_message')) {
+        try {
+            log_message($pdo, 0, $sent);
+        } catch (Exception $eLog) {
+        }
+    }
+    return !empty($sent['success']);
+}
+
+/**
  * تسجيل وكيل جديد → tenant pending + مستخدم admin غير نشط للدخول حتى الموافقة
  * @return array(bool, string message, int tenantId, int userId)
  */
@@ -1575,6 +1681,12 @@ function saas_register_agent($pdo, $agencyName, $username, $displayName, $passwo
         }
         if (function_exists('saas_notify_agent_portal')) {
             saas_notify_agent_portal($pdo, $tenantId, 'agent_welcome');
+        }
+        if (function_exists('saas_notify_portal_admin_new_membership')) {
+            try {
+                saas_notify_portal_admin_new_membership($pdo, $tenantId);
+            } catch (Exception $eAdm) {
+            }
         }
         return array(true, 'تم التسجيل — بانتظار موافقة الإدارة', $tenantId, $userId);
     } catch (Exception $e) {

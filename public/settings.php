@@ -1573,10 +1573,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             redirect('settings.php?tab=sas');
         }
     } elseif ($section === 'cpe') {
+        $cpeSaveTid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 1;
+        if ($cpeSaveTid <= 1) {
+            flash('error', $lang === 'en' ? 'Tower login belongs to the agency only' : 'باسورد البرج يخص الوكالة فقط');
+            redirect('settings.php?tab=rental');
+        }
         $cpeUserSave = trim((string) post('cpe_http_user', 'ubnt'));
         $cpePassSave = (string) post('cpe_http_pass', 'ubnt');
         if (function_exists('cpe_agency_creds_save') && function_exists('current_tenant_id')) {
-            cpe_agency_creds_save($pdo, (int) current_tenant_id(), $cpeUserSave, $cpePassSave);
+            cpe_agency_creds_save($pdo, $cpeSaveTid, $cpeUserSave, $cpePassSave);
             if (function_exists('cpe_agency_pass_extra_save')) {
                 $extraSave = isset($_POST['cpe_http_pass_extra']) && is_array($_POST['cpe_http_pass_extra'])
                     ? $_POST['cpe_http_pass_extra'] : array();
@@ -3126,6 +3131,7 @@ $brandIconUrl = function_exists('brand_icon_url') ? brand_icon_url($s) : '';
 </div>
 <?php endif; ?>
 
+<?php if ((function_exists('current_tenant_id') ? (int) current_tenant_id() : 1) > 1): ?>
 <div class="panel glass-panel" style="margin-top:16px">
     <h2><?php echo e($lang === 'en' ? 'Subscriber device login (this agency)' : 'دخول جهاز المشترك (لهذي الوكالة)'); ?></h2>
     <p style="color:var(--muted);margin-top:-6px;font-weight:600">
@@ -3200,6 +3206,7 @@ $brandIconUrl = function_exists('brand_icon_url') ? brand_icon_url($s) : '';
     })();
     </script>
 </div>
+<?php endif; ?>
 <?php endif; ?>
 
 <?php if ($tab === 'whatsapp'): ?>

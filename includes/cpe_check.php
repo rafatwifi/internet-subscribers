@@ -160,20 +160,16 @@ function cpe_agency_creds_ensure($pdo)
         } catch (Exception $e) {
         }
     }
-    // ترحيل لمرة واحدة: settings.json → وكالة 1 فقط (ما نوزّعه على باقي الوكالات)
+    // باسورد البرج يخص الوكالة فقط. أدمن البوابة ما عنده أجهزة مشتركين، وما ننسخ له باسورد وكالة.
     try {
-        $row = $pdo->query('SELECT cpe_http_user, cpe_http_pass FROM tenants WHERE id = 1 LIMIT 1')->fetch(PDO::FETCH_ASSOC);
-        if ($row && trim((string) $row['cpe_http_pass']) === '' && function_exists('settings_load')) {
-            $s = settings_load();
-            $u = isset($s['cpe_http_user']) ? trim((string) $s['cpe_http_user']) : '';
-            $p = isset($s['cpe_http_pass']) ? (string) $s['cpe_http_pass'] : '';
-            if ($p !== '') {
-                $pdo->prepare('UPDATE tenants SET cpe_http_user = :u, cpe_http_pass = :p WHERE id = 1 AND cpe_http_pass = ""')
-                    ->execute(array(':u' => ($u !== '' ? $u : 'ubnt'), ':p' => $p));
-            }
-        }
+        $pdo->exec('UPDATE tenants SET cpe_http_user = "", cpe_http_pass = "", cpe_http_pass_extra = NULL, cpe_watch_on = 0 WHERE id = 1');
     } catch (Exception $e) {
     }
+}
+
+function cpe_tenant_owns_creds($tenantId)
+{
+    return (int) $tenantId > 1;
 }
 
 /**
@@ -264,8 +260,8 @@ function cpe_watch_set($pdo, $tenantId, $on)
 
 function cpe_agency_creds_save($pdo, $tenantId, $user, $pass)
 {
-    $tid = max(1, (int) $tenantId);
-    if (!$pdo || $tid <= 0) {
+    $tid = (int) $tenantId;
+    if (!$pdo || !cpe_tenant_owns_creds($tid)) {
         return false;
     }
     cpe_agency_creds_ensure($pdo);
@@ -322,8 +318,8 @@ function cpe_agency_pass_extra($pdo, $tenantId)
 
 function cpe_agency_pass_extra_save($pdo, $tenantId, $list)
 {
-    $tid = max(1, (int) $tenantId);
-    if (!$pdo || $tid <= 0) {
+    $tid = (int) $tenantId;
+    if (!$pdo || !cpe_tenant_owns_creds($tid)) {
         return false;
     }
     cpe_agency_creds_ensure($pdo);

@@ -92,6 +92,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && empty($_POST['setup_wizard'])) {
             $cpeUser = 'ubnt';
         }
         $cpeTid = !empty($me['tenant_id']) ? (int) $me['tenant_id'] : 1;
+        if ($cpeTid <= 1) {
+            flash('error', $lang === 'en' ? 'Tower login belongs to the agency only' : 'باسورد البرج يخص الوكالة فقط');
+            redirect('profile.php');
+        }
         $okTower = function_exists('cpe_agency_creds_save') && cpe_agency_creds_save($pdo, $cpeTid, $cpeUser, $cpePass);
         if ($okTower && function_exists('cpe_agency_pass_extra_save')) {
             $extraSave = isset($_POST['cpe_pass_extra']) && is_array($_POST['cpe_pass_extra']) ? $_POST['cpe_pass_extra'] : array();
@@ -114,10 +118,10 @@ $cpeFileView = __DIR__ . '/../includes/cpe_check.php';
 if (is_file($cpeFileView)) {
     require_once $cpeFileView;
     $cpeTidView = !empty($me['tenant_id']) ? (int) $me['tenant_id'] : 1;
-    if (function_exists('cpe_agency_creds')) {
+    if ($cpeTidView > 1 && function_exists('cpe_agency_creds')) {
         list($cpeUserNow, $cpePassNow) = cpe_agency_creds($pdo, $cpeTidView, isset($config) ? $config : null);
     }
-    if (function_exists('cpe_agency_pass_extra')) {
+    if ($cpeTidView > 1 && function_exists('cpe_agency_pass_extra')) {
         $cpeExtraNow = cpe_agency_pass_extra($pdo, $cpeTidView);
     }
 }
@@ -296,6 +300,7 @@ $infoBlank = '******';
                 <a class="btn" href="profile.php?setup=1"><?php echo e($lang === 'en' ? 'Edit office' : 'تعديل المكتب'); ?></a>
             </div>
         </div>
+        <?php if (!empty($cpeTidView) && (int) $cpeTidView > 1): ?>
         <form class="me-box" method="post">
             <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
             <input type="hidden" name="action" value="tower">
@@ -321,6 +326,7 @@ $infoBlank = '******';
                 <button class="btn" type="submit"><?php echo e($lang === 'en' ? 'Save tower login' : 'حفظ باسورد البرج'); ?></button>
             </div>
         </form>
+        <?php endif; ?>
         <div class="me-box">
             <h3><?php echo e($lang === 'en' ? 'Password' : 'كلمة المرور'); ?></h3>
             <p><?php echo e($lang === 'en' ? 'Open the fields only when you want a new password.' : 'الحقول تنفتح بس لما تريد كلمة مرور جديدة.'); ?></p>

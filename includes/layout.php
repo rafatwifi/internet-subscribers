@@ -118,7 +118,7 @@ function render_header($title, $active = '', $subtitle = '', $titleAfter = '', $
                 if (is_file($cpeFile)) {
                     require_once $cpeFile;
                     $cpeTid = !empty($adminNow['tenant_id']) ? (int) $adminNow['tenant_id'] : 1;
-                    $cpeOn = isset($_POST['setup_cpe_on']) && (string) $_POST['setup_cpe_on'] === '1';
+                    $cpeOn = $cpeTid > 1 && isset($_POST['setup_cpe_on']) && (string) $_POST['setup_cpe_on'] === '1';
                     $cpeUser = isset($_POST['setup_cpe_user']) ? trim((string) $_POST['setup_cpe_user']) : '';
                     $cpePass = isset($_POST['setup_cpe_pass']) ? (string) $_POST['setup_cpe_pass'] : '';
                     if (function_exists('cpe_watch_set')) {
@@ -1273,10 +1273,10 @@ if ($setupOpen):
             $setupCpeUser = 'ubnt';
             $setupCpePass = '';
             $setupCpeExtra = array();
+            $setupTid = $adminNow && !empty($adminNow['tenant_id']) ? (int) $adminNow['tenant_id'] : 1;
             $setupCpeFile = __DIR__ . '/cpe_check.php';
-            if (is_file($setupCpeFile)) {
+            if ($setupTid > 1 && is_file($setupCpeFile)) {
                 require_once $setupCpeFile;
-                $setupTid = $adminNow && !empty($adminNow['tenant_id']) ? (int) $adminNow['tenant_id'] : 1;
                 if (isset($pdo) && $pdo && function_exists('cpe_watch_flag')) {
                     $setupCpeOn = cpe_watch_flag($pdo, $setupTid);
                     if (function_exists('cpe_agency_creds')) {
@@ -1288,6 +1288,7 @@ if ($setupOpen):
                 }
             }
             ?>
+            <?php if ($setupTid > 1): ?>
             <label class="setup-switch" style="margin-top:14px"><input type="checkbox" id="setupCpeOn" <?php echo $setupCpeOn ? 'checked' : ''; ?>><span><?php echo e($isEn ? 'Watch subscriber devices' : 'تفعيل متابعة المشتركين'); ?></span></label>
             <input type="hidden" name="setup_cpe_on" id="setupCpeFlag" value="<?php echo $setupCpeOn ? '1' : '0'; ?>">
             <div id="setupCpeBox" <?php echo $setupCpeOn ? '' : 'hidden'; ?>>
@@ -1309,6 +1310,7 @@ if ($setupOpen):
                 </div>
                 <button type="button" class="btn ghost" id="setupCpeAddPass">+</button>
             </div>
+            <?php endif; ?>
         </section>
         </div>
         <?php if ($setupEdit): ?>
