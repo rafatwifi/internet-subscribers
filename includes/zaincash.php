@@ -285,6 +285,12 @@ function saas_handle_zaincash_callback($pdo, $token, $settings = null)
     $days = isset($pay['period_days']) ? (int) $pay['period_days'] : 30;
     $planCode = isset($pay['plan_code']) ? $pay['plan_code'] : null;
     saas_extend_subscription($pdo, $tenantId, $days, $planCode);
+    if (function_exists('saas_notify_agent_portal')) {
+        try {
+            saas_notify_agent_portal($pdo, $tenantId, 'agent_renew');
+        } catch (Exception $eWa) {
+        }
+    }
     try {
         $pdo->prepare(
             'UPDATE subscription_payments SET status = "paid", paid_at = NOW(), raw_response = :r,

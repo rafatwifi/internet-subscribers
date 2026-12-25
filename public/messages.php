@@ -974,7 +974,7 @@ if ($mode === 'log') {
     $where = '1=1';
     $params = array();
     if (!empty($msgPlatformAdmin)) {
-        $where .= " AND IFNULL(m.subscriber_id, 0) = 0 AND REPLACE(m.message_type, '_retry', '') IN ('agent_welcome','agent_approved','agent_renew')";
+        $where .= " AND IFNULL(m.subscriber_id, 0) = 0 AND REPLACE(m.message_type, '_retry', '') IN ('agent_welcome','agent_approved','agent_renew','membership_joined')";
     }
     $mineSess = function_exists('whatsapp_session_id') ? whatsapp_session_id() : '';
     $waLogScope = ($mineSess !== '' && $mineSess !== 'default'
@@ -2046,6 +2046,7 @@ $sendFilters = array(
             <option value="agent_welcome"<?php echo $logType === 'agent_welcome' ? ' selected' : ''; ?>><?php echo e($isEnMsg ? 'Welcome' : 'ترحيب'); ?></option>
             <option value="agent_approved"<?php echo $logType === 'agent_approved' ? ' selected' : ''; ?>><?php echo e($isEnMsg ? 'Approval' : 'موافقة'); ?></option>
             <option value="agent_renew"<?php echo $logType === 'agent_renew' ? ' selected' : ''; ?>><?php echo e($isEnMsg ? 'Renewal' : 'تجديد اشتراك'); ?></option>
+            <option value="membership_joined"<?php echo $logType === 'membership_joined' ? ' selected' : ''; ?>><?php echo e($isEnMsg ? 'New membership' : 'عضوية جديدة'); ?></option>
             <?php else: ?>
             <option value="auto"<?php echo $logType === 'auto' ? ' selected' : ''; ?>><?php echo e($isEnMsg ? 'Automatic only' : 'التلقائي فقط'); ?></option>
             <option value="activation"<?php echo $logType === 'activation' ? ' selected' : ''; ?>><?php echo e($isEnMsg ? 'Activation' : 'تفعيل'); ?></option>

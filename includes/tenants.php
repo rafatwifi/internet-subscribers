@@ -1351,7 +1351,31 @@ function saas_notify_agent_portal($pdo, $tenantId, $case)
         } catch (Exception $e) {
         }
     }
-    if ($phone === '') {
+    if ($phone !== '' && function_exists('normalize_phone')) {
+        $normPhone = normalize_phone($phone);
+        if ($normPhone !== '') {
+            $phone = $normPhone;
+        }
+    }
+    $logSkip = function ($reason) use ($pdo, $case, $phone) {
+        if (!function_exists('log_message')) {
+            return;
+        }
+        try {
+            log_message($pdo, 0, array(
+                'success' => false,
+                'skipped' => true,
+                'phone' => (string) $phone,
+                'body' => '',
+                'type' => $case,
+                'response' => (string) $reason,
+                'tenant_id' => 1,
+            ));
+        } catch (Exception $eLog) {
+        }
+    };
+    if ($phone === '' || (function_exists('phone_is_placeholder') && phone_is_placeholder($phone))) {
+        $logSkip('رقم هاتف غير صالح أو فارغ');
         return false;
     }
     $body = '';
@@ -1383,6 +1407,7 @@ function saas_notify_agent_portal($pdo, $tenantId, $case)
         $body = isset($defs[$field]) ? trim((string) $defs[$field]) : '';
     }
     if (!$on || $body === '') {
+        $logSkip(!$on ? 'القالب متوقف' : 'نص القالب فارغ');
         return false;
     }
     $office = '';
@@ -1429,7 +1454,33 @@ function saas_notify_agent_portal($pdo, $tenantId, $case)
         'trial_days' => $trialDays !== '' ? $trialDays : '0',
     ));
     $config = isset($GLOBALS['config']) && is_array($GLOBALS['config']) ? $GLOBALS['config'] : array();
-    $sent = whatsapp_send($config, $phone, $msg, $case, 'default');
+    $wa = isset($config['whatsapp']) && is_array($config['whatsapp']) ? $config['whatsapp'] : array();
+    if (empty($wa['enabled'])) {
+        $logSkip('WhatsApp disabled in config');
+        return false;
+    }
+    $provider = isset($wa['provider']) ? (string) $wa['provider'] : 'local';
+    if ($provider === 'local' && function_exists('whatsapp_send_local')) {
+        $sent = whatsapp_send_local($wa, $phone, $msg, $case, 'default');
+    } elseif (function_exists('whatsapp_send_meta')) {
+        $sent = whatsapp_send_meta($wa, $phone, $msg, $case);
+    } else {
+        $logSkip('تعذر إرسال واتساب');
+        return false;
+    }
+    if (!is_array($sent)) {
+        $sent = array('success' => false, 'phone' => $phone, 'body' => $msg, 'type' => $case);
+    }
+    $sent['tenant_id'] = 1;
+    $sent['type'] = $case;
+    $sent['body'] = $msg;
+    $sent['phone'] = $phone;
+    if (function_exists('log_message')) {
+        try {
+            log_message($pdo, 0, $sent);
+        } catch (Exception $eLog) {
+        }
+    }
     return !empty($sent['success']);
 }
 
@@ -1678,9 +1729,6 @@ function saas_register_agent($pdo, $agencyName, $username, $displayName, $passwo
                     ->execute(array(':p' => $planCode, ':id' => $tenantId));
             } catch (Exception $ePlan) {
             }
-        }
-        if (function_exists('saas_notify_agent_portal')) {
-            saas_notify_agent_portal($pdo, $tenantId, 'agent_welcome');
         }
         if (function_exists('saas_notify_portal_admin_new_membership')) {
             try {

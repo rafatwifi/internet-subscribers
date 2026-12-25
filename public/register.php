@@ -99,8 +99,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($saas['registration_enabled'
         );
         if ($ok && (int) $userId > 0 && (int) $tenantId > 1) {
             $autoPlan = function_exists('saas_auto_approve_plan_code') ? saas_auto_approve_plan_code($settings) : '';
+            $approvedNow = false;
             if ($autoPlan !== '' && function_exists('saas_approve_tenant')) {
                 list($okAuto, $msgAuto) = saas_approve_tenant($pdo, (int) $tenantId, $settings, array('plan_code' => $autoPlan));
+                $approvedNow = !empty($okAuto);
                 if ($okAuto) {
                     try {
                         $stIn = $pdo->prepare('SELECT * FROM admin_users WHERE id = :id AND tenant_id = :t LIMIT 1');
@@ -119,6 +121,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($saas['registration_enabled'
                         }
                         redirect('index.php');
                     }
+                }
+            }
+            if (!$approvedNow && function_exists('saas_notify_agent_portal')) {
+                try {
+                    saas_notify_agent_portal($pdo, (int) $tenantId, 'agent_welcome');
+                } catch (Exception $eWel) {
                 }
             }
             $_SESSION['reg_wait_user'] = (int) $userId;

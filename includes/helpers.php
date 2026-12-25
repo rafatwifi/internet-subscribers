@@ -964,6 +964,7 @@ function message_type_title($type)
         'agent_welcome' => $en ? 'portal welcome' : 'ترحيب مستخدم البوابة',
         'agent_approved' => $en ? 'portal approval' : 'موافقة مستخدم البوابة',
         'agent_renew' => $en ? 'portal renewal' : 'تجديد اشتراك البوابة',
+        'membership_joined' => $en ? 'new membership' : 'عضوية جديدة',
     );
     $type = message_type_base($type);
     return isset($map[$type]) ? $map[$type] : ($en ? 'message' : 'رسالة');
