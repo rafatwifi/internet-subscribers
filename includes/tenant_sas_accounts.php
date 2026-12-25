@@ -352,6 +352,26 @@ function tenant_sas_account_is_earthlink($pdo, $acc)
     return tenant_sas_account_provider($pdo, $acc) === 'earthlink';
 }
 
+function sas_host_looks_earthlink($host)
+{
+    $host = strtolower(preg_replace('#^https?://#i', '', rtrim(trim((string) $host), '/')));
+    if ($host === '') {
+        return false;
+    }
+    return strpos($host, 'earthlink') !== false
+        || strpos($host, 'spicywifi') !== false
+        || strpos($host, 'earthlink-api') !== false;
+}
+
+function tenant_has_ready_sas_account($pdo, $tenantId)
+{
+    $tenantId = (int) $tenantId;
+    if ($tenantId <= 0 || !$pdo || !function_exists('tenant_sas_accounts_ready_sas')) {
+        return false;
+    }
+    return count(tenant_sas_accounts_ready_sas($pdo, $tenantId)) > 0;
+}
+
 /** حسابات جاهزة من نوع SAS فقط (لإشعارات/مزامنة الساس). */
 function tenant_sas_accounts_ready_sas($pdo, $tenantId)
 {

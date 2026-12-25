@@ -1545,15 +1545,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'sas_company_id' => $companyId > 0 ? $companyId : null,
             );
             if (tenant_save($pdo, $tidSas, $tenantData)) {
-                list($okT, $msgT) = tenant_test_sas_connection(
-                    $tenantData['sas_host'],
-                    $tenantData['sas_username'],
-                    $passKeep
-                );
-                if (function_exists('sas_mark_connection')) {
+                $legacyEarth = function_exists('sas_host_looks_earthlink') && sas_host_looks_earthlink($tenantData['sas_host']);
+                if ($legacyEarth && function_exists('earthlink_test_connection')) {
+                    $elTestLegacy = earthlink_test_connection(
+                        $tenantData['sas_host'],
+                        $tenantData['sas_username'],
+                        $passKeep,
+                        ''
+                    );
+                    $okT = !empty($elTestLegacy['ok']);
+                    $msgT = isset($elTestLegacy['message']) ? (string) $elTestLegacy['message'] : '';
+                } else {
+                    list($okT, $msgT) = tenant_test_sas_connection(
+                        $tenantData['sas_host'],
+                        $tenantData['sas_username'],
+                        $passKeep
+                    );
+                }
+                if (!$legacyEarth && function_exists('sas_mark_connection')) {
                     sas_mark_connection($pdo, $config, $okT, $msgT, $tidSas);
                 }
-                if ($okT) {
+                if ($okT && empty($legacyEarth)) {
                     if (!function_exists('sas_sync_request_now')) {
                         $warmFile = dirname(__DIR__) . '/includes/portal_warm.php';
                         if (is_file($warmFile)) {
@@ -1764,7 +1776,14 @@ if ($sasTenantIdUi > 1 && function_exists('sas_config_for_tenant') && isset($pdo
 }
 $sasConnStatus = null;
 if ($tab === 'sas' && function_exists('sas_connection_status') && isset($pdo)) {
-    $sasConnStatus = sas_connection_status($pdo, $config, $sasTenantIdUi);
+    $sasLive = true;
+    if (function_exists('tenant_sas_accounts_ready') && function_exists('tenant_has_ready_sas_account')) {
+        $readyAnyUi = tenant_sas_accounts_ready($pdo, $sasTenantIdUi);
+        if ($readyAnyUi && !tenant_has_ready_sas_account($pdo, $sasTenantIdUi)) {
+            $sasLive = false;
+        }
+    }
+    $sasConnStatus = sas_connection_status($pdo, $config, $sasTenantIdUi, $sasLive);
 }
 $sasTestOk = null;
 $sasTestMsg = '';

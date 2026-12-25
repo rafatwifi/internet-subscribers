@@ -2035,8 +2035,15 @@ if ($infoMissing):
         $sasBanner = null;
         if (!empty($pdo) && is_array(isset($config) ? $config : null) && function_exists('sas_connection_status') && function_exists('sas_is_ready') && sas_is_ready($config)) {
             $lockTid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 1;
+            $earthlinkOnly = false;
+            if (function_exists('tenant_sas_accounts_ready') && function_exists('tenant_has_ready_sas_account')) {
+                $readyAny = tenant_sas_accounts_ready($pdo, $lockTid);
+                if ($readyAny && !tenant_has_ready_sas_account($pdo, $lockTid)) {
+                    $earthlinkOnly = true;
+                }
+            }
             $lockFile = dirname(__DIR__) . '/config/sas_status_t' . $lockTid . '.json';
-            if (is_file($lockFile)) {
+            if (!$earthlinkOnly && is_file($lockFile)) {
                 $prev = @json_decode((string) @file_get_contents($lockFile), true);
                 if (is_array($prev) && array_key_exists('ok', $prev) && empty($prev['ok'])) {
                     $sasBanner = $prev;

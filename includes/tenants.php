@@ -416,6 +416,9 @@ function sas_make_connector_for_tenant($pdo, $config, $tenantId = null)
     if (empty($s['host']) || $s['username'] === '' || $s['password'] === '') {
         return null;
     }
+    if (function_exists('sas_host_looks_earthlink') && sas_host_looks_earthlink($s['host'])) {
+        return null;
+    }
     $api = new SASConnector($s['host'], $s['username'], $s['password'], 'acp');
     sas_attach_reclaim_account($pdo, $api, $s['host'], $s['username']);
     return $api;
@@ -691,6 +694,9 @@ function tenant_test_sas_connection($host, $username, $password, $otp = '')
     if ($host === '' || $username === '' || $password === '') {
         return array(false, 'أكمل الرابط واسم المستخدم وكلمة المرور');
     }
+    if (function_exists('sas_host_looks_earthlink') && sas_host_looks_earthlink($host)) {
+        return array(false, 'هذا الحساب Earthlink وليس ساس');
+    }
     if (!class_exists('SASConnector')) {
         return array(false, 'مكتبة الساس غير محمّلة');
     }
@@ -743,6 +749,20 @@ function sas_connection_status($pdo, $config, $tenantId = null, $live = true)
         'tenant_id' => $tenantId,
     );
     $s = sas_config_for_tenant($pdo, $config, $tenantId);
+    $earthlinkOnly = false;
+    if ($pdo && function_exists('tenant_sas_accounts_ready') && function_exists('tenant_has_ready_sas_account')) {
+        $readyAny = tenant_sas_accounts_ready($pdo, $tenantId);
+        if ($readyAny && !tenant_has_ready_sas_account($pdo, $tenantId)) {
+            $earthlinkOnly = true;
+        }
+    }
+    if ($earthlinkOnly || (function_exists('sas_host_looks_earthlink') && sas_host_looks_earthlink(isset($s['host']) ? $s['host'] : ''))) {
+        $out['label'] = 'Earthlink';
+        $out['detail'] = 'earthlink';
+        $out['ok'] = true;
+        $out['ready'] = false;
+        return $out;
+    }
     if (empty($s['enabled']) || $s['host'] === '' || $s['username'] === '') {
         $out['label'] = 'ساس مطفأ / غير مضبوط';
         return $out;
@@ -778,6 +798,12 @@ function sas_writes_allowed($pdo, $config, $tenantId = null)
         return false;
     }
     $tenantId = $tenantId === null ? current_tenant_id() : max(1, (int) $tenantId);
+    if ($pdo && function_exists('tenant_sas_accounts_ready') && function_exists('tenant_has_ready_sas_account')) {
+        $readyAny = tenant_sas_accounts_ready($pdo, $tenantId);
+        if ($readyAny && !tenant_has_ready_sas_account($pdo, $tenantId)) {
+            return true;
+        }
+    }
     $lock = __DIR__ . '/../config/sas_status_t' . $tenantId . '.json';
     if (is_file($lock)) {
         $prev = @json_decode((string) @file_get_contents($lock), true);
@@ -809,6 +835,20 @@ function sas_mark_connection($pdo, $config, $ok, $detail = '', $tenantId = null)
         );
     }
     $tenantId = $tenantId === null ? current_tenant_id() : max(1, (int) $tenantId);
+    if ($pdo && function_exists('tenant_sas_accounts_ready') && function_exists('tenant_has_ready_sas_account')) {
+        $readyAny = tenant_sas_accounts_ready($pdo, $tenantId);
+        if ($readyAny && !tenant_has_ready_sas_account($pdo, $tenantId)) {
+            return array(
+                'ok' => true,
+                'ready' => false,
+                'label' => 'Earthlink',
+                'detail' => 'earthlink',
+                'tenant_id' => $tenantId,
+                'at' => time(),
+                'skipped' => 1,
+            );
+        }
+    }
     $lock = __DIR__ . '/../config/sas_status_t' . $tenantId . '.json';
     $out = array(
         'ok' => (bool) $ok,
