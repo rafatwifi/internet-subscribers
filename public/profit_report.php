@@ -16,6 +16,9 @@ $monthStart = date('Y-m-01 00:00:00');
 $monthEnd = date('Y-m-01 00:00:00', strtotime(date('Y-m-01') . ' +1 month'));
 $me = function_exists('current_admin') ? current_admin() : null;
 $meId = $me ? (int) $me['id'] : 0;
+if (function_exists('account_profit_backfill_month')) {
+    account_profit_backfill_month($pdo, $monthStart, $monthEnd);
+}
 $subsPack = function_exists('portal_subscriber_profit_rows')
     ? portal_subscriber_profit_rows($pdo, $monthStart, $monthEnd)
     : array('rows' => array(), 'total' => 0.0);
@@ -23,6 +26,12 @@ $cardPack = function_exists('portal_card_profit_rows')
     ? portal_card_profit_rows($pdo, $meId, $monthStart, $monthEnd)
     : array('rows' => array(), 'total' => 0.0);
 $subRows = isset($subsPack['rows']) ? $subsPack['rows'] : array();
+$subShown = 0;
+foreach ($subRows as $subOne) {
+    if (isset($subOne['profit']) && (float) $subOne['profit'] > 0) {
+        $subShown++;
+    }
+}
 $cardRows = isset($cardPack['rows']) ? $cardPack['rows'] : array();
 $subTotal = isset($subsPack['total']) ? (float) $subsPack['total'] : 0.0;
 $cardTotal = isset($cardPack['total']) ? (float) $cardPack['total'] : 0.0;
@@ -67,31 +76,39 @@ render_header($isEn ? 'Profits' : 'الأرباح', 'profit');
     <h2><?php echo e($isEn ? 'Subscriber activations' : 'تفعيلات المشتركين'); ?></h2>
     <p class="meta"><?php echo e($isEn
         ? 'Profit is the sell price minus this page’s wholesale price.'
-        : 'الربح هو سعر البيع ناقص سعر الجملة على هذه الصفحة. مثال: جملة 15 وبيع 35، الربح 20.'); ?></p>
+        : 'كل صفحة تشوف ربحها فقط: الفرق بين سعرها وسعر الصفحة اللي تحتها، أو سعر بيع المشترك إذا التفعيل على نفس الصفحة.'); ?></p>
     <div class="table-wrap">
         <table class="table-compact">
             <thead>
             <tr>
                 <th><?php echo e($isEn ? 'Activated' : 'وقت التفعيل'); ?></th>
                 <th><?php echo e($isEn ? 'Subscriber' : 'المشترك'); ?></th>
+                <th><?php echo e($isEn ? 'Agency' : 'الوكالة'); ?></th>
                 <th><?php echo e($isEn ? 'Package' : 'الباقة'); ?></th>
-                <th><?php echo e($isEn ? 'Wholesale' : 'الجملة'); ?></th>
-                <th><?php echo e($isEn ? 'Sell' : 'البيع'); ?></th>
                 <th><?php echo e($isEn ? 'Profit' : 'الربح'); ?></th>
+                <th><?php echo e($isEn ? 'Note' : 'البيان'); ?></th>
             </tr>
             </thead>
             <tbody>
-            <?php if (!$subRows): ?>
+            <?php if ($subShown <= 0): ?>
                 <tr><td colspan="6"><?php echo e($isEn ? 'No activations this month.' : 'ماكو تفعيلات هذا الشهر.'); ?></td></tr>
             <?php endif; ?>
             <?php foreach ($subRows as $ln): ?>
+                <?php if ((float) $ln['profit'] <= 0) { continue; } ?>
+                <?php
+                $profitUser = !empty($ln['user']) ? $ln['user'] : $ln['name'];
+                $profitAgency = !empty($ln['agency']) ? $ln['agency'] : '';
+                $profitNote = $isEn
+                    ? (money_format_iqd($ln['profit'], $currency) . ' profit returned for user ' . $profitUser . ($profitAgency !== '' ? (' at agency ' . $profitAgency) : ''))
+                    : (money_format_iqd($ln['profit'], $currency) . ' راجع ربح عن يوزر ' . $profitUser . ($profitAgency !== '' ? (' للوكالة ' . $profitAgency) : ''));
+                ?>
                 <tr>
                     <td class="ltr"><?php echo e($ln['when']); ?></td>
                     <td><?php echo e($ln['name']); ?><?php if ($ln['phone'] !== ''): ?><br><small><?php echo e(function_exists('format_phone_display') ? format_phone_display($ln['phone']) : $ln['phone']); ?></small><?php endif; ?></td>
+                    <td><?php echo e($profitAgency); ?></td>
                     <td><?php echo e($ln['pkg']); ?></td>
-                    <td><?php echo e(money_format_iqd($ln['cost'], $currency)); ?></td>
-                    <td><?php echo e(money_format_iqd($ln['sell'], $currency)); ?></td>
                     <td><?php echo e(money_format_iqd($ln['profit'], $currency)); ?></td>
+                    <td><?php echo e($profitNote); ?></td>
                 </tr>
             <?php endforeach; ?>
             </tbody>

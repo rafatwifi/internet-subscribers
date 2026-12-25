@@ -9,6 +9,13 @@ if (!$plansAgentViewer) {
     require_perm('plans');
 }
 $plansFtth = function_exists('tenant_is_ftth') && tenant_is_ftth($pdo, isset($config) ? $config : null);
+if (!$plansFtth && (!isset($_SERVER['REQUEST_METHOD']) || strtoupper((string) $_SERVER['REQUEST_METHOD']) === 'GET')) {
+    $plansGo = 'agent_prices.php';
+    if (!empty($_GET['agent'])) {
+        $plansGo .= '?agent=' . (int) $_GET['agent'];
+    }
+    redirect($plansGo);
+}
 $plansLeaf = (function_exists('account_viewer_is_leaf_child') && account_viewer_is_leaf_child($pdo))
     || (function_exists('is_agent_user') && is_agent_user());
 $plansMayPrice = function_exists('account_viewer_may_open_prices') && account_viewer_may_open_prices($pdo);
@@ -241,12 +248,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($retail < 0) {
                 $retail = 0;
             }
+            $parentFloor = function_exists('account_price_parent_floor')
+                ? (float) account_price_parent_floor($pdo, $uidSave, $profileName, $profileId)
+                : 0;
+            if ($parentFloor > 0 && (($cost > 0 && $cost < $parentFloor) || ($retail > 0 && $retail < $parentFloor))) {
+                flash('error', 'السعر ما ينزل عن سعر الصفحة الأم');
+                redirect('plans.php');
+            }
             if (function_exists('agent_card_price_save') && agent_card_price_save($pdo, $uidSave, $profileId, $profileName, $cost, $agentP, $retail)) {
                 $nSave++;
                 try {
                     $pdo->prepare('UPDATE agent_card_prices SET price_by_agent = :b WHERE agent_user_id = :a AND profile_name = :n')
                         ->execute(array(':b' => $byAgent ? 1 : 0, ':a' => $uidSave, ':n' => $profileName));
                 } catch (Exception $eBy) {
+                }
+                $charge = $cost > 0 ? $cost : $agentP;
+                if ($charge > 0 && function_exists('account_price_copy_same_down')) {
+                    account_price_copy_same_down($pdo, $uidSave, array(array(
+                        'pid' => $profileId,
+                        'name' => $profileName,
+                        'price' => $charge,
+                        'retail' => $retail > 0 ? $retail : $charge,
+                    )));
                 }
             }
         }

@@ -1676,17 +1676,20 @@ function portal_sync_users_from_sas_tree($pdo, $tenantId, $nodes)
         return;
     }
     $byName = array();
+    $nameOf = array();
     $parentOf = array();
     foreach ($nodes as $node) {
         if (!is_array($node)) {
             continue;
         }
         $id = isset($node['id']) ? (int) $node['id'] : 0;
-        $name = isset($node['username']) ? strtolower(trim((string) $node['username'])) : '';
+        $rawName = isset($node['username']) ? trim((string) $node['username']) : '';
+        $name = strtolower($rawName);
         if ($id <= 0 || $name === '') {
             continue;
         }
         $byName[$name] = $id;
+        $nameOf[$id] = $rawName;
         $parentOf[$id] = isset($node['parent_id']) ? (int) $node['parent_id'] : 0;
     }
     if (!$byName) {
@@ -1708,11 +1711,14 @@ function portal_sync_users_from_sas_tree($pdo, $tenantId, $nodes)
         $uid = (int) $user['id'];
         $un = strtolower(trim((string) $user['username']));
         $dn = strtolower(trim((string) $user['display_name']));
-        $sid = 0;
-        if ($un !== '' && isset($byName[$un])) {
-            $sid = (int) $byName[$un];
-        } elseif ($dn !== '' && isset($byName[$dn])) {
-            $sid = (int) $byName[$dn];
+        $sid = !empty($user['sas_manager_id']) ? (int) $user['sas_manager_id'] : 0;
+        if ($sid <= 0 || !isset($nameOf[$sid])) {
+            $sid = 0;
+            if ($un !== '' && isset($byName[$un])) {
+                $sid = (int) $byName[$un];
+            } elseif ($dn !== '' && isset($byName[$dn])) {
+                $sid = (int) $byName[$dn];
+            }
         }
         if ($sid <= 0) {
             continue;
@@ -1723,6 +1729,14 @@ function portal_sync_users_from_sas_tree($pdo, $tenantId, $nodes)
             try {
                 $pdo->prepare('UPDATE admin_users SET sas_manager_id = :s WHERE id = :id')
                     ->execute(array(':s' => $sid, ':id' => $uid));
+            } catch (Exception $e) {
+            }
+        }
+        $sasName = isset($nameOf[$sid]) ? (string) $nameOf[$sid] : '';
+        if ($sasName !== '' && strcasecmp(trim((string) $user['display_name']), $sasName) !== 0) {
+            try {
+                $pdo->prepare('UPDATE admin_users SET display_name = :n WHERE id = :id')
+                    ->execute(array(':n' => $sasName, ':id' => $uid));
             } catch (Exception $e) {
             }
         }
@@ -1749,14 +1763,45 @@ function portal_sync_users_from_sas_tree($pdo, $tenantId, $nodes)
 }
 
 /** شجرة مدراء الساس: id واسم والأب. تتحدث من الساس كل دقيقتين. */
+function portal_sas_manager_tree_save($file, $rows)
+{
+    if (!is_array($rows) || !$rows) {
+        return false;
+    }
+    $dir = dirname($file);
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0775, true);
+    }
+    $payload = json_encode(array('v' => 5, 'at' => time(), 'rows' => $rows));
+    if ($payload === false || $payload === '') {
+        return false;
+    }
+    $tmp = $file . '.tmp';
+    if (@file_put_contents($tmp, $payload) === false) {
+        return false;
+    }
+    @chmod($tmp, 0664);
+    if (!@rename($tmp, $file)) {
+        @unlink($file);
+        if (!@rename($tmp, $file)) {
+            @unlink($tmp);
+            return false;
+        }
+    }
+    @chmod($file, 0664);
+    return true;
+}
+
 function portal_sas_manager_tree($pdo)
 {
     static $memo = null;
-    if (is_array($memo)) {
+    static $memoAt = -1;
+    $file = portal_sas_manager_tree_file();
+    $fileAt = is_file($file) ? (int) @filemtime($file) : 0;
+    if (is_array($memo) && $memoAt === $fileAt) {
         return $memo;
     }
     $memo = array();
-    $file = portal_sas_manager_tree_file();
     $saved = array();
     $age = 999999;
     if (is_file($file)) {
@@ -1771,29 +1816,29 @@ function portal_sas_manager_tree($pdo)
     // الصفحة تعتمد الشجرة المحفوظة حتى لو قديمة — السحب الحي يعلّق التنقّل ثواني
     if ($saved && $treeVer >= 4) {
         $memo = $saved;
+        $memoAt = $fileAt;
         return $memo;
     }
     if (!empty($GLOBALS['portal_sas_tree_no_fetch'])) {
         $memo = is_array($saved) ? $saved : array();
+        $memoAt = $fileAt;
         return $memo;
     }
     $fresh = portal_sas_manager_tree_fetch($pdo);
     if ($fresh) {
-        $dir = dirname($file);
-        if (!is_dir($dir)) {
-            @mkdir($dir, 0755, true);
-        }
-        @file_put_contents($file, json_encode(array('v' => 5, 'at' => time(), 'rows' => $fresh)));
+        portal_sas_manager_tree_save($file, $fresh);
         $syncTid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 0;
         portal_sync_users_from_sas_tree($pdo, $syncTid, $fresh);
         $memo = $fresh;
+        $memoAt = is_file($file) ? (int) @filemtime($file) : $fileAt;
         return $memo;
     }
     $memo = $saved;
+    $memoAt = $fileAt;
     return $memo;
 }
 
-function portal_sas_manager_tree_refresh_if_stale($pdo)
+function portal_sas_manager_tree_refresh_if_stale($pdo, $maxAge = 120)
 {
     if (!$pdo || !function_exists('portal_sas_manager_tree_file')) {
         return false;
@@ -1806,7 +1851,11 @@ function portal_sas_manager_tree_refresh_if_stale($pdo)
             $age = time() - (int) $raw['at'];
         }
     }
-    if ($age >= 0 && $age < 600) {
+    $maxAge = (int) $maxAge;
+    if ($maxAge < 0) {
+        $maxAge = 0;
+    }
+    if ($age >= 0 && $age < $maxAge) {
         return false;
     }
     $lock = $file . '.lock';
@@ -1818,20 +1867,17 @@ function portal_sas_manager_tree_refresh_if_stale($pdo)
         return false;
     }
     $fresh = function_exists('portal_sas_manager_tree_fetch') ? portal_sas_manager_tree_fetch($pdo) : array();
+    $savedOk = false;
     if ($fresh) {
-        $dir = dirname($file);
-        if (!is_dir($dir)) {
-            @mkdir($dir, 0755, true);
-        }
-        @file_put_contents($file, json_encode(array('v' => 5, 'at' => time(), 'rows' => $fresh)));
+        $savedOk = portal_sas_manager_tree_save($file, $fresh);
         $syncTid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 0;
-        if (function_exists('portal_sync_users_from_sas_tree')) {
+        if ($savedOk && function_exists('portal_sync_users_from_sas_tree')) {
             portal_sync_users_from_sas_tree($pdo, $syncTid, $fresh);
         }
     }
     flock($fh, LOCK_UN);
     fclose($fh);
-    return !empty($fresh);
+    return !empty($savedOk);
 }
 
 function portal_sas_manager_parent_from_detail($one, $selfId)
@@ -1947,6 +1993,7 @@ function portal_sas_manager_tree_fetch($pdo)
                 continue;
             }
             $parentId = 0;
+            $parentName = '';
             foreach (array('parent_id', 'owner_id', 'manager_id') as $pk) {
                 if ($parentId <= 0 && isset($m[$pk]) && is_numeric($m[$pk]) && (int) $m[$pk] > 0) {
                     $parentId = (int) $m[$pk];
@@ -1968,9 +2015,8 @@ function portal_sas_manager_tree_fetch($pdo)
             if ($parentId === $id) {
                 $parentId = 0;
             }
-            $parentName = '';
             foreach (array('parent_username', 'parent_name') as $nk) {
-                if (!empty($m[$nk]) && !is_array($m[$nk])) {
+                if ($parentName === '' && !empty($m[$nk]) && !is_array($m[$nk])) {
                     $parentName = trim((string) $m[$nk]);
                     break;
                 }
@@ -2023,7 +2069,7 @@ function portal_sas_manager_tree_fetch($pdo)
         }
         $isNew = !isset($knownParents[$id]);
         $detail = null;
-        $memoFresh = is_file($memo) && (time() - (int) @filemtime($memo)) < 900;
+        $memoFresh = is_file($memo) && (time() - (int) @filemtime($memo)) < 120;
         if (!$isNew && $memoFresh) {
             $cached = trim((string) @file_get_contents($memo));
             if ($cached !== '' && (int) $cached > 0) {
@@ -2087,7 +2133,10 @@ function portal_sas_manager_tree_fetch($pdo)
 function portal_sas_tree_maps($pdo)
 {
     static $maps = null;
-    if (is_array($maps)) {
+    static $mapsAt = -1;
+    $file = function_exists('portal_sas_manager_tree_file') ? portal_sas_manager_tree_file() : '';
+    $fileAt = ($file !== '' && is_file($file)) ? (int) @filemtime($file) : 0;
+    if (is_array($maps) && $mapsAt === $fileAt) {
         return $maps;
     }
     $byUser = array();
@@ -2105,6 +2154,7 @@ function portal_sas_tree_maps($pdo)
         $parentOf[$id] = isset($node['parent_id']) ? (int) $node['parent_id'] : 0;
     }
     $maps = array('by_user' => $byUser, 'parent_of' => $parentOf);
+    $mapsAt = ($file !== '' && is_file($file)) ? (int) @filemtime($file) : $fileAt;
     return $maps;
 }
 

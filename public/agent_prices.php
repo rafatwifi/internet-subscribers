@@ -602,16 +602,21 @@ function agent_price_tree_model($pdo, $pool, $homeId)
         $sasOf[$vid] = $sasId;
         $portalBySas[$sasId] = $vid;
     }
-    $systemId = -1;
     $parentOf = array();
-    $needSystem = false;
     foreach ($rows as $id => $r) {
         $parent = 0;
         $sid = isset($sasOf[$id]) ? (int) $sasOf[$id] : 0;
-        if ($sid <= 0) {
-            $parent = $systemId;
-            $needSystem = true;
-        } else {
+        $role = isset($r['role']) ? (string) $r['role'] : '';
+        $keepRoot = ((int) $id === $homeId) || $role === 'admin';
+        if ($sid > 0 && isset($portalBySas[$sid]) && (int) $portalBySas[$sid] !== (int) $id) {
+            unset($rows[$id], $sasOf[$id]);
+            continue;
+        }
+        if ($sid <= 0 && !$keepRoot) {
+            unset($rows[$id], $sasOf[$id]);
+            continue;
+        }
+        if ($sid > 0) {
             $cur = $sid;
             for ($i = 0; $i < 24 && $cur > 0; $i++) {
                 if (!isset($sasParent[$cur])) {
@@ -635,19 +640,6 @@ function agent_price_tree_model($pdo, $pool, $homeId)
             $parent = 0;
         }
         $parentOf[$id] = $parent;
-    }
-    if ($needSystem) {
-        $rows[$systemId] = array(
-            'id' => $systemId,
-            'username' => 'System',
-            'display_name' => 'System',
-            'role' => '',
-            'is_active' => 1,
-            'sas_manager_id' => 0,
-            'reports_to_user_id' => 0,
-            'system_group' => 1,
-        );
-        $parentOf[$systemId] = 0;
     }
     foreach (array_keys($parentOf) as $id) {
         $seen = array($id => true);
@@ -1027,6 +1019,9 @@ if ($wantSheet) {
 }
 if (!$sheetFast) {
 $tid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 1;
+if (function_exists('portal_sas_manager_tree_refresh_if_stale')) {
+    portal_sas_manager_tree_refresh_if_stale($pdo, 15);
+}
 if ($isPriceAdmin && $tid > 1 && function_exists('agent_price_ensure_sas_tree_agents')) {
     agent_price_ensure_sas_tree_agents($pdo);
 }
@@ -1390,7 +1385,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
     $back = 'agent_prices.php?agent=' . (int) $agentId;
     if ($action === 'price_self_toggle' && ($isPriceAdmin || $isAccPrice) && $agentId !== $homeId && !empty($viewerMayGrant)) {
-        $on = post('agent_price_self', '1') === '1';
+        $on = post('agent_price_self', '0') === '1';
         $companyId = (int) post('company_id', '0');
         if ($companyId > 0 && function_exists('account_agent_company_price_self_set')) {
             account_agent_company_price_self_set($pdo, $agentId, $companyId, $on);
@@ -1583,6 +1578,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         if ($agentId !== $homeId) {
             $tooLow = array();
+            foreach ($rowsIn as $rowFloor) {
+                if (!is_array($rowFloor)) {
+                    continue;
+                }
+                $floorName = isset($rowFloor['profile_name']) ? trim((string) $rowFloor['profile_name']) : '';
+                if ($floorName === '') {
+                    continue;
+                }
+                $floorPid = isset($rowFloor['profile_id']) ? (int) $rowFloor['profile_id'] : 0;
+                $postedCost = isset($rowFloor['wholesale_price']) ? (float) $rowFloor['wholesale_price'] : 0;
+                $parentCost = function_exists('account_price_parent_floor')
+                    ? (float) account_price_parent_floor($pdo, $agentId, $floorName, $floorPid)
+                    : 0;
+                $postedAgent = isset($rowFloor['agent_price']) ? (float) $rowFloor['agent_price'] : 0;
+                $postedRetail = isset($rowFloor['retail_price']) ? (float) $rowFloor['retail_price'] : 0;
+                if ($parentCost > 0 && (
+                    ($postedCost > 0 && $postedCost < $parentCost)
+                    || ($postedAgent > 0 && $postedAgent < $parentCost)
+                    || ($postedRetail > 0 && $postedRetail < $parentCost)
+                )) {
+                    $tooLow[] = $floorName;
+                }
+            }
         } elseif ($agentId === $homeId && function_exists('account_agent_price_self_on') && account_agent_price_self_on($pdo, $homeId)) {
             $tooLow = array();
         }
@@ -1636,7 +1654,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $w = $assignedSave;
                     }
                     if (!isset($row['agent_price'])) {
-                        $ap = $oldAp > 0 ? $oldAp : ($postedW > 0 ? $postedW : $oldW);
+                        $ap = $postedW > 0 ? $postedW : ($oldAp > 0 ? $oldAp : $oldW);
                     }
                 } elseif ($agentId !== $homeId) {
                     if (empty($viewerMayGrant)) {
@@ -1738,16 +1756,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
             }
             $downPrice = 0;
-            if (!$isAccPrice && $agentId === $homeId) {
-                if ($subP !== null && (float) $subP > 0) {
+            if (!$isAccPrice) {
+                if ($agentId === $homeId && $subP !== null && (float) $subP > 0) {
                     $downPrice = (float) $subP;
                 } elseif ($ap > 0) {
                     $downPrice = (float) $ap;
+                } elseif ($subP !== null && (float) $subP > 0) {
+                    $downPrice = (float) $subP;
                 } elseif ($w > 0) {
                     $downPrice = (float) $w;
                 }
-            } elseif (!$isAccPrice && $agentId !== $homeId && $ap > 0) {
-                $downPrice = (float) $ap;
             }
             if ($downPrice > 0) {
                 $retailDown = ($rp !== null && (float) $rp > 0) ? (float) $rp : $downPrice;
@@ -1760,8 +1778,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
         $downCount = 0;
-        if ($downLines) {
-            $downCount = agent_price_copy_down($pdo, agent_price_people_under($pdo, $agentId, $agents), $downLines);
+        if ($downLines && function_exists('account_price_copy_same_down')) {
+            $downCount = account_price_copy_same_down($pdo, $agentId, $downLines);
         }
         if ($n > 0 && function_exists('activity_log')) {
             activity_log($pdo, 0, 'card_price', $agentId, 'card_price', 'تسعير خدمات وكيل', '');
@@ -1784,9 +1802,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 if (!$wantSheet) {
-render_header($isEn ? 'Package prices' : 'تسعير الباقات', 'agent_prices');
+render_header($isEn ? 'Packages' : 'الباقات', 'agent_prices');
 ?>
-<p style="margin:0 0 12px"><a class="btn ghost" href="plans.php"><?php echo e($isEn ? 'Back to packages' : 'رجوع للباقات'); ?></a></p>
 <div class="price-layout">
 <div class="panel agent-pick-panel" id="agentPickPanel">
     <style>
@@ -2308,18 +2325,17 @@ foreach ($picker as $downOpt) {
                             <strong><?php echo e($grpName); ?></strong>
                             <?php if (!$isSelf && !empty($viewerMayGrant) && ($isPriceAdmin || $isAccPrice) && $lineCo > 0 && function_exists('account_agent_company_price_self_flag')): ?>
                                 <?php $coSelf = account_agent_company_price_self_flag($pdo, $aid, $lineCo); ?>
-                                <form method="post" class="price-self-toggle js-co-toggle">
-                                    <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
-                                    <input type="hidden" name="action" value="price_self_toggle">
-                                    <input type="hidden" name="agent_id" value="<?php echo (int) $aid; ?>">
-                                    <input type="hidden" name="company_id" value="<?php echo (int) $lineCo; ?>">
-                                    <input type="hidden" name="agent_price_self" class="js-co-self" value="<?php echo $coSelf ? '1' : '0'; ?>">
+                                <div class="price-self-toggle js-co-toggle"
+                                     data-csrf="<?php echo e(csrf_token()); ?>"
+                                     data-agent="<?php echo (int) $aid; ?>"
+                                     data-company="<?php echo (int) $lineCo; ?>">
+                                    <input type="hidden" class="js-co-self" value="<?php echo $coSelf ? '1' : '0'; ?>">
                                     <label class="toggle">
                                         <input type="checkbox" class="js-co-chk" <?php echo $coSelf ? 'checked' : ''; ?>>
                                         <span class="toggle-ui"></span>
                                         <span class="toggle-text"><?php echo e($isEn ? 'Grant pricing' : 'منح التسعير'); ?></span>
                                     </label>
-                                </form>
+                                </div>
                             <?php endif; ?>
                         </td>
                     </tr>
@@ -2419,6 +2435,13 @@ foreach ($picker as $downOpt) {
                     }
                     $savedAp = ($have && isset($have['agent_price'])) ? (float) $have['agent_price'] : 0;
                     $savedW = ($have && isset($have['wholesale_price'])) ? (float) $have['wholesale_price'] : 0;
+                    $selfTop = false;
+                    if ($isSelf && $homeId > 0 && function_exists('account_user_boss_id')) {
+                        $selfTop = ((int) account_user_boss_id($pdo, $homeId) <= 0);
+                    }
+                    if ($isSelf && $selfTop && $savedW > 0) {
+                        $pricedByAgent = true;
+                    }
                     $selfCost = 0;
                     $selfLocked = false;
                     if ($isSelf) {
@@ -2579,7 +2602,27 @@ window.agentPriceBind = function (root) {
       chk.dataset.bound = '1';
       chk.addEventListener('change', function () {
         val.value = chk.checked ? '1' : '0';
-        form.submit();
+        var post = document.createElement('form');
+        post.method = 'post';
+        post.action = 'agent_prices.php';
+        post.style.display = 'none';
+        var fields = {
+          csrf: form.getAttribute('data-csrf') || '',
+          action: 'price_self_toggle',
+          agent_id: form.getAttribute('data-agent') || '',
+          company_id: form.getAttribute('data-company') || '',
+          agent_price_self: chk.checked ? '1' : '0'
+        };
+        for (var key in fields) {
+          if (!Object.prototype.hasOwnProperty.call(fields, key)) continue;
+          var input = document.createElement('input');
+          input.type = 'hidden';
+          input.name = key;
+          input.value = fields[key];
+          post.appendChild(input);
+        }
+        document.body.appendChild(post);
+        post.submit();
       });
     })(coForms[ci]);
   }

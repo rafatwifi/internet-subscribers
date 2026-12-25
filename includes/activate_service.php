@@ -517,6 +517,16 @@ function activate_one_subscriber($pdo, $config, $subscriberId, $opts = array())
         if ($ownTx) {
             $pdo->commit();
         }
+        if (function_exists('account_record_activation_profit')) {
+            account_record_activation_profit(
+                $pdo,
+                $subscriptionId,
+                $subscriberId,
+                $serviceName,
+                isset($sasPid) ? (int) $sasPid : 0,
+                $monthlyPrice
+            );
+        }
 
         if (!empty($opts['simple_msg'])) {
             $okMsg = 'تم تفعيل المشترك';

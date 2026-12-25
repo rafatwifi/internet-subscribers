@@ -1129,6 +1129,10 @@ function apply_subscriber_days_left($pdo, $subscriberId, $days, $planId = 0)
         ':status' => $newStatus,
     ));
     $newId = (int) $pdo->lastInsertId();
+    if ($monthlySaved > 0 && function_exists('account_record_activation_profit')) {
+        $sasPidProfit = isset($plan['sas_profile_id']) ? (int) $plan['sas_profile_id'] : 0;
+        account_record_activation_profit($pdo, $newId, $subscriberId, $plan['name'], $sasPidProfit, $monthlySaved);
+    }
     if (function_exists('activity_log')) {
         activity_log(
             $pdo,

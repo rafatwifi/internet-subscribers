@@ -65,7 +65,7 @@ if (function_exists('sas_ping_warm')) {
 }
 if (function_exists('portal_sas_manager_tree_refresh_if_stale')) {
     try {
-        @portal_sas_manager_tree_refresh_if_stale($pdo);
+        @portal_sas_manager_tree_refresh_if_stale($pdo, 30);
     } catch (Exception $e) {
     }
 }

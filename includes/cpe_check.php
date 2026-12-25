@@ -1612,10 +1612,12 @@ function cpe_check_candidates($pdo, $limit = 1, $force = false, $tenantId = 0, $
     }
 }
 
-function cpe_queue_rows($pdo, $tenantId = 0, $isEn = false)
+function cpe_queue_rows($pdo, $tenantId = 0, $isEn = false, $ownOnly = false)
 {
     cpe_check_ensure($pdo);
-    $scope = cpe_scope_sql('c');
+    $scope = $ownOnly && (int) $tenantId > 0
+        ? (' AND c.tenant_id = ' . (int) $tenantId)
+        : cpe_scope_sql('c');
     if ($scope === '' && (int) $tenantId > 0) {
         $scope = ' AND c.tenant_id = ' . (int) $tenantId;
     }
@@ -2200,7 +2202,7 @@ function cpe_alert_rows($pdo, $tenantId = 0)
     return cpe_status_rows($pdo, $tenantId, true);
 }
 
-function cpe_status_rows($pdo, $tenantId = 0, $alertsOnly = false)
+function cpe_status_rows($pdo, $tenantId = 0, $alertsOnly = false, $ownOnly = false)
 {
     cpe_check_ensure($pdo);
     $params = array();
@@ -2220,8 +2222,12 @@ function cpe_status_rows($pdo, $tenantId = 0, $alertsOnly = false)
             LEFT JOIN subscriber_cpe p ON p.tenant_id = c.tenant_id AND p.username = c.username
             WHERE c.username IS NOT NULL AND c.username <> ""';
     }
-    // نطاق الوكالة الحالية + التابعة عبر cpe_scope_sql على الكاش
-    $sql .= cpe_scope_sql('c');
+    // صفحة المتابعة تعرض وكالة الحساب فقط، إذا المتابعة مفعّلة عندها
+    if ($ownOnly && (int) $tenantId > 0) {
+        $sql .= ' AND c.tenant_id = ' . (int) $tenantId;
+    } else {
+        $sql .= cpe_scope_sql('c');
+    }
     // 10M أحمر → فشل دخول برتقالي → فرق ابتائم أزرق → سليم
     $sql .= ' ORDER BY
                 CASE WHEN c.is_online = 1 THEN 0 ELSE 1 END ASC,

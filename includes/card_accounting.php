@@ -221,6 +221,211 @@ function portal_price_margin($pdo, $userId, $serviceName, $sasId, $sellStored, $
     return array('sell' => $sell, 'cost' => $cost, 'profit' => $gain);
 }
 
+function account_profit_user_label($pdo, $userId)
+{
+    $userId = (int) $userId;
+    if ($userId <= 0 || !$pdo) {
+        return '';
+    }
+    try {
+        $st = $pdo->prepare('SELECT username, display_name FROM admin_users WHERE id = :id LIMIT 1');
+        $st->execute(array(':id' => $userId));
+        $row = $st->fetch();
+    } catch (Exception $e) {
+        return '';
+    }
+    if (!$row) {
+        return '';
+    }
+    $display = isset($row['display_name']) ? trim((string) $row['display_name']) : '';
+    if ($display !== '') {
+        return $display;
+    }
+    return isset($row['username']) ? trim((string) $row['username']) : '';
+}
+
+function account_profit_chain_ids($pdo, $leafId)
+{
+    $ids = array();
+    $cur = (int) $leafId;
+    $guard = 0;
+    while ($cur > 0 && $guard < 24) {
+        $guard++;
+        if (in_array($cur, $ids, true)) {
+            break;
+        }
+        $ids[] = $cur;
+        $cur = function_exists('account_user_boss_id') ? (int) account_user_boss_id($pdo, $cur) : 0;
+    }
+    return $ids;
+}
+
+function account_profit_page_cost($pdo, $userId, $name, $sasId)
+{
+    $paid = function_exists('account_saved_purchase_price')
+        ? (float) account_saved_purchase_price($pdo, $userId, $name, $sasId)
+        : 0;
+    return $paid > 0 ? $paid : 0;
+}
+
+function ensure_activation_profit_table($pdo)
+{
+    static $ready = false;
+    if ($ready || !$pdo) {
+        return;
+    }
+    try {
+        $pdo->exec(
+            'CREATE TABLE IF NOT EXISTS activation_profit_ledger (
+                id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+                subscription_id INT UNSIGNED NOT NULL,
+                subscriber_id INT UNSIGNED NOT NULL,
+                beneficiary_user_id INT UNSIGNED NOT NULL,
+                agency_user_id INT UNSIGNED NOT NULL DEFAULT 0,
+                profile_name VARCHAR(190) NOT NULL DEFAULT "",
+                cost_price DECIMAL(12,2) NOT NULL DEFAULT 0,
+                sell_price DECIMAL(12,2) NOT NULL DEFAULT 0,
+                profit DECIMAL(12,2) NOT NULL DEFAULT 0,
+                created_at DATETIME NOT NULL,
+                UNIQUE KEY uq_profit_hop (subscription_id, beneficiary_user_id),
+                KEY idx_profit_user (beneficiary_user_id, created_at)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4'
+        );
+        $ready = true;
+    } catch (Exception $e) {
+        $ready = false;
+    }
+}
+
+function account_record_activation_profit($pdo, $subscriptionId, $subscriberId, $serviceName, $sasId, $sellPrice, $when = '')
+{
+    $subscriptionId = (int) $subscriptionId;
+    $subscriberId = (int) $subscriberId;
+    $sellPrice = (float) $sellPrice;
+    $serviceName = trim((string) $serviceName);
+    if ($subscriptionId <= 0 || $subscriberId <= 0 || $serviceName === '' || $sellPrice <= 0 || !$pdo) {
+        return 0;
+    }
+    ensure_activation_profit_table($pdo);
+    $leafId = 0;
+    try {
+        $st = $pdo->prepare('SELECT agent_user_id FROM subscribers WHERE id = :id LIMIT 1');
+        $st->execute(array(':id' => $subscriberId));
+        $leafId = (int) $st->fetchColumn();
+    } catch (Exception $e) {
+        $leafId = 0;
+    }
+    if ($leafId <= 0 && function_exists('current_admin')) {
+        $me = current_admin();
+        $leafId = $me ? (int) $me['id'] : 0;
+    }
+    if ($leafId <= 0) {
+        return 0;
+    }
+    $chain = account_profit_chain_ids($pdo, $leafId);
+    if (!$chain) {
+        return 0;
+    }
+    if ($when === '') {
+        $when = date('Y-m-d H:i:s');
+    }
+    $wrote = 0;
+    $count = count($chain);
+    for ($i = 0; $i < $count; $i++) {
+        $uid = (int) $chain[$i];
+        $cost = account_profit_page_cost($pdo, $uid, $serviceName, $sasId);
+        if ($i === 0) {
+            $sell = $sellPrice;
+            $agencyId = $uid;
+        } else {
+            $childId = (int) $chain[$i - 1];
+            $sell = account_profit_page_cost($pdo, $childId, $serviceName, $sasId);
+            $agencyId = $childId;
+        }
+        $profit = $sell - $cost;
+        if ($profit < 0) {
+            $profit = 0;
+        }
+        try {
+            $ins = $pdo->prepare(
+                'INSERT INTO activation_profit_ledger
+                    (subscription_id, subscriber_id, beneficiary_user_id, agency_user_id, profile_name, cost_price, sell_price, profit, created_at)
+                 VALUES (:sub, :sid, :ben, :ag, :pkg, :cost, :sell, :profit, :at)
+                 ON DUPLICATE KEY UPDATE
+                    agency_user_id = VALUES(agency_user_id),
+                    profile_name = VALUES(profile_name),
+                    cost_price = VALUES(cost_price),
+                    sell_price = VALUES(sell_price),
+                    profit = VALUES(profit)'
+            );
+            $ins->execute(array(
+                ':sub' => $subscriptionId,
+                ':sid' => $subscriberId,
+                ':ben' => $uid,
+                ':ag' => $agencyId,
+                ':pkg' => $serviceName,
+                ':cost' => $cost,
+                ':sell' => $sell,
+                ':profit' => $profit,
+                ':at' => $when,
+            ));
+            $wrote++;
+        } catch (Exception $eIns) {
+        }
+    }
+    return $wrote;
+}
+
+function account_profit_backfill_month($pdo, $since, $until)
+{
+    if (!$pdo) {
+        return;
+    }
+    ensure_activation_profit_table($pdo);
+    $sql = 'SELECT sub.id, sub.subscriber_id, sub.service_name, sub.monthly_price, sub.created_at, s.agent_user_id
+            FROM subscriptions sub
+            JOIN subscribers s ON s.id = sub.subscriber_id
+            WHERE sub.monthly_price > 0';
+    $bind = array();
+    if (trim((string) $since) !== '') {
+        $sql .= ' AND sub.created_at >= :a';
+        $bind[':a'] = $since;
+    }
+    if (trim((string) $until) !== '') {
+        $sql .= ' AND sub.created_at < :b';
+        $bind[':b'] = $until;
+    }
+    $sql .= ' ORDER BY sub.id DESC LIMIT 400';
+    try {
+        $st = $pdo->prepare($sql);
+        $st->execute($bind);
+        $rows = $st->fetchAll();
+    } catch (Exception $e) {
+        return;
+    }
+    foreach ($rows as $row) {
+        $subId = (int) $row['id'];
+        try {
+            $chk = $pdo->prepare('SELECT id FROM activation_profit_ledger WHERE subscription_id = :id LIMIT 1');
+            $chk->execute(array(':id' => $subId));
+            if ($chk->fetchColumn()) {
+                continue;
+            }
+        } catch (Exception $eChk) {
+            continue;
+        }
+        account_record_activation_profit(
+            $pdo,
+            $subId,
+            (int) $row['subscriber_id'],
+            (string) $row['service_name'],
+            0,
+            (float) $row['monthly_price'],
+            (string) $row['created_at']
+        );
+    }
+}
+
 function portal_subscriber_profit_rows($pdo, $since, $until)
 {
     $out = array('rows' => array(), 'total' => 0.0);
@@ -229,23 +434,27 @@ function portal_subscriber_profit_rows($pdo, $since, $until)
     }
     $me = function_exists('current_admin') ? current_admin() : null;
     $uid = $me ? (int) $me['id'] : 0;
-    $scope = function_exists('subscriber_agent_scope_sql') ? subscriber_agent_scope_sql('s') : '';
-    $sql = 'SELECT sub.created_at, sub.service_name, sub.monthly_price, sub.cost_price, s.name, s.phone, s.sas_username
-            FROM subscriptions sub
-            JOIN subscribers s ON s.id = sub.subscriber_id
-            WHERE 1=1' . $scope;
-    $bind = array();
+    if ($uid <= 0) {
+        return $out;
+    }
+    ensure_activation_profit_table($pdo);
+    $sql = 'SELECT l.created_at, l.profile_name, l.cost_price, l.sell_price, l.profit,
+                   l.agency_user_id, s.name, s.phone, s.sas_username
+            FROM activation_profit_ledger l
+            JOIN subscribers s ON s.id = l.subscriber_id
+            WHERE l.beneficiary_user_id = :uid';
+    $bind = array(':uid' => $uid);
     $since = trim((string) $since);
     $until = trim((string) $until);
     if ($since !== '') {
-        $sql .= ' AND sub.created_at >= :a';
+        $sql .= ' AND l.created_at >= :a';
         $bind[':a'] = $since;
     }
     if ($until !== '') {
-        $sql .= ' AND sub.created_at < :b';
+        $sql .= ' AND l.created_at < :b';
         $bind[':b'] = $until;
     }
-    $sql .= ' ORDER BY sub.id DESC LIMIT 400';
+    $sql .= ' ORDER BY l.id DESC LIMIT 400';
     try {
         $st = $pdo->prepare($sql);
         $st->execute($bind);
@@ -254,28 +463,24 @@ function portal_subscriber_profit_rows($pdo, $since, $until)
         $raw = array();
     }
     foreach ($raw as $ar) {
-        $pkg = isset($ar['service_name']) ? (string) $ar['service_name'] : '';
-        $margin = portal_price_margin(
-            $pdo,
-            $uid,
-            $pkg,
-            0,
-            isset($ar['monthly_price']) ? $ar['monthly_price'] : 0,
-            isset($ar['cost_price']) ? $ar['cost_price'] : 0
-        );
-        $out['total'] += $margin['profit'];
+        $profit = isset($ar['profit']) ? (float) $ar['profit'] : 0;
+        $out['total'] += $profit;
         $who = isset($ar['name']) ? trim((string) $ar['name']) : '';
         if ($who === '' && !empty($ar['sas_username'])) {
             $who = (string) $ar['sas_username'];
         }
+        $agencyId = isset($ar['agency_user_id']) ? (int) $ar['agency_user_id'] : 0;
+        $agency = function_exists('account_profit_user_label') ? account_profit_user_label($pdo, $agencyId) : '';
         $out['rows'][] = array(
             'when' => isset($ar['created_at']) ? (string) $ar['created_at'] : '',
             'name' => $who,
             'phone' => isset($ar['phone']) ? (string) $ar['phone'] : '',
-            'pkg' => $pkg,
-            'sell' => $margin['sell'],
-            'cost' => $margin['cost'],
-            'profit' => $margin['profit'],
+            'pkg' => isset($ar['profile_name']) ? (string) $ar['profile_name'] : '',
+            'sell' => isset($ar['sell_price']) ? (float) $ar['sell_price'] : 0,
+            'cost' => isset($ar['cost_price']) ? (float) $ar['cost_price'] : 0,
+            'profit' => $profit,
+            'agency' => $agency,
+            'user' => !empty($ar['sas_username']) ? (string) $ar['sas_username'] : $who,
         );
     }
     return $out;
@@ -4186,4 +4391,118 @@ function run_card_debt_reminders($pdo, $config, $limit = 40)
         usleep(120000);
     }
     return $out;
+}
+
+function account_price_row_charge($row)
+{
+    if (!is_array($row)) {
+        return 0.0;
+    }
+    $sub = isset($row['subagent_price']) ? (float) $row['subagent_price'] : 0;
+    $agent = isset($row['agent_price']) ? (float) $row['agent_price'] : 0;
+    $wholesale = isset($row['wholesale_price']) ? (float) $row['wholesale_price'] : 0;
+    if ($sub > $agent && $sub > $wholesale) {
+        return $sub;
+    }
+    if ($agent > 0) {
+        return $agent;
+    }
+    if ($sub > 0) {
+        return $sub;
+    }
+    return $wholesale > 0 ? $wholesale : 0.0;
+}
+
+function account_price_descendant_ids($pdo, $rootId)
+{
+    $rootId = (int) $rootId;
+    $out = array();
+    if ($rootId <= 0 || !$pdo || !function_exists('account_user_boss_id')) {
+        return $out;
+    }
+    try {
+        $rows = $pdo->query(
+            'SELECT id FROM admin_users
+             WHERE role IN ("admin", "agent", "group_manager")'
+        )->fetchAll();
+    } catch (Exception $e) {
+        return $out;
+    }
+    foreach ($rows as $row) {
+        $id = isset($row['id']) ? (int) $row['id'] : 0;
+        if ($id <= 0 || $id === $rootId) {
+            continue;
+        }
+        $cur = $id;
+        for ($hop = 0; $hop < 24; $hop++) {
+            $boss = (int) account_user_boss_id($pdo, $cur);
+            if ($boss === $rootId) {
+                $out[] = $id;
+                break;
+            }
+            if ($boss <= 0 || $boss === $cur) {
+                break;
+            }
+            $cur = $boss;
+        }
+    }
+    return $out;
+}
+
+function account_price_parent_floor($pdo, $userId, $profileName, $profileId)
+{
+    $userId = (int) $userId;
+    if ($userId <= 0 || !$pdo || !function_exists('account_user_boss_id')) {
+        return 0.0;
+    }
+    $boss = (int) account_user_boss_id($pdo, $userId);
+    if ($boss <= 0 || !function_exists('agent_card_price_get')) {
+        return 0.0;
+    }
+    $row = agent_card_price_get($pdo, $boss, (int) $profileId, (string) $profileName);
+    return account_price_row_charge($row);
+}
+
+function account_price_copy_same_down($pdo, $rootId, $lines)
+{
+    $rootId = (int) $rootId;
+    if ($rootId <= 0 || !$pdo || !is_array($lines) || !function_exists('agent_card_price_save')) {
+        return 0;
+    }
+    $ids = account_price_descendant_ids($pdo, $rootId);
+    $nUsers = 0;
+    foreach ($ids as $uid) {
+        $uid = (int) $uid;
+        if ($uid <= 0) {
+            continue;
+        }
+        $wrote = false;
+        foreach ($lines as $line) {
+            if (!is_array($line)) {
+                continue;
+            }
+            $name = isset($line['name']) ? trim((string) $line['name']) : '';
+            $price = isset($line['price']) ? (float) $line['price'] : 0;
+            if ($name === '' || $price <= 0) {
+                continue;
+            }
+            $pid = isset($line['pid']) ? (int) $line['pid'] : 0;
+            $retail = isset($line['retail']) ? (float) $line['retail'] : 0;
+            if ($retail < $price) {
+                $retail = $price;
+            }
+            if (agent_card_price_save($pdo, $uid, $pid, $name, $price, $price, $retail, $price)) {
+                try {
+                    $pdo->prepare('UPDATE agent_card_prices SET price_by_agent = 0 WHERE agent_user_id = :a AND profile_name = :n')
+                        ->execute(array(':a' => $uid, ':n' => $name));
+                } catch (Exception $eBy) {
+                }
+                $wrote = true;
+            }
+        }
+        if ($wrote) {
+            $nUsers++;
+        }
+    }
+    return $nUsers;
 }

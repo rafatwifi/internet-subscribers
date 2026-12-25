@@ -137,6 +137,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         @set_time_limit(45);
         $forceIps = post('force') === '1';
+        $tidSync = $tid > 0 ? $tid : 1;
+        if (!function_exists('cpe_watch_flag') || !cpe_watch_flag($pdo, $tidSync)) {
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(array('ok' => true, 'ips' => array(), 'at' => time(), 'off' => 1));
+            exit;
+        }
         cpe_refresh_live_ips($pdo, $config, $forceIps, $forceIps ? 0 : 10);
         $want = post('users', '');
         $list = array();
@@ -166,7 +172,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($action === 'scan_arm') {
             @set_time_limit(70);
             cpe_refresh_live_ips($pdo, $config, false, 12);
-            $queue = cpe_queue_rows($pdo, $tid, $isEn);
+            $queue = cpe_queue_rows($pdo, $tid, $isEn, true);
             header('Content-Type: application/json; charset=utf-8');
             echo json_encode(array(
                 'ok' => true,
@@ -202,7 +208,7 @@ $tid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 0;
 $watchTid = $tid > 0 ? $tid : 1;
 $watchOn = function_exists('cpe_watch_flag') && cpe_watch_flag($pdo, $watchTid);
 $watchReady = function_exists('cpe_watch_is_on') && cpe_watch_is_on($pdo, $watchTid);
-$rows = cpe_status_rows($pdo, $tid, false);
+$rows = ($watchOn && $tid > 0) ? cpe_status_rows($pdo, $tid, false, true) : array();
 list($cpeUser, $cpePass) = function_exists('cpe_agency_creds')
     ? cpe_agency_creds($pdo, $tid > 0 ? $tid : 1, isset($config) ? $config : null)
     : array('', '');
@@ -832,6 +838,7 @@ td.cpe-ip, th.cpe-ip {
             openKeyPop();
           }
           if (on && watchReady) startScan();
+          if (!on) window.location.reload();
         })
         .catch(function () {
           watchOn.checked = !on;
@@ -1375,6 +1382,10 @@ td.cpe-ip, th.cpe-ip {
 
   var ipsBusy = false;
   function syncIps(force, done) {
+    if (!watchOn || !watchOn.checked) {
+      if (typeof done === 'function') done();
+      return;
+    }
     if (ipsBusy) {
       if (typeof done === 'function') done();
       return;

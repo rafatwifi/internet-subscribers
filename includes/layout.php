@@ -1718,7 +1718,7 @@ if ($infoMissing):
                     <a class="<?php echo $active === 'cards' ? 'active' : ''; ?>" href="cards.php"><?php echo nav_side_ico('cards'); ?><?php echo e($isEn ? 'Cards' : 'الكارتات'); ?></a>
                     <?php endif; ?>
                     <?php if ($showPlans): ?>
-                    <a class="<?php echo $active === 'plans' ? 'active' : ''; ?>" href="plans.php"><?php echo nav_side_ico('plans'); ?><?php echo e(t('plans')); ?></a>
+                    <a class="<?php echo ($active === 'plans' || $active === 'agent_prices') ? 'active' : ''; ?>" href="agent_prices.php"><?php echo nav_side_ico('plans'); ?><?php echo e(t('plans')); ?></a>
                     <?php endif; ?>
                     <?php if ($showAccountant): ?>
                     <a class="<?php echo $active === 'accountants' ? 'active' : ''; ?>" href="agents.php?view=accountant"><?php echo nav_side_ico('accountants'); ?><?php echo e($isEn ? 'Accountant' : 'المحاسب'); ?></a>
@@ -1834,7 +1834,7 @@ if ($infoMissing):
                 <summary><?php echo nav_side_ico('reports'); ?><span><?php echo e($isEn ? 'Accounts' : 'الحسابات'); ?></span><i class="nav-caret" aria-hidden="true"></i></summary>
                 <div class="side-sub">
                     <?php if ($showPlansNav): ?>
-                    <a class="<?php echo $active === 'plans' ? 'active' : ''; ?>" href="plans.php"><?php echo nav_side_ico('plans'); ?><?php echo e(t('plans')); ?></a>
+                    <a class="<?php echo ($active === 'plans' || $active === 'agent_prices') ? 'active' : ''; ?>" href="agent_prices.php"><?php echo nav_side_ico('plans'); ?><?php echo e(t('plans')); ?></a>
                     <?php endif; ?>
                     <?php if ($showAccountantNav): ?>
                     <a class="<?php echo $active === 'accountants' ? 'active' : ''; ?>" href="agents.php?view=accountant"><?php echo nav_side_ico('accountants'); ?><?php echo e($isEn ? 'Accountant' : 'المحاسب'); ?></a>
