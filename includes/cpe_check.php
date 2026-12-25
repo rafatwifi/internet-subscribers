@@ -165,6 +165,16 @@ function cpe_agency_creds_ensure($pdo)
         $pdo->exec('UPDATE tenants SET cpe_http_user = "", cpe_http_pass = "", cpe_http_pass_extra = NULL, cpe_watch_on = 0 WHERE id = 1');
     } catch (Exception $e) {
     }
+    // وكالة بلا يوزر/باسورد محفوظ: المتابعة مطفية وماكو محاولة دخول
+    try {
+        $pdo->exec(
+            'UPDATE tenants SET cpe_watch_on = 0
+             WHERE id > 1
+               AND (cpe_http_pass IS NULL OR TRIM(cpe_http_pass) = "")
+               AND cpe_watch_on <> 0'
+        );
+    } catch (Exception $eOff) {
+    }
 }
 
 function cpe_tenant_owns_creds($tenantId)
@@ -183,8 +193,8 @@ function cpe_agency_creds($pdo, $tenantId, $config = null)
     if (isset($cache[$tid])) {
         return $cache[$tid];
     }
-    $user = 'ubnt';
-    $pass = 'ubnt';
+    $user = '';
+    $pass = '';
     if ($pdo) {
         cpe_agency_creds_ensure($pdo);
         try {
@@ -192,18 +202,20 @@ function cpe_agency_creds($pdo, $tenantId, $config = null)
             $st->execute(array(':id' => $tid));
             $row = $st->fetch(PDO::FETCH_ASSOC);
             if ($row) {
-                if (trim((string) $row['cpe_http_user']) !== '') {
-                    $user = trim((string) $row['cpe_http_user']);
-                }
-                if ((string) $row['cpe_http_pass'] !== '') {
-                    $pass = (string) $row['cpe_http_pass'];
-                }
+                $user = trim((string) $row['cpe_http_user']);
+                $pass = (string) $row['cpe_http_pass'];
             }
         } catch (Exception $e) {
         }
     }
     $cache[$tid] = array($user, $pass);
     return $cache[$tid];
+}
+
+function cpe_agency_has_creds($pdo, $tenantId)
+{
+    list($user, $pass) = cpe_agency_creds($pdo, $tenantId);
+    return trim((string) $pass) !== '';
 }
 
 function cpe_watch_is_on($pdo, $tenantId)
@@ -249,9 +261,16 @@ function cpe_watch_set($pdo, $tenantId, $on)
         return false;
     }
     cpe_agency_creds_ensure($pdo);
+    $wantOn = (bool) $on;
+    if ($wantOn && !cpe_agency_has_creds($pdo, $tid)) {
+        $on = false;
+    }
     try {
         $st = $pdo->prepare('UPDATE tenants SET cpe_watch_on = :on WHERE id = :id');
         $st->execute(array(':on' => $on ? 1 : 0, ':id' => $tid));
+        if ($wantOn && !$on) {
+            return false;
+        }
         return true;
     } catch (Exception $e) {
         return false;
@@ -406,11 +425,35 @@ function cpe_open_passwords($pdo, $tenantId, $row, $config = null)
     return $list;
 }
 
+function cpe_radio_reachable($ip)
+{
+    $ip = trim((string) $ip);
+    if ($ip === '') {
+        return false;
+    }
+    if (!function_exists('devices_http_request')) {
+        return true;
+    }
+    foreach (array('https://' . $ip . '/', 'http://' . $ip . '/') as $url) {
+        $seed = devices_http_request($url, array(
+            'timeout' => 2,
+            'follow' => false,
+        ));
+        if (!empty($seed['code'])) {
+            return true;
+        }
+    }
+    return false;
+}
+
 function cpe_probe_passwords($kind, $ip, $user, $passwords)
 {
     $last = array('ok' => false, 'error' => 'auth');
     if (!is_array($passwords) || !$passwords) {
         return $last;
+    }
+    if (!cpe_radio_reachable($ip)) {
+        return array('ok' => false, 'error' => 'unreach');
     }
     foreach ($passwords as $pass) {
         $probe = cpe_probe_kind($kind, $ip, $user, $pass);
@@ -1388,8 +1431,15 @@ function cpe_check_one($pdo, $config, $username, $ip, $onlineSince, $tenantId = 
     } else {
         $row['tenant_id'] = $tid;
     }
+    $loginPasses = cpe_login_passwords($pdo, $tid, $row, $config);
+    if (!$loginPasses) {
+        return false;
+    }
     list($user, $pass, $kind) = cpe_check_credentials($config, $row, $pdo, $tid);
-    $probe = cpe_probe_passwords($kind, $ip, $user, cpe_login_passwords($pdo, $tid, $row, $config));
+    if (trim((string) $user) === '') {
+        $user = ($kind === 'tplink' || $kind === 'tenda') ? 'admin' : 'ubnt';
+    }
+    $probe = cpe_probe_passwords($kind, $ip, $user, $loginPasses);
     if (!empty($probe['ok']) && !empty($probe['pass'])) {
         $row['pass_custom'] = (string) $probe['pass'];
     }
@@ -1678,6 +1728,8 @@ function cpe_row_view($row, $isEn = false)
         $err = isset($row['last_error']) ? (string) $row['last_error'] : '';
         if ($err === 'status') {
             $note = $isEn ? 'Status read failed' : 'تعذر قراءة الحالة';
+        } elseif ($err === 'unreach') {
+            $note = $isEn ? 'Radio unreachable' : 'تعذر الوصول';
         } else {
             $note = $isEn ? 'Login failed' : 'فشل الدخول';
         }
@@ -1708,7 +1760,7 @@ function cpe_row_view($row, $isEn = false)
         'is_online' => $isOnline,
         'state' => $state,
         'can_fix' => ($isOnline && $state === 'gap' && $ip !== '') ? 1 : 0,
-        'can_cred' => ($isOnline && $state === 'auth') ? 1 : 0,
+        'can_cred' => ($isOnline && $state === 'auth' && (!isset($row['last_error']) || (string) $row['last_error'] !== 'unreach')) ? 1 : 0,
         'fixed' => $fixed ? 1 : 0,
         'pending' => ($state === 'pending') ? 1 : 0,
         'gap_txt' => ($gap > 0 || $hasGap) ? cpe_gap_format($gap) : '—',
@@ -1773,7 +1825,10 @@ function cpe_fix_gap_reboot($pdo, $config, $username, $tenantId = 0, $isEn = fal
     $reboot = array('ok' => false);
     $rebootPasses = cpe_login_passwords($pdo, $tid, $saved, $config);
     if (!$rebootPasses) {
-        $rebootPasses = array($pass);
+        return array('ok' => false, 'error' => 'auth');
+    }
+    if (trim((string) $user) === '') {
+        $user = 'ubnt';
     }
     foreach ($rebootPasses as $tryPass) {
         foreach (array('https://' . $ip, 'http://' . $ip) as $base) {
@@ -1825,14 +1880,29 @@ function cpe_fix_gap_reboot($pdo, $config, $username, $tenantId = 0, $isEn = fal
 
 function cpe_refresh_live_ips($pdo, $config, $force = false, $minInterval = 8)
 {
-    if (!$pdo || !is_array($config) || !function_exists('sas_refresh_online_flags_throttled')) {
+    if (!$pdo || !is_array($config)) {
         return 0;
     }
     $minInterval = (int) $minInterval;
     if ($minInterval < 0) {
         $minInterval = 0;
     }
-    return sas_refresh_online_flags_throttled($pdo, $config, $force ? 0 : $minInterval, (bool) $force);
+    $n = 0;
+    $tid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 0;
+    $hasSas = true;
+    if ($tid > 0 && function_exists('tenant_has_ready_sas_account')) {
+        $hasSas = tenant_has_ready_sas_account($pdo, $tid);
+    }
+    if ($hasSas && function_exists('sas_refresh_online_flags_throttled')) {
+        $n += (int) sas_refresh_online_flags_throttled($pdo, $config, $force ? 0 : $minInterval, (bool) $force);
+    }
+    if ($tid > 0 && function_exists('earthlink_refresh_online_for_tenant')) {
+        try {
+            $n += (int) earthlink_refresh_online_for_tenant($pdo, $tid, $force ? 8 : max(8, $minInterval));
+        } catch (Exception $eEl) {
+        }
+    }
+    return $n;
 }
 
 function cpe_ip_snapshot($pdo, $tenantId = 0, $usernames = null)
@@ -1904,7 +1974,7 @@ function cpe_ip_snapshot($pdo, $tenantId = 0, $usernames = null)
     return $out;
 }
 
-function cpe_check_named($pdo, $config, $username, $tenantId = 0)
+function cpe_check_named($pdo, $config, $username, $tenantId = 0, $refreshIps = true)
 {
     $username = trim((string) $username);
     if ($username === '' || !$pdo) {
@@ -1914,7 +1984,9 @@ function cpe_check_named($pdo, $config, $username, $tenantId = 0)
         $tenantId = (int) current_tenant_id();
     }
     // حدّث آيبيات الأونلاين (مخنوق) قبل قراءة IP هذا المشترك
-    cpe_refresh_live_ips($pdo, $config, false, 18);
+    if ($refreshIps) {
+        cpe_refresh_live_ips($pdo, $config, false, 18);
+    }
     $scope = cpe_scope_sql('c');
     if ($scope === '' && (int) $tenantId > 0) {
         $scope = ' AND c.tenant_id = ' . (int) $tenantId;
@@ -2080,10 +2152,14 @@ function cpe_eth_cell_html($username, $isEn = false)
     $tone = ($eth === 10) ? ' is-10' : ($recovered ? ' is-back' : '');
     $authFail = ($eth <= 0 && isset($row['login_ok']) && (string) $row['login_ok'] === '0'
         && isset($row['last_error']) && (string) $row['last_error'] === 'auth');
+    $unreachFail = ($eth <= 0 && isset($row['login_ok']) && (string) $row['login_ok'] === '0'
+        && isset($row['last_error']) && (string) $row['last_error'] === 'unreach');
     $is10 = ($eth === 10) || !empty($row['link_warn']);
     $hasGap = !empty($row['uptime_warn']);
     $tipSpeed = '';
-    if ($authFail) {
+    if ($unreachFail) {
+        $tipSpeed = $isEn ? 'Could not reach the radio IP' : 'ما وصلنا لآيبي الراديو';
+    } elseif ($authFail) {
         $tipSpeed = $isEn ? 'Radio rejected the shared password' : 'الراديو رفض الباسورد الموحد';
     } elseif ($recovered) {
         $tipSpeed = $isEn ? 'Was 10M, then returned to normal' : 'كانت 10 ورجعت طبيعي';
@@ -2135,17 +2211,14 @@ function cpe_status_rows($pdo, $tenantId = 0, $alertsOnly = false)
             WHERE p.last_check_at IS NOT NULL
               AND (p.link_warn = 1 OR p.uptime_warn = 1 OR p.login_ok = 0 OR p.eth_mbps = 10)';
     } else {
-        // نفس سرعة جدول المشتركين: المتصلون + أي سرعة محفوظة
+        // كل مشتركي الوكالة: المتصل ينفحص، والطافي يبقى ظاهر
         $sql = 'SELECT c.tenant_id, c.username, c.framed_ip, c.display_name, c.is_online,
                 p.kind, p.user_custom, p.pass_custom, p.eth_mbps, p.eth_had_10, p.link_warn,
                 p.uptime_warn, p.login_ok, p.gap_sec, p.last_error, p.resolved_at, p.last_check_at
             FROM sas_users_cache c
             INNER JOIN tenants t ON t.id = c.tenant_id AND t.cpe_watch_on = 1 AND CHAR_LENGTH(t.cpe_http_pass) > 0
             LEFT JOIN subscriber_cpe p ON p.tenant_id = c.tenant_id AND p.username = c.username
-            WHERE (
-                (c.is_online = 1 AND c.framed_ip IS NOT NULL AND c.framed_ip <> "")
-                OR (p.last_check_at IS NOT NULL AND p.eth_mbps > 0)
-            )';
+            WHERE c.username IS NOT NULL AND c.username <> ""';
     }
     // نطاق الوكالة الحالية + التابعة عبر cpe_scope_sql على الكاش
     $sql .= cpe_scope_sql('c');

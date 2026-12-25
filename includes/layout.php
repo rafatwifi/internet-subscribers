@@ -134,10 +134,8 @@ function render_header($title, $active = '', $subtitle = '', $titleAfter = '', $
                                     ? $_POST['setup_cpe_pass_extra'] : array();
                                 cpe_agency_pass_extra_save($pdo, $cpeTid, $cpeExtra);
                             }
-                            cpe_watch_set($pdo, $cpeTid, true);
-                        } else {
-                            cpe_watch_set($pdo, $cpeTid, false);
                         }
+                        cpe_watch_set($pdo, $cpeTid, $cpeOn);
                     }
                 }
                 $setupPass = isset($_POST['setup_pass']) ? (string) $_POST['setup_pass'] : '';
@@ -1281,6 +1279,9 @@ if ($setupOpen):
                     $setupCpeOn = cpe_watch_flag($pdo, $setupTid);
                     if (function_exists('cpe_agency_creds')) {
                         list($setupCpeUser, $setupCpePass) = cpe_agency_creds($pdo, $setupTid, isset($config) ? $config : null);
+                        if ($setupCpeUser === '') {
+                            $setupCpeUser = 'ubnt';
+                        }
                     }
                     if (function_exists('cpe_agency_pass_extra')) {
                         $setupCpeExtra = cpe_agency_pass_extra($pdo, $setupTid);
@@ -1501,7 +1502,31 @@ if ($infoMissing):
     if (cpeBox) cpeBox.hidden = !on;
     if (cpeFlag) cpeFlag.value = on ? '1' : '0';
   }
-  if (cpeOn) cpeOn.addEventListener('change', syncCpe);
+  if (cpeOn) {
+    cpeOn.addEventListener('change', function () {
+      var on = !!cpeOn.checked;
+      syncCpe();
+      var form = cpeOn.form;
+      var fd = new FormData();
+      var csrfInp = form ? form.querySelector('input[name="csrf"]') : null;
+      fd.set('csrf', csrfInp ? csrfInp.value : '');
+      fd.set('action', 'tower_watch');
+      fd.set('on', on ? '1' : '0');
+      fd.set('ajax', '1');
+      fetch('profile.php', { method: 'POST', body: fd, credentials: 'same-origin' })
+        .then(function (r) { return r.json(); })
+        .then(function (j) {
+          if (!j || !j.ok) {
+            cpeOn.checked = !on;
+            syncCpe();
+          }
+        })
+        .catch(function () {
+          cpeOn.checked = !on;
+          syncCpe();
+        });
+    });
+  }
   syncCpe();
   var passBtn = document.getElementById('setupPassBtn');
   var passBox = document.getElementById('setupPassBox');
@@ -1637,7 +1662,7 @@ if ($infoMissing):
             <?php
             $navSettingsHref = 'settings.php?tab=general';
             $showCards = $can('cards') && !(isset($pdo) && function_exists('account_viewer_is_leaf_child') && account_viewer_is_leaf_child($pdo));
-            $showPlans = $can('plans');
+            $showPlans = $can('plans') || (function_exists('is_agent_user') && is_agent_user());
             $showAccountant = $can('agents') || (function_exists('is_agent_user') && is_agent_user()) || (function_exists('is_group_manager_user') && is_group_manager_user());
             $showReports = $can('reports');
             $showInvoices = $navTidEarly > 1;
@@ -1649,7 +1674,7 @@ if ($infoMissing):
             $showMsgNavFtth = $can('messages')
                 && (!function_exists('whatsapp_notifications_enabled') || !isset($pdo) || whatsapp_notifications_enabled($pdo));
             $msgOpenFtth = ($active === 'messages');
-            $accountsOpen = in_array($active, array('cards', 'plans', 'accountants', 'reports', 'invoices'), true);
+            $accountsOpen = in_array($active, array('cards', 'plans', 'agent_prices', 'accountants', 'reports', 'invoices'), true);
             $settingsOpen = ($settingsActive && $active !== 'schedule') || $active === 'import_export';
             $companyOpen = in_array($active, array('company', 'billing'), true);
             ?>
@@ -1769,7 +1794,7 @@ if ($infoMissing):
             $navDevOn = !function_exists('devices_system_is_on') || devices_system_is_on();
             $showDevicesNav = $can('devices') && $navDevOn;
             $showDebtsNav = $can('debts') && !$navCab;
-            $showPlansNav = $can('plans');
+            $showPlansNav = $can('plans') || (function_exists('is_agent_user') && is_agent_user());
             $showReportsNav = $can('reports');
             $showMovesNav = $can('subscriptions');
             $showMsgNav = $can('messages')
@@ -1783,7 +1808,7 @@ if ($infoMissing):
             $showOpsNav = $showMovesNav || $showLogsNav || $showRentNav || $showDevicesNav || ($navCab && ($can('subscribers') || $can('dashboard')));
             $showSettingsDrop = $showSettingsNav || $showImportNav;
             $navSettingsHref = 'settings.php?tab=general';
-            $moneyOpen = in_array($active, array('plans', 'accountants', 'reports', 'profit', 'debts'), true);
+            $moneyOpen = in_array($active, array('plans', 'agent_prices', 'accountants', 'reports', 'profit', 'debts'), true);
             $opsOpen = in_array($active, array('subscriptions', 'logs', 'rentals', 'cabinets', 'devices', 'cpe_watch'), true);
             $settingsOpenWifi = ($settingsActive && $active !== 'schedule') || $active === 'import_export';
             $companyOpenWifi = in_array($active, array('company', 'billing'), true);

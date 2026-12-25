@@ -2,6 +2,7 @@
 
 require_once __DIR__ . '/../includes/bootstrap.php';
 require_once __DIR__ . '/../includes/layout.php';
+require_once __DIR__ . '/../includes/package_groups.php';
 require_login();
 
 $isEn = ($lang === 'en');
@@ -227,6 +228,123 @@ function agent_price_under_pool($sid, $poolSas, $parentOf)
         $cur = (int) $parentOf[$cur];
     }
     return false;
+}
+
+function agent_price_company_ids_for_agent($pdo, $agentRow, $profileGroups)
+{
+    $ids = array();
+    if (!$pdo || !is_array($agentRow)) {
+        return $ids;
+    }
+    $tid = isset($agentRow['tenant_id']) ? (int) $agentRow['tenant_id'] : 0;
+    $viewerTid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 0;
+    $sasId = isset($agentRow['sas_manager_id']) ? (int) $agentRow['sas_manager_id'] : 0;
+    if ($tid > 1 && $tid !== $viewerTid && function_exists('tenant_sas_accounts_list')) {
+        foreach (tenant_sas_accounts_list($pdo, $tid) as $acc) {
+            if (isset($acc['sas_enabled']) && (int) $acc['sas_enabled'] !== 1) {
+                continue;
+            }
+            $cid = !empty($acc['company_id']) ? (int) $acc['company_id'] : 0;
+            $user = isset($acc['sas_username']) ? trim((string) $acc['sas_username']) : '';
+            if ($cid > 0 && $user !== '') {
+                $ids[$cid] = true;
+            }
+        }
+        if ($ids) {
+            return array_keys($ids);
+        }
+    }
+    $provCo = array('sas' => 0, 'earthlink' => 0);
+    if (is_array($profileGroups)) {
+        foreach ($profileGroups as $grp) {
+            $cid = isset($grp['company_id']) ? (int) $grp['company_id'] : 0;
+            $prov = isset($grp['provider']) ? (string) $grp['provider'] : 'sas';
+            if ($cid > 0 && isset($provCo[$prov]) && $provCo[$prov] <= 0) {
+                $provCo[$prov] = $cid;
+            }
+        }
+    }
+    $names = array();
+    foreach (array('username', 'display_name') as $nk) {
+        $nm = isset($agentRow[$nk]) ? strtolower(trim((string) $agentRow[$nk])) : '';
+        if ($nm !== '') {
+            $names[$nm] = true;
+        }
+    }
+    $tids = array();
+    if ($tid > 1) {
+        $tids[$tid] = true;
+    }
+    if ($viewerTid > 1) {
+        $tids[$viewerTid] = true;
+    }
+    if ($tids && ($names || $sasId > 0)) {
+        try {
+            $tidSql = implode(',', array_map('intval', array_keys($tids)));
+            $where = array();
+            $params = array();
+            if ($sasId > 0) {
+                $where[] = 'parent_id = :sid';
+                $params[':sid'] = $sasId;
+            }
+            $ni = 0;
+            foreach (array_keys($names) as $nm) {
+                $key = ':n' . $ni;
+                $where[] = 'LOWER(parent_name) = ' . $key;
+                $params[$key] = $nm;
+                $ni++;
+            }
+            if ($where) {
+                $sql = 'SELECT DISTINCT company_id, provider
+                        FROM sas_users_cache
+                        WHERE tenant_id IN (' . $tidSql . ')
+                          AND (' . implode(' OR ', $where) . ')';
+                $stCache = $pdo->prepare($sql);
+                $stCache->execute($params);
+                foreach ($stCache->fetchAll() as $row) {
+                    $cid = isset($row['company_id']) ? (int) $row['company_id'] : 0;
+                    $prov = isset($row['provider']) ? strtolower(trim((string) $row['provider'])) : 'sas';
+                    if ($prov === '') {
+                        $prov = 'sas';
+                    }
+                    if ($cid <= 0 && isset($provCo[$prov])) {
+                        $cid = (int) $provCo[$prov];
+                    }
+                    if ($cid > 0) {
+                        $ids[$cid] = true;
+                    }
+                }
+            }
+        } catch (Exception $eCache) {
+        }
+    }
+    if ($ids) {
+        return array_keys($ids);
+    }
+    if ($sasId > 0 && !empty($provCo['sas'])) {
+        return array((int) $provCo['sas']);
+    }
+    return array();
+}
+
+function agent_price_filter_groups_by_company($profileGroups, $companyIds)
+{
+    if (!is_array($profileGroups) || !$companyIds) {
+        return $profileGroups;
+    }
+    $allow = array();
+    foreach ($companyIds as $cid) {
+        $allow[(int) $cid] = true;
+    }
+    $out = array();
+    foreach ($profileGroups as $grp) {
+        $cid = isset($grp['company_id']) ? (int) $grp['company_id'] : 0;
+        if ($cid > 0 && empty($allow[$cid])) {
+            continue;
+        }
+        $out[] = $grp;
+    }
+    return $out ? $out : $profileGroups;
 }
 
 /** وكالات ووكلاء تحت الموجودين بالشجرة، مو بس الأبناء المباشرين */
@@ -586,6 +704,178 @@ function agent_price_tree_model($pdo, $pool, $homeId)
     return array($rows, $kids, $roots);
 }
 
+function agent_price_ensure_sas_tree_agents($pdo)
+{
+    if (!$pdo || !function_exists('portal_sas_manager_tree') || !function_exists('create_admin_user')) {
+        return 0;
+    }
+    $tid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 0;
+    if ($tid <= 1) {
+        return 0;
+    }
+    $nodes = portal_sas_manager_tree($pdo);
+    if (!is_array($nodes) || !$nodes) {
+        return 0;
+    }
+    $byId = array();
+    $parentOf = array();
+    foreach ($nodes as $node) {
+        if (!is_array($node)) {
+            continue;
+        }
+        $sid = isset($node['id']) ? (int) $node['id'] : 0;
+        $nm = isset($node['username']) ? trim((string) $node['username']) : '';
+        if ($sid <= 0 || $nm === '') {
+            continue;
+        }
+        $byId[$sid] = $nm;
+        $parentOf[$sid] = isset($node['parent_id']) ? (int) $node['parent_id'] : 0;
+    }
+    if (!$byId) {
+        return 0;
+    }
+    $ownerSas = array();
+    $me = function_exists('current_admin') ? current_admin() : null;
+    if ($me && !empty($me['sas_manager_id'])) {
+        $ownerSas[(int) $me['sas_manager_id']] = true;
+    }
+    try {
+        $stT = $pdo->prepare('SELECT sas_username FROM tenants WHERE id = :id LIMIT 1');
+        $stT->execute(array(':id' => $tid));
+        $sasUser = strtolower(trim((string) $stT->fetchColumn()));
+        if ($sasUser !== '') {
+            foreach ($byId as $sid => $nm) {
+                if (strtolower($nm) === $sasUser) {
+                    $ownerSas[(int) $sid] = true;
+                }
+            }
+        }
+    } catch (Exception $e) {
+    }
+    $users = array();
+    try {
+        $users = $pdo->query(
+            'SELECT id, username, display_name, role, tenant_id, sas_manager_id
+             FROM admin_users WHERE role IN ("admin","agent","group_manager")'
+        )->fetchAll();
+    } catch (Exception $e) {
+        $users = array();
+    }
+    $bySas = array();
+    $byExact = array();
+    $portalBySas = array();
+    foreach ($users as $u) {
+        $uid = (int) $u['id'];
+        $sid = !empty($u['sas_manager_id']) ? (int) $u['sas_manager_id'] : 0;
+        if ($sid > 0) {
+            $bySas[$sid] = $uid;
+            if ((int) $u['tenant_id'] === $tid) {
+                $portalBySas[$sid] = $uid;
+            }
+        }
+        $un = strtolower(trim((string) $u['username']));
+        $dn = strtolower(trim((string) $u['display_name']));
+        if ($un !== '') {
+            $byExact[$un] = $u;
+        }
+        if ($dn !== '' && !isset($byExact[$dn])) {
+            $byExact[$dn] = $u;
+        }
+    }
+    $added = 0;
+    foreach ($byId as $sid => $nm) {
+        $sid = (int) $sid;
+        if ($sid <= 0 || !empty($ownerSas[$sid]) || isset($bySas[$sid])) {
+            continue;
+        }
+        $under = false;
+        $cur = isset($parentOf[$sid]) ? (int) $parentOf[$sid] : 0;
+        for ($hop = 0; $hop < 24 && $cur > 0; $hop++) {
+            if (!empty($ownerSas[$cur])) {
+                $under = true;
+                break;
+            }
+            $cur = isset($parentOf[$cur]) ? (int) $parentOf[$cur] : 0;
+        }
+        if (!$under) {
+            continue;
+        }
+        $nameKey = strtolower($nm);
+        if (isset($byExact[$nameKey])) {
+            $exist = $byExact[$nameKey];
+            if ((int) $exist['tenant_id'] === $tid && (empty($exist['sas_manager_id']) || (int) $exist['sas_manager_id'] !== $sid)) {
+                try {
+                    $pdo->prepare('UPDATE admin_users SET sas_manager_id = :s WHERE id = :id AND tenant_id = :t')
+                        ->execute(array(':s' => $sid, ':id' => (int) $exist['id'], ':t' => $tid));
+                    $bySas[$sid] = (int) $exist['id'];
+                    $portalBySas[$sid] = (int) $exist['id'];
+                } catch (Exception $e) {
+                }
+            }
+            continue;
+        }
+        $flat = strtolower(str_replace('@', '', $nm));
+        if ($flat !== '' && isset($byExact[$flat]) && (int) $byExact[$flat]['tenant_id'] === $tid) {
+            $exist = $byExact[$flat];
+            try {
+                $pdo->prepare('UPDATE admin_users SET sas_manager_id = :s WHERE id = :id AND tenant_id = :t')
+                    ->execute(array(':s' => $sid, ':id' => (int) $exist['id'], ':t' => $tid));
+                $bySas[$sid] = (int) $exist['id'];
+                $portalBySas[$sid] = (int) $exist['id'];
+            } catch (Exception $e) {
+            }
+            continue;
+        }
+        $username = preg_replace('/[^A-Za-z0-9._@\-]/', '', $nm);
+        if (strlen($username) < 2) {
+            $username = 'mgr' . $sid;
+        }
+        if (strlen($username) > 40) {
+            $username = substr($username, 0, 40);
+        }
+        $pass = 'Ag' . $sid . '!' . substr(md5($username . $sid . 'p'), 0, 6);
+        $res = create_admin_user($pdo, $username, $nm, $pass, 'agent');
+        if ($res !== 'ok') {
+            continue;
+        }
+        $newId = (int) $pdo->lastInsertId();
+        if ($newId <= 0) {
+            try {
+                $stNew = $pdo->prepare('SELECT id FROM admin_users WHERE username = :u LIMIT 1');
+                $stNew->execute(array(':u' => $username));
+                $newId = (int) $stNew->fetchColumn();
+            } catch (Exception $e) {
+                $newId = 0;
+            }
+        }
+        if ($newId <= 0) {
+            continue;
+        }
+        $boss = 0;
+        $cur = isset($parentOf[$sid]) ? (int) $parentOf[$sid] : 0;
+        for ($hop = 0; $hop < 24 && $cur > 0; $hop++) {
+            if (isset($portalBySas[$cur]) && (int) $portalBySas[$cur] > 0) {
+                $boss = (int) $portalBySas[$cur];
+                break;
+            }
+            $cur = isset($parentOf[$cur]) ? (int) $parentOf[$cur] : 0;
+        }
+        if ($boss <= 0 && $me && !empty($me['id'])) {
+            $boss = (int) $me['id'];
+        }
+        try {
+            $pdo->prepare('UPDATE admin_users SET sas_manager_id = :s, reports_to_user_id = :r WHERE id = :id')
+                ->execute(array(':s' => $sid, ':r' => $boss > 0 ? $boss : null, ':id' => $newId));
+        } catch (Exception $e) {
+        }
+        $bySas[$sid] = $newId;
+        $portalBySas[$sid] = $newId;
+        $byExact[$nameKey] = array('id' => $newId, 'tenant_id' => $tid, 'sas_manager_id' => $sid);
+        $added++;
+    }
+    return $added;
+}
+
 function agent_price_sas_label($pdo, $row)
 {
     static $ready = false;
@@ -737,6 +1027,9 @@ if ($wantSheet) {
 }
 if (!$sheetFast) {
 $tid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 1;
+if ($isPriceAdmin && $tid > 1 && function_exists('agent_price_ensure_sas_tree_agents')) {
+    agent_price_ensure_sas_tree_agents($pdo);
+}
 $agents = function_exists('list_agent_users') ? list_agent_users($pdo, false) : array();
 $agents = array_values(array_filter($agents, function ($a) use ($tid) {
     $at = isset($a['tenant_id']) ? (int) $a['tenant_id'] : 1;
@@ -905,6 +1198,21 @@ foreach ($myPrices as $mp) {
 $profiles = function_exists('sas_tenant_profile_rows')
     ? sas_tenant_profile_rows($pdo, $config)
     : array();
+$profileGroups = agent_price_package_groups($pdo, $config, $profiles);
+if ($profileGroups) {
+    $flatProfiles = array();
+    foreach ($profileGroups as $grpOne) {
+        if (empty($grpOne['profiles']) || !is_array($grpOne['profiles'])) {
+            continue;
+        }
+        foreach ($grpOne['profiles'] as $pfOne) {
+            $flatProfiles[] = $pfOne;
+        }
+    }
+    if ($flatProfiles) {
+        $profiles = $flatProfiles;
+    }
+}
 $pkgFloor = $myFloor;
 foreach ($profiles as $pf) {
     $pk = strtolower(trim(isset($pf['name']) ? (string) $pf['name'] : ''));
@@ -958,6 +1266,10 @@ if ($aboveId <= 0 && $homeId > 0) {
         $aboveId = 0;
     }
 }
+if ($aboveId <= 0 && $homeId > 0 && function_exists('account_user_boss_id')) {
+    $aboveId = (int) account_user_boss_id($pdo, $homeId);
+}
+$aboveFloorSoft = array();
 if ($aboveId > 0 && function_exists('agent_card_prices_list')) {
     foreach (agent_card_prices_list($pdo, $aboveId) as $up) {
         $uk = strtolower(trim((string) $up['profile_name']));
@@ -970,6 +1282,12 @@ if ($aboveId > 0 && function_exists('agent_card_prices_list')) {
         }
         if ($uv > 0) {
             $aboveFloor[$uk] = $uv;
+            if (function_exists('card_price_soft_key')) {
+                $sk = card_price_soft_key($up['profile_name']);
+                if ($sk !== '' && !isset($aboveFloorSoft[$sk])) {
+                    $aboveFloorSoft[$sk] = $uv;
+                }
+            }
         }
     }
 }
@@ -1033,6 +1351,10 @@ if ($agentId <= 0 || empty($allowedPick[$agentId])) {
 }
 
 $viewerIsTop = ($aboveId <= 0 && ($isPriceAdmin || $isAccPrice));
+$viewerMayGrant = $viewerIsTop;
+if (!$viewerMayGrant && $homeId > 0 && function_exists('account_viewer_price_granted')) {
+    $viewerMayGrant = account_viewer_price_granted($pdo, $homeId, 0);
+}
 if (!$sheetFast) {
     $allowIdsOut = array();
     foreach ($allowedPick as $pidAllow => $yesAllow) {
@@ -1067,8 +1389,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         redirect('agent_prices.php?agent=' . $backId);
     }
     $back = 'agent_prices.php?agent=' . (int) $agentId;
+    if ($action === 'price_self_toggle' && ($isPriceAdmin || $isAccPrice) && $agentId !== $homeId && !empty($viewerMayGrant)) {
+        $on = post('agent_price_self', '1') === '1';
+        $companyId = (int) post('company_id', '0');
+        if ($companyId > 0 && function_exists('account_agent_company_price_self_set')) {
+            account_agent_company_price_self_set($pdo, $agentId, $companyId, $on);
+        } elseif (function_exists('account_agent_price_self_set')) {
+            account_agent_price_self_set($pdo, $agentId, $on);
+        }
+        redirect($back);
+    }
     $targetOpen = function_exists('account_user_is_open') && account_user_is_open($pdo, $agentId);
-    if ($action === 'clear' && ($isPriceAdmin || $isAccPrice) && $agentId !== $homeId) {
+    if ($action === 'clear' && ($isPriceAdmin || $isAccPrice) && $agentId !== $homeId && !empty($viewerMayGrant)) {
         $homeSaved = function_exists('agent_card_prices_list') ? agent_card_prices_list($pdo, $homeId) : array();
         $n = 0;
         $srcLines = $profiles;
@@ -1167,26 +1499,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($postedW <= 0 && $postedR > 0) {
                 $postedW = $postedR;
             }
-            if ($targetOpen && function_exists('account_user_price_positive') && !account_user_price_positive($pdo, $agentId, 0, '')) {
-                $needVals = array();
-                if (isset($row['wholesale_price'])) {
-                    $needVals[] = $postedW;
-                }
-                if (isset($row['retail_price'])) {
-                    $needVals[] = $postedR;
-                }
-                if (isset($row['agent_price'])) {
-                    $needVals[] = $postedA;
-                }
-                if (isset($row['subagent_price'])) {
-                    $needVals[] = (float) $row['subagent_price'];
-                }
-                foreach ($needVals as $needV) {
-                    if ($needV <= 0) {
-                        $openBlank = true;
-                    }
-                }
-            }
             $above = isset($aboveFloor[$floorKey]) ? (float) $aboveFloor[$floorKey] : 0;
             $mine = isset($mySell[$floorKey]) ? (float) $mySell[$floorKey] : 0;
             if ($mine <= 0 && !$targetOpen) {
@@ -1269,6 +1581,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 : 'سعّر كل الباقات برقم أكبر من صفر قبل الحفظ');
             redirect('agent_prices.php?agent=' . (int) $agentId);
         }
+        if ($agentId !== $homeId) {
+            $tooLow = array();
+        } elseif ($agentId === $homeId && function_exists('account_agent_price_self_on') && account_agent_price_self_on($pdo, $homeId)) {
+            $tooLow = array();
+        }
         if ($tooLow) {
             flash('error', $isEn
                 ? 'Price cannot be below the current price'
@@ -1312,34 +1629,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if ($agentId === $homeId) {
                     $oldAp = $old ? (float) $old['agent_price'] : 0;
                     $oldW = $old ? (float) $old['wholesale_price'] : 0;
+                    $assignedSave = function_exists('account_parent_assigned_price')
+                        ? (float) account_parent_assigned_price($pdo, $homeId, $profileName, $profileId)
+                        : 0;
+                    if ($assignedSave > 0) {
+                        $w = $assignedSave;
+                    }
                     if (!isset($row['agent_price'])) {
                         $ap = $oldAp > 0 ? $oldAp : ($postedW > 0 ? $postedW : $oldW);
                     }
-                    if ($w <= 0) {
-                        if ($oldAp > 0) {
-                            $w = $oldAp;
-                        } elseif ($oldW > 0) {
-                            $w = $oldW;
-                        }
+                } elseif ($agentId !== $homeId) {
+                    if (empty($viewerMayGrant)) {
+                        continue;
                     }
-                } elseif ($agentId !== $homeId && !$targetOpen) {
-                    $saveKey = strtolower($profileName);
-                    $knownW = 0;
-                    $mineSave = isset($mySell[$saveKey]) ? (float) $mySell[$saveKey] : 0;
-                    if ($mineSave > 0) {
-                        $knownW = $mineSave;
-                    } elseif (isset($baseByName[$saveKey]) && (float) $baseByName[$saveKey] > 0) {
-                        $knownW = (float) $baseByName[$saveKey];
-                    } elseif (isset($homeBySave[$saveKey]) && (float) $homeBySave[$saveKey]['wholesale_price'] > 0) {
-                        $knownW = (float) $homeBySave[$saveKey]['wholesale_price'];
-                    } elseif ($mineSave > 0) {
-                        $knownW = $mineSave;
+                    $rowCo = function_exists('account_package_company_id')
+                        ? (int) account_package_company_id($pdo, $profileName, $profileId)
+                        : 0;
+                    $childSelfOn = ($rowCo > 0 && function_exists('account_agent_company_price_self_flag'))
+                        ? account_agent_company_price_self_flag($pdo, $agentId, $rowCo)
+                        : (!function_exists('account_agent_price_self_flag') || account_agent_price_self_flag($pdo, $agentId));
+                    if ($childSelfOn) {
+                        continue;
                     }
-                    if ($knownW > 0) {
-                        $w = $knownW;
-                        if ($isAccPrice) {
-                            $ap = $knownW;
-                        }
+                    $w = $postedW;
+                    $ap = $isAccPrice ? $postedW : ($postedA > 0 ? $postedA : $postedW);
+                    if (isset($row['retail_price'])) {
+                        $rp = (float) $row['retail_price'];
                     }
                 }
             } else {
@@ -1358,7 +1673,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $rp = null;
                 $subP = null;
                 if ($agentId === $meId || $agentId === $homeId) {
-                    if ($postedW > 0) {
+                    $assignedSave = function_exists('account_parent_assigned_price')
+                        ? (float) account_parent_assigned_price($pdo, $agentId, $profileName, $profileId)
+                        : 0;
+                    if ($assignedSave > 0) {
+                        $w = $assignedSave;
+                    } elseif (isset($row['wholesale_price'])) {
                         $w = $postedW;
                     } elseif ($ap > 0) {
                         $w = $ap;
@@ -1390,8 +1710,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     }
                 }
             }
+            if ($agentId === $homeId) {
+                $saveCo = function_exists('account_package_company_id')
+                    ? (int) account_package_company_id($pdo, $profileName, $profileId)
+                    : 0;
+                $saveSelfOn = ($saveCo > 0 && function_exists('account_agent_company_price_self_on'))
+                    ? account_agent_company_price_self_on($pdo, $homeId, $saveCo)
+                    : (!function_exists('account_agent_price_self_on') || account_agent_price_self_on($pdo, $homeId));
+                if (!$saveSelfOn) {
+                    continue;
+                }
+            }
             if (agent_card_price_save($pdo, $agentId, $profileId, $profileName, $w, $ap, $rp, $subP)) {
                 $n++;
+                if ($agentId === $homeId || $agentId === $meId) {
+                    try {
+                        $pdo->prepare('UPDATE agent_card_prices SET price_by_agent = 1 WHERE agent_user_id = :a AND profile_name = :n')
+                            ->execute(array(':a' => $agentId, ':n' => $profileName));
+                    } catch (Exception $eBy) {
+                    }
+                } elseif ($agentId !== $homeId) {
+                    try {
+                        $pdo->prepare('UPDATE agent_card_prices SET price_by_agent = 0 WHERE agent_user_id = :a AND profile_name = :n')
+                            ->execute(array(':a' => $agentId, ':n' => $profileName));
+                    } catch (Exception $eByParent) {
+                    }
+                }
             }
             $downPrice = 0;
             if (!$isAccPrice && $agentId === $homeId) {
@@ -1442,6 +1786,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 if (!$wantSheet) {
 render_header($isEn ? 'Package prices' : 'تسعير الباقات', 'agent_prices');
 ?>
+<p style="margin:0 0 12px"><a class="btn ghost" href="plans.php"><?php echo e($isEn ? 'Back to packages' : 'رجوع للباقات'); ?></a></p>
 <div class="price-layout">
 <div class="panel agent-pick-panel" id="agentPickPanel">
     <style>
@@ -1458,6 +1803,23 @@ render_header($isEn ? 'Package prices' : 'تسعير الباقات', 'agent_pri
       gap: 16px;
       align-items: start;
     }
+    .pkg-co-head td {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      background: #f8fafc;
+      padding: 10px 8px;
+      border-top: 1px solid #e2e8f0;
+    }
+    .pkg-co-head img {
+      width: 28px;
+      height: 28px;
+      object-fit: contain;
+      vertical-align: middle;
+      margin-inline-end: 8px;
+    }
+    .pkg-co-head strong { font-size: 14px; color: #0f172a; }
     .price-layout > .panel {
       margin: 0;
       border: 1px solid #e7edf4;
@@ -1518,7 +1880,11 @@ render_header($isEn ? 'Package prices' : 'تسعير الباقات', 'agent_pri
     .ag-tree-empty { padding: 14px; color: #64748b; font-weight: 700; display: none; }
     #agentPricePane.is-loading { opacity: .55; }
     .price-sheet { padding: 16px 16px 14px; min-width: 0; }
-    .price-sheet h3 { margin: 0 0 14px; font-size: 22px; font-weight: 800; color: #0f172a; }
+    .price-sheet h3 { margin: 0 0 14px; font-size: 22px; font-weight: 800; color: #0f172a; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .price-self-toggle { margin: 0; }
+    .price-self-toggle .toggle { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+    .price-by-agent { display: block; margin-top: 3px; font-size: 9px; font-weight: 700; color: #15803d; text-align: center; white-space: nowrap; line-height: 1.15; }
+    .price-sheet input:disabled { background: #f1f5f9; color: #334155; }
     .price-sheet .meta { margin: -6px 0 12px; color: #64748b; font-size: 13px; }
     .price-sheet .table-wrap {
       overflow-x: auto;
@@ -1752,6 +2118,11 @@ render_header($isEn ? 'Package prices' : 'تسعير الباقات', 'agent_pri
         }
         var hit = e.target;
         while (hit && hit !== tree && cls(hit).indexOf('ag-hit') === -1) hit = hit.parentNode;
+        if ((!hit || hit === tree) && e.target) {
+          var row = e.target;
+          while (row && row !== tree && cls(row).indexOf('ag-row') === -1) row = row.parentNode;
+          if (row && row !== tree) hit = row.querySelector('a.ag-hit');
+        }
         if (!hit || hit === tree) return;
         e.preventDefault();
         var href = hit.getAttribute('href') || '';
@@ -1795,6 +2166,35 @@ foreach ($picker as $opt) {
     }
 }
 $aid = $ag ? (int) $ag['id'] : 0;
+if ($aid > 0 && $aid !== $homeId && $ag) {
+    if (empty($ag['sas_manager_id']) || empty($ag['tenant_id'])) {
+        try {
+            $stAgCo = $pdo->prepare('SELECT id, username, display_name, tenant_id, sas_manager_id FROM admin_users WHERE id = :id LIMIT 1');
+            $stAgCo->execute(array(':id' => $aid));
+            $agFull = $stAgCo->fetch();
+            if ($agFull) {
+                $ag = array_merge($ag, $agFull);
+            }
+        } catch (Exception $eAgCo) {
+        }
+    }
+    $agentCos = agent_price_company_ids_for_agent($pdo, $ag, $profileGroups);
+    if ($agentCos) {
+        $profileGroups = agent_price_filter_groups_by_company($profileGroups, $agentCos);
+        $flatAgent = array();
+        foreach ($profileGroups as $grpAg) {
+            if (empty($grpAg['profiles']) || !is_array($grpAg['profiles'])) {
+                continue;
+            }
+            foreach ($grpAg['profiles'] as $pfAg) {
+                $flatAgent[] = $pfAg;
+            }
+        }
+        if ($flatAgent) {
+            $profiles = $flatAgent;
+        }
+    }
+}
 $openSheet = function_exists('account_user_is_open') && account_user_is_open($pdo, $aid);
 $saved = ($aid > 0) ? agent_card_prices_list($pdo, $aid) : array();
 $byName = array();
@@ -1851,24 +2251,6 @@ foreach ($picker as $downOpt) {
         echo e($agName);
         ?>
     </h3>
-    <?php if (!$isSelf && !$isAccPrice): ?>
-        <p class="meta"><?php echo e($isEn
-            ? 'The package price is shown. Set the agent sale at that price or higher.'
-            : 'سعرك لهذا الوكيل نفسه أو أعلى من تكلفتك. الفرق ربحك أنت فقط. سعر المشترك إذا أعلى فهو ربح الوكيل، مو ربحك.'); ?>
-            <?php if ($underCount > 0): ?> <?php echo e($isEn ? ('Under him: ' . $underCount) : ('اللي تحته: ' . $underCount)); ?><?php endif; ?></p>
-    <?php elseif (!$isSelf): ?>
-        <p class="meta"><?php echo e($isEn
-            ? 'The package price is already set. Set the cost and the subscriber price at that price or higher.'
-            : 'سعر الباقة معتمد. هنا تسعّر سعر التكلفة وسعر المشترك النهائي، نفسه أو أعلى.'); ?></p>
-    <?php elseif ($hasDownline): ?>
-        <p class="meta"><?php echo e($isEn
-            ? 'Your profit is only the gap between your cost and the price you set for the agent under you.'
-            : 'ربحك هو الفرق بين تكلفتك والسعر اللي تحطه للوكيل اللي تحتك. فرق سعر المشترك عن سعر الوكيل ربحه هو.'); ?></p>
-    <?php else: ?>
-        <p class="meta"><?php echo e($isEn
-            ? 'Your profit is only the gap between your cost and the subscriber price.'
-            : 'ربحك هو الفرق بين تكلفتك والسعر اللي تسعره للمشترك، وهذا الفرق إلك فقط.'); ?></p>
-    <?php endif; ?>
     <?php if (!$lines): ?>
         <p class="meta"><?php echo e($isEn ? 'No packages from SAS yet. Sync SAS then reopen this page.' : 'ماكو فئات من الساس بعد. زامن الساس ثم ارجع لهنا.'); ?></p>
     <?php else: ?>
@@ -1900,7 +2282,52 @@ foreach ($picker as $downOpt) {
                 </tr>
                 </thead>
                 <tbody>
-                <?php foreach ($lines as $i => $line):
+                <?php
+                $lastPriceCo = -1;
+                foreach ($lines as $i => $line):
+                    $nm = isset($line['name']) ? (string) $line['name'] : '';
+                    $key = strtolower(trim($nm));
+                    $lineCo = isset($line['company_id']) ? (int) $line['company_id'] : 0;
+                    $lineProv = isset($line['provider']) ? (string) $line['provider'] : 'sas';
+                    if ($lineCo !== $lastPriceCo && !empty($profileGroups)):
+                        $lastPriceCo = $lineCo;
+                        $grpName = '';
+                        $grpLogo = '';
+                        foreach ($profileGroups as $grpShow) {
+                            if ((int) $grpShow['company_id'] === $lineCo) {
+                                $grpName = isset($grpShow['name']) ? (string) $grpShow['name'] : '';
+                                $grpLogo = isset($grpShow['logo']) ? (string) $grpShow['logo'] : '';
+                                break;
+                            }
+                        }
+                        if ($grpName !== ''):
+                    ?>
+                    <tr class="pkg-co-head">
+                        <td colspan="6">
+                            <?php if ($grpLogo !== ''): ?><img src="<?php echo e($grpLogo); ?>" alt=""><?php endif; ?>
+                            <strong><?php echo e($grpName); ?></strong>
+                            <?php if (!$isSelf && !empty($viewerMayGrant) && ($isPriceAdmin || $isAccPrice) && $lineCo > 0 && function_exists('account_agent_company_price_self_flag')): ?>
+                                <?php $coSelf = account_agent_company_price_self_flag($pdo, $aid, $lineCo); ?>
+                                <form method="post" class="price-self-toggle js-co-toggle">
+                                    <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
+                                    <input type="hidden" name="action" value="price_self_toggle">
+                                    <input type="hidden" name="agent_id" value="<?php echo (int) $aid; ?>">
+                                    <input type="hidden" name="company_id" value="<?php echo (int) $lineCo; ?>">
+                                    <input type="hidden" name="agent_price_self" class="js-co-self" value="<?php echo $coSelf ? '1' : '0'; ?>">
+                                    <label class="toggle">
+                                        <input type="checkbox" class="js-co-chk" <?php echo $coSelf ? 'checked' : ''; ?>>
+                                        <span class="toggle-ui"></span>
+                                        <span class="toggle-text"><?php echo e($isEn ? 'Grant pricing' : 'منح التسعير'); ?></span>
+                                    </label>
+                                </form>
+                            <?php endif; ?>
+                        </td>
+                    </tr>
+                    <?php
+                        endif;
+                    endif;
+                ?>
+                <?php
                     $nm = isset($line['name']) ? (string) $line['name'] : '';
                     $key = strtolower(trim($nm));
                     $have = isset($byName[$key]) ? $byName[$key] : null;
@@ -1917,8 +2344,14 @@ foreach ($picker as $downOpt) {
                     $hp = isset($homeByView[$key]) ? $homeByView[$key] : null;
                     $sasPrice = isset($line['price']) ? (float) $line['price'] : 0;
                     $above = isset($aboveFloor[$key]) ? (float) $aboveFloor[$key] : 0;
+                    if ($above <= 0 && $key !== '' && function_exists('card_price_soft_key')) {
+                        $softAbove = card_price_soft_key($nm);
+                        if ($softAbove !== '' && isset($aboveFloorSoft[$softAbove])) {
+                            $above = (float) $aboveFloorSoft[$softAbove];
+                        }
+                    }
                     $mine = isset($mySell[$key]) ? (float) $mySell[$key] : 0;
-                    if ($mine <= 0 && !$openSheet) {
+                    if ($mine <= 0 && !$openSheet && $aboveId <= 0) {
                         $mine = $sasPrice;
                     }
                     if ($openSheet) {
@@ -1952,53 +2385,72 @@ foreach ($picker as $downOpt) {
                         }
                     }
                     $orig = ($have && isset($have['wholesale_price'])) ? (float) $have['wholesale_price'] : 0;
-                    if (!$isSelf && !$openSheet && $knownW > 0) {
+                    $pricedByAgent = ($have && !empty($have['price_by_agent']));
+                    $sell = ($have && isset($have['agent_price'])) ? (float) $have['agent_price'] : 0;
+                    $retail = ($have && isset($have['retail_price'])) ? (float) $have['retail_price'] : 0;
+                    $childPriceSelf = true;
+                    if (!$isSelf && $lineCo > 0 && function_exists('account_agent_company_price_self_flag')) {
+                        $childPriceSelf = account_agent_company_price_self_flag($pdo, $aid, $lineCo);
+                    } elseif (!$isSelf && function_exists('account_agent_price_self_flag')) {
+                        $childPriceSelf = account_agent_price_self_flag($pdo, $aid);
+                    }
+                    if (!$isSelf && empty($viewerMayGrant)) {
+                        $childPriceSelf = true;
+                    }
+                    if (!$isSelf && !$openSheet && !empty($childPriceSelf) && !$pricedByAgent) {
+                        $orig = 0;
+                        $sell = 0;
+                        $retail = 0;
+                    } elseif (!$isSelf && !$openSheet && !empty($childPriceSelf) && $pricedByAgent) {
+                        if ($orig <= 0 && $have && isset($have['wholesale_price'])) {
+                            $orig = (float) $have['wholesale_price'];
+                        }
+                        if ($sell <= 0 && $have && isset($have['agent_price'])) {
+                            $sell = (float) $have['agent_price'];
+                        }
+                        if ($retail <= 0 && $have && isset($have['retail_price'])) {
+                            $retail = (float) $have['retail_price'];
+                        }
+                    } elseif (!$isSelf && !$openSheet && empty($childPriceSelf) && $knownW > 0 && $orig <= 0) {
                         $orig = $knownW;
                         $floorW = $knownW;
                         $floorA = $knownW;
                         $floorR = $knownW;
                     }
-                    $sell = ($have && isset($have['agent_price'])) ? (float) $have['agent_price'] : 0;
-                    $retail = ($have && isset($have['retail_price'])) ? (float) $have['retail_price'] : 0;
-                    if (!$isSelf && !$openSheet && $knownW > 0) {
-                        if ($sell <= 0) {
-                            $sell = $knownW;
-                        }
-                        if ($retail <= 0) {
-                            $retail = $knownW;
-                        }
-                    }
                     $savedAp = ($have && isset($have['agent_price'])) ? (float) $have['agent_price'] : 0;
                     $savedW = ($have && isset($have['wholesale_price'])) ? (float) $have['wholesale_price'] : 0;
                     $selfCost = 0;
-                    if ($isSelf && function_exists('account_viewer_package_price')) {
-                        $viewCost = (float) account_viewer_package_price(
-                            $pdo,
-                            $nm,
-                            isset($line['id']) ? (int) $line['id'] : 0,
-                            $sasPrice > 0 ? $sasPrice : $savedW
-                        );
-                        if ($viewCost > 0) {
-                            $selfCost = $viewCost;
+                    $selfLocked = false;
+                    if ($isSelf) {
+                        $linePid = isset($line['id']) ? (int) $line['id'] : 0;
+                        $selfCo = isset($line['company_id']) ? (int) $line['company_id'] : 0;
+                        $selfPriceOn = ($selfCo > 0 && function_exists('account_agent_company_price_self_on'))
+                            ? account_agent_company_price_self_on($pdo, $homeId, $selfCo)
+                            : (!function_exists('account_agent_price_self_on') || account_agent_price_self_on($pdo, $homeId));
+                        $assignedSelf = function_exists('account_parent_assigned_price')
+                            ? (float) account_parent_assigned_price($pdo, $homeId, $nm, $linePid)
+                            : 0;
+                        if (!$selfPriceOn) {
+                            $selfLocked = true;
+                            $selfCost = $assignedSelf > 0 ? $assignedSelf : ($savedW > 0 ? $savedW : 0);
+                        } elseif ($pricedByAgent && $savedW > 0) {
+                            $selfCost = $savedW;
                         }
                     }
-                    if ($selfCost <= 0 && $aboveId > 0 && $savedAp > 0) {
-                        $selfCost = $savedAp;
-                    } elseif ($selfCost <= 0 && !$openSheet && $sasPrice > 0) {
-                        $selfCost = $sasPrice;
-                    } elseif ($selfCost <= 0 && $savedW > 0) {
-                        $selfCost = $savedW;
+                    if ($isSelf && empty($selfLocked) && !$pricedByAgent) {
+                        $sell = 0;
+                        $retail = 0;
                     }
                     if ($isSelf) {
                         $orig = $selfCost;
-                        $floorW = $selfCost;
-                        $floorA = $selfCost;
-                        $floorR = $selfCost;
-                        if ($retail <= 0 && $selfCost > 0 && !$openSheet) {
-                            $retail = $selfCost;
-                        }
+                        $floorW = $selfLocked ? $selfCost : 0;
+                        $floorA = $selfLocked ? $selfCost : 0;
+                        $floorR = $selfLocked ? $selfCost : 0;
                     }
                     $subagent = ($have && isset($have['subagent_price'])) ? (float) $have['subagent_price'] : 0;
+                    if ($isSelf && empty($selfLocked) && !$pricedByAgent) {
+                        $subagent = 0;
+                    }
                     if ($isSelf && $hasDownline && $subagent <= 0 && $selfCost > 0 && !$openSheet) {
                         $subagent = $selfCost;
                     }
@@ -2009,7 +2461,7 @@ foreach ($picker as $downOpt) {
                         $floorR = $subagent;
                     }
                     $profitMode = 'agent';
-                    $profitBase = $knownW > 0 ? $knownW : $orig;
+                    $profitBase = $orig;
                     $profitNow = $sell - $profitBase;
                     if ($isSelf && $hasDownline) {
                         $profitMode = 'sub';
@@ -2035,28 +2487,47 @@ foreach ($picker as $downOpt) {
                             <?php echo e($nm); ?>
                             <input type="hidden" name="rows[<?php echo (int) $i; ?>][profile_name]" value="<?php echo e($nm); ?>">
                             <input type="hidden" name="rows[<?php echo (int) $i; ?>][profile_id]" value="<?php echo (int) (isset($line['id']) ? $line['id'] : 0); ?>">
-                            <?php if (!$isSelf && !$isAccPrice): ?>
+                            <?php if (!$isSelf && !$isAccPrice && !empty($childPriceSelf)): ?>
                             <input type="hidden" data-col="w" name="rows[<?php echo (int) $i; ?>][wholesale_price]" value="<?php echo (int) $orig; ?>">
                             <?php endif; ?>
                         </td>
                         <?php if (!$isSelf && !$isAccPrice): ?>
-                        <td data-label="<?php echo e($isEn ? 'Cost' : 'التكلفة'); ?>"><input class="ltr pkg-price" data-col="w" type="text" readonly tabindex="-1" value="<?php echo (int) $orig; ?>"></td>
-                        <td data-label="<?php echo e($isEn ? 'Agent' : 'الوكيل'); ?>"><input class="ltr js-price" data-col="a" type="number" min="0" step="1" data-floor="<?php echo (int) $floorA; ?>" name="rows[<?php echo (int) $i; ?>][agent_price]" value="<?php echo (int) $sell; ?>"></td>
-                        <td data-label="<?php echo e($isEn ? 'Final' : 'النهائي'); ?>"><input class="ltr js-price" data-col="r" type="number" min="0" step="1" data-floor="<?php echo (int) $floorR; ?>" name="rows[<?php echo (int) $i; ?>][retail_price]" value="<?php echo (int) $retail; ?>"></td>
+                        <?php
+                        $agentNote = (!empty($childPriceSelf) && $pricedByAgent);
+                        $noteTxt = $agentNote ? ($isEn ? 'Priced by the agent' : 'سعرت من قبل الوكيل') : '';
+                        ?>
+                        <?php if (!empty($childPriceSelf)): ?>
+                        <td data-label="<?php echo e($isEn ? 'Cost' : 'التكلفة'); ?>">
+                            <input class="ltr pkg-price" data-col="w" type="text" readonly disabled tabindex="-1" value="<?php echo (int) $orig; ?>">
+                            <?php if ($noteTxt !== '' && (int) $orig > 0): ?><span class="price-by-agent"><?php echo e($noteTxt); ?></span><?php endif; ?>
+                        </td>
+                        <td data-label="<?php echo e($isEn ? 'Agent' : 'الوكيل'); ?>">
+                            <input class="ltr pkg-price" data-col="a" type="text" readonly disabled tabindex="-1" value="<?php echo (int) $sell; ?>">
+                            <?php if ($noteTxt !== '' && (int) $sell > 0): ?><span class="price-by-agent"><?php echo e($noteTxt); ?></span><?php endif; ?>
+                        </td>
+                        <td data-label="<?php echo e($isEn ? 'Final' : 'النهائي'); ?>">
+                            <input class="ltr pkg-price" data-col="r" type="text" readonly disabled tabindex="-1" value="<?php echo (int) $retail; ?>">
+                            <?php if ($noteTxt !== '' && (int) $retail > 0): ?><span class="price-by-agent"><?php echo e($noteTxt); ?></span><?php endif; ?>
+                        </td>
+                        <?php else: ?>
+                        <td data-label="<?php echo e($isEn ? 'Cost' : 'التكلفة'); ?>"><input class="ltr js-price" data-col="w" type="number" min="0" step="1" name="rows[<?php echo (int) $i; ?>][wholesale_price]" value="<?php echo (int) $orig; ?>"></td>
+                        <td data-label="<?php echo e($isEn ? 'Agent' : 'الوكيل'); ?>"><input class="ltr js-price" data-col="a" type="number" min="0" step="1" data-floor="0" name="rows[<?php echo (int) $i; ?>][agent_price]" value="<?php echo (int) $sell; ?>"></td>
+                        <td data-label="<?php echo e($isEn ? 'Final' : 'النهائي'); ?>"><input class="ltr js-price" data-col="r" type="number" min="0" step="1" data-floor="0" name="rows[<?php echo (int) $i; ?>][retail_price]" value="<?php echo (int) $retail; ?>"></td>
+                        <?php endif; ?>
                         <td class="ltr js-profit" data-mode="agent" data-label="<?php echo e($isEn ? 'Profit' : 'الربح'); ?>" style="font-weight:800"><?php echo (int) $profitNow; ?></td>
                         <?php elseif ($isSelf): ?>
                         <td data-label="<?php echo e($isEn ? 'Cost' : 'التكلفة'); ?>">
-                            <?php if ($openSheet || $isPriceAdmin || $isAccPrice): ?>
-                            <input class="ltr js-price" data-col="w" type="number" min="0" step="1" inputmode="numeric" data-floor="<?php echo (int) $floorW; ?>" name="rows[<?php echo (int) $i; ?>][wholesale_price]" value="<?php echo (int) $orig; ?>">
+                            <?php if (empty($selfLocked)): ?>
+                            <input class="ltr js-price" data-col="w" type="number" min="0" step="1" inputmode="numeric" data-floor="0" name="rows[<?php echo (int) $i; ?>][wholesale_price]" value="<?php echo (int) $orig; ?>">
                             <?php else: ?>
-                            <input class="ltr pkg-price" data-col="w" type="text" readonly tabindex="-1" value="<?php echo (int) $orig; ?>">
-                            <input type="hidden" name="rows[<?php echo (int) $i; ?>][wholesale_price]" value="<?php echo (int) (($savedW > 0) ? $savedW : $orig); ?>">
+                            <input class="ltr pkg-price" data-col="w" type="text" readonly disabled tabindex="-1" value="<?php echo (int) $orig; ?>">
+                            <input type="hidden" name="rows[<?php echo (int) $i; ?>][wholesale_price]" value="<?php echo (int) $orig; ?>">
                             <?php endif; ?>
                         </td>
                         <?php if ($hasDownline): ?>
-                        <td data-label="<?php echo e($isEn ? 'Agent' : 'الوكيل'); ?>"><input class="ltr js-price" data-col="s" data-bind="1" type="number" min="0" step="1" data-floor="<?php echo (int) $floorA; ?>" name="rows[<?php echo (int) $i; ?>][subagent_price]" value="<?php echo (int) $subagent; ?>"></td>
+                        <td data-label="<?php echo e($isEn ? 'Agent' : 'الوكيل'); ?>"><input class="ltr js-price" data-col="s" data-bind="1" type="number" min="0" step="1" data-floor="<?php echo (int) $floorA; ?>" name="rows[<?php echo (int) $i; ?>][subagent_price]" value="<?php echo (int) $subagent; ?>" <?php echo !empty($selfLocked) ? 'readonly disabled' : ''; ?>></td>
                         <?php endif; ?>
-                        <td data-label="<?php echo e($isEn ? 'Final' : 'النهائي'); ?>"><input class="ltr js-price" data-col="r" data-bind="1" type="number" min="0" step="1" data-floor="<?php echo (int) $floorR; ?>" name="rows[<?php echo (int) $i; ?>][retail_price]" value="<?php echo (int) $retail; ?>"></td>
+                        <td data-label="<?php echo e($isEn ? 'Final' : 'النهائي'); ?>"><input class="ltr js-price" data-col="r" data-bind="1" type="number" min="0" step="1" data-floor="<?php echo (int) $floorR; ?>" name="rows[<?php echo (int) $i; ?>][retail_price]" value="<?php echo (int) $retail; ?>" <?php echo !empty($selfLocked) ? 'readonly disabled' : ''; ?>></td>
                         <td class="ltr js-profit" data-mode="<?php echo e($profitMode); ?>" data-label="<?php echo e($isEn ? 'Profit' : 'الربح'); ?>" style="font-weight:800"><?php echo (int) $profitNow; ?></td>
                         <?php else: ?>
                         <?php if ($isAccPrice): ?>
@@ -2070,7 +2541,7 @@ foreach ($picker as $downOpt) {
             </table>
         </div>
     </form>
-    <?php if (($isPriceAdmin || $isAccPrice) && !$isSelf): ?>
+    <?php if (($isPriceAdmin || $isAccPrice) && !$isSelf && !empty($viewerMayGrant)): ?>
     <form method="post" id="priceClearForm" onsubmit="return confirm(<?php echo json_encode($isEn ? 'Reset every price on this page to the cost shown?' : 'تصفير كل الأسعار الظاهرة هنا على سعر التكلفة؟'); ?>);">
         <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
         <input type="hidden" name="action" value="clear">
@@ -2078,8 +2549,10 @@ foreach ($picker as $downOpt) {
     </form>
     <?php endif; ?>
     <div class="price-actions-row">
+        <?php if ($isSelf || !empty($viewerMayGrant)): ?>
         <button class="btn" type="submit" form="priceSaveForm"><?php echo e($isEn ? 'Save' : 'حفظ'); ?></button>
-        <?php if (($isPriceAdmin || $isAccPrice) && !$isSelf): ?>
+        <?php endif; ?>
+        <?php if (($isPriceAdmin || $isAccPrice) && !$isSelf && !empty($viewerMayGrant)): ?>
         <button class="btn ghost" type="submit" form="priceClearForm"><?php echo e($isEn ? 'Reset to cost' : 'تصفير'); ?></button>
         <?php endif; ?>
     </div>
@@ -2097,6 +2570,19 @@ foreach ($picker as $downOpt) {
 </style>
 <script>
 window.agentPriceBind = function (root) {
+  var coForms = root.querySelectorAll ? root.querySelectorAll('.js-co-toggle') : [];
+  for (var ci = 0; ci < coForms.length; ci++) {
+    (function (form) {
+      var chk = form.querySelector('.js-co-chk');
+      var val = form.querySelector('.js-co-self');
+      if (!chk || !val || chk.dataset.bound) return;
+      chk.dataset.bound = '1';
+      chk.addEventListener('change', function () {
+        val.value = chk.checked ? '1' : '0';
+        form.submit();
+      });
+    })(coForms[ci]);
+  }
   root = root || document;
   function rowOf(input) {
     return input && input.closest ? input.closest('tr') : null;

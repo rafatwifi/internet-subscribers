@@ -151,6 +151,46 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'quote') {
     sas_json_out(true, '', is_array($quote) ? $quote : array());
 }
 
+if (isset($_GET['ajax']) && $_GET['ajax'] === 'act_price') {
+    if (function_exists('app_session_close')) {
+        app_session_close();
+    }
+    $profileId = isset($_GET['profile_id']) ? (int) $_GET['profile_id'] : 0;
+    $profileName = isset($_GET['profile_name']) ? trim((string) $_GET['profile_name']) : '';
+    $mePrice = function_exists('current_admin') ? current_admin() : null;
+    $uidPrice = $mePrice ? (int) $mePrice['id'] : 0;
+    $locked = false;
+    $price = 0;
+    $priceCo = function_exists('account_package_company_id')
+        ? (int) account_package_company_id($pdo, $profileName, $profileId)
+        : 0;
+    $selfPriceOk = ($priceCo > 0 && function_exists('account_agent_company_price_self_on'))
+        ? account_agent_company_price_self_on($pdo, $uidPrice, $priceCo)
+        : (!function_exists('account_agent_price_self_on') || account_agent_price_self_on($pdo, $uidPrice));
+    if ($uidPrice > 0 && !$selfPriceOk) {
+        $locked = true;
+    }
+    if ($uidPrice > 0 && function_exists('account_parent_assigned_price')) {
+        $assigned = (float) account_parent_assigned_price($pdo, $uidPrice, $profileName, $profileId);
+        if ($assigned > 0) {
+            $locked = true;
+            $price = $assigned;
+        }
+    }
+    if (!$locked && function_exists('account_viewer_package_price')) {
+        $catalog = 0;
+        if (function_exists('account_earthlink_default_price')) {
+            $catalog = (float) account_earthlink_default_price($pdo, $profileName, $profileId);
+        }
+        $price = (float) account_viewer_package_price($pdo, $profileName, $profileId, $catalog);
+    }
+    sas_json_out(true, '', array(
+        'price' => $price,
+        'locked' => $locked ? 1 : 0,
+        'ask' => (!$locked && $price <= 0) ? 1 : 0,
+    ));
+}
+
 if (isset($_GET['ajax']) && $_GET['ajax'] === 'act_wallet') {
     if (function_exists('app_session_close')) {
         app_session_close();
@@ -204,8 +244,17 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'act_wallet') {
             $out['balance_disp'] = !empty($bal['disp']) ? $bal['disp'] : number_format((int) $bal['iqd']);
             $out['currency'] = 'IQD';
         }
-        // تكلفة الباقة من اسم البروفايل إن وُجد رقم
-        if ($profileName !== '' && preg_match('/([\d]{2,}[\d,]*)/', $profileName, $cm)) {
+        $elPrice = 0;
+        if ($profileName !== '' && function_exists('earthlink_package_prices_for_ui')) {
+            $elPrices = earthlink_package_prices_for_ui($pdo, $companyId);
+            $elKey = strtolower(trim($profileName));
+            if ($elKey !== '' && isset($elPrices[$elKey]['price'])) {
+                $elPrice = (float) $elPrices[$elKey]['price'];
+            }
+        }
+        if ($elPrice > 0) {
+            $out['balance_need_disp'] = number_format((int) round($elPrice));
+        } elseif ($profileName !== '' && preg_match('/([\d]{2,}[\d,]*)/', $profileName, $cm)) {
             $out['balance_need_disp'] = number_format((int) str_replace(',', '', $cm[1]));
         }
     } else {
@@ -606,13 +655,49 @@ if (isset($_GET['prepare']) && (string) $_GET['prepare'] !== '') {
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!verify_csrf(post('csrf'))) {
-        if (in_array(post('action'), array('sas_inline', 'sas_enable', 'sas_disconnect', 'sas_activate_card', 'sas_activate_credit', 'sas_activate_reward', 'sas_activate_status', 'sas_change_profile', 'give_test', 'sas_transfer_company', 'sas_update_rental', 'sas_update_debt', 'sas_update_grace', 'sas_save_cols', 'sas_ping_mode', 'bulk_disconnect', 'sas_add_debt', 'sas_list_debts', 'sas_delete_debt'), true)) {
+        if (in_array(post('action'), array('sas_inline', 'sas_enable', 'sas_disconnect', 'sas_activate_card', 'sas_activate_credit', 'sas_activate_reward', 'sas_activate_status', 'sas_change_profile', 'give_test', 'sas_transfer_company', 'sas_update_rental', 'sas_update_debt', 'sas_update_grace', 'sas_save_cols', 'sas_ping_mode', 'bulk_disconnect', 'sas_add_debt', 'sas_list_debts', 'sas_delete_debt', 'sas_save_act_price'), true)) {
             sas_json_out(false, 'طلب غير صالح');
         }
         flash('error', 'طلب غير صالح');
         sas_page_redirect();
     }
     $action = post('action');
+
+    if ($action === 'sas_save_act_price') {
+        $profileId = (int) post('profile_id', '0');
+        $profileName = trim((string) post('profile_name', ''));
+        $price = (float) post('price', '0');
+        $mePrice = function_exists('current_admin') ? current_admin() : null;
+        $uidPrice = $mePrice ? (int) $mePrice['id'] : 0;
+        if ($uidPrice <= 0 || $profileName === '' || $price <= 0) {
+            sas_json_out(true, '', array('saved' => 0));
+        }
+        $saveCo = function_exists('account_package_company_id')
+            ? (int) account_package_company_id($pdo, $profileName, $profileId)
+            : 0;
+        $saveSelfOk = ($saveCo > 0 && function_exists('account_agent_company_price_self_on'))
+            ? account_agent_company_price_self_on($pdo, $uidPrice, $saveCo)
+            : (!function_exists('account_agent_price_self_on') || account_agent_price_self_on($pdo, $uidPrice));
+        if (!$saveSelfOk) {
+            sas_json_out(true, '', array('saved' => 0, 'locked' => 1));
+        }
+        $assigned = function_exists('account_parent_assigned_price')
+            ? (float) account_parent_assigned_price($pdo, $uidPrice, $profileName, $profileId)
+            : 0;
+        if ($assigned > 0) {
+            sas_json_out(true, '', array('saved' => 0, 'locked' => 1));
+        }
+        $okSave = function_exists('agent_card_price_save')
+            && agent_card_price_save($pdo, $uidPrice, $profileId, $profileName, $price, $price, $price);
+        if ($okSave) {
+            try {
+                $pdo->prepare('UPDATE agent_card_prices SET price_by_agent = 1 WHERE agent_user_id = :a AND profile_name = :n')
+                    ->execute(array(':a' => $uidPrice, ':n' => $profileName));
+            } catch (Exception $eBy) {
+            }
+        }
+        sas_json_out(true, '', array('saved' => $okSave ? 1 : 0));
+    }
 
     if ($action === 'sas_missing_drop') {
         $tidDrop = function_exists('current_tenant_id') ? (int) current_tenant_id() : 1;
@@ -3241,7 +3326,9 @@ $maintBlockGiveTest = function_exists('app_maintenance_blocks') && app_maintenan
 }
 #sasActModal #sasActCardHint { font-size: 11px; margin: 4px 0 8px; color: #64748b; }
 #sasActModal #sasActCardHint.is-ok { display: block; }
-.sas-act-who { margin: 0; }
+.sas-act-who { margin: 0; display:flex; align-items:center; gap:10px; }
+.sas-act-logo { width:36px; height:36px; object-fit:contain; border-radius:8px; background:#fff; flex:0 0 auto; }
+.sas-act-logo[hidden] { display:none !important; }
 .sas-act-name { font-weight: 800; font-size: 14px; color: #1e293b; line-height: 1.25; }
 .sas-act-user {
   display: flex; align-items: center; gap: 6px;
@@ -5626,10 +5713,13 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
         <div class="ops-modal-head">
             <div>
                 <div class="sas-act-who" id="sasActWho">
+                    <img class="sas-act-logo" id="sasActLogo" alt="" hidden>
+                    <div>
                     <div class="sas-act-name" id="sasActName"></div>
                     <div class="sas-act-user">
                         <span id="sasActUser"></span>
                         <button type="button" class="sas-act-copy" id="sasActCopy" title="<?php echo e($lang === 'en' ? 'Copy username' : 'نسخ اسم الدخول'); ?>">⧉</button>
+                    </div>
                     </div>
                 </div>
             </div>
@@ -5641,6 +5731,10 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
         <div class="sas-act-body">
         <label class="sas-act-field"><?php echo e($lang === 'en' ? 'Package' : 'نوع الاشتراك'); ?>
             <select id="sasActProfile"></select>
+        </label>
+        <label class="sas-act-field" id="sasActPriceBox" hidden>
+            <?php echo e($lang === 'en' ? 'Price' : 'السعر'); ?>
+            <input type="number" id="sasActPrice" min="0" step="1" inputmode="numeric" value="">
         </label>
         <div class="sas-seg" role="radiogroup" aria-label="<?php echo e($lang === 'en' ? 'Activation source' : 'مصدر التفعيل'); ?>">
             <label class="sas-seg-opt">
@@ -6081,6 +6175,25 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
     : ''); ?>;
   var actUser = null;
   var profilesCache = null;
+  var companyBrand = <?php
+    $brandMap = array();
+    if (isset($pdo) && function_exists('platform_companies_list')) {
+        foreach (platform_companies_list($pdo, false) as $brandCo) {
+            $bid = isset($brandCo['id']) ? (int) $brandCo['id'] : 0;
+            if ($bid <= 0) {
+                continue;
+            }
+            $brandMap[(string) $bid] = array(
+                'name' => isset($brandCo['name']) ? (string) $brandCo['name'] : '',
+                'logo' => function_exists('platform_company_logo_url') ? platform_company_logo_url($brandCo) : '',
+                'provider' => function_exists('platform_company_normalize_provider')
+                    ? platform_company_normalize_provider(isset($brandCo['provider_type']) ? $brandCo['provider_type'] : 'sas')
+                    : 'sas',
+            );
+        }
+    }
+    echo json_encode($brandMap);
+  ?>;
   var cardsCacheAll = <?php
     $seedActCards = array();
     $hideWarehouseCards = function_exists('sas_viewer_uses_agent_card_stock')
@@ -7025,16 +7138,45 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
         throw err;
       });
   }
-  function fillSelect(sel, items, selected) {
+  function fillSelect(sel, items, selected, selectedName) {
     if (!sel) return;
     sel.innerHTML = '';
+    var hit = false;
     (items || []).forEach(function (p) {
       var o = document.createElement('option');
       o.value = String(p.id);
       o.textContent = p.name || ('#' + p.id);
-      if (String(p.id) === String(selected)) o.selected = true;
+      if (String(p.id) === String(selected) || (selectedName && String(p.name || '') === String(selectedName))) {
+        o.selected = true;
+        hit = true;
+      }
       sel.appendChild(o);
     });
+    if (!hit && selectedName) {
+      Array.prototype.forEach.call(sel.options, function (o) {
+        if (o.textContent === selectedName) o.selected = true;
+      });
+    }
+  }
+  function paintActCompany(row) {
+    var logo = document.getElementById('sasActLogo');
+    if (!logo) return;
+    var coId = row && row.companyId ? String(row.companyId) : '0';
+    var brand = (companyBrand && companyBrand[coId]) ? companyBrand[coId] : null;
+    if (!brand && row && row.provider === 'earthlink' && companyBrand) {
+      Object.keys(companyBrand).forEach(function (k) {
+        if (!brand && companyBrand[k] && companyBrand[k].provider === 'earthlink') brand = companyBrand[k];
+      });
+    }
+    if (brand && brand.logo) {
+      logo.src = brand.logo;
+      logo.alt = brand.name || '';
+      logo.hidden = false;
+    } else {
+      logo.removeAttribute('src');
+      logo.alt = '';
+      logo.hidden = true;
+    }
   }
   function loadProfiles(provider, companyId) {
     provider = provider || 'sas';
@@ -7601,6 +7743,7 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
       nameEl.style.fontSize = '';
     }
     if (userEl) userEl.textContent = row.username || row.id || '';
+    paintActCompany(row);
     if (err) err.textContent = '';
     ftthPreferManual = false;
     ftthHasStockCards = false;
@@ -7662,10 +7805,12 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
     var cardsReady = Array.isArray(cardsCacheAll) && cardsCacheAll.length;
     window.sasCardsLoading = !cardsReady;
     renderCards(cardsForProfile(row.profileId, row.profileName));
-    loadProfiles().then(function (ps) {
-      fillSelect(document.getElementById('sasActProfile'), ps, row.profileId);
+    loadProfiles(row.provider || 'sas', row.companyId || 0).then(function (ps) {
+      fillSelect(document.getElementById('sasActProfile'), ps, row.profileId, row.profileName || '');
       var sel = document.getElementById('sasActProfile');
       renderCards(cardsForProfile(sel ? sel.value : row.profileId, selectedProfileName(sel) || row.profileName || ''));
+      loadActWallet(row);
+      if (window.syncActPriceAsk) window.syncActPriceAsk();
     }).catch(function () {
       renderCards(cardsForProfile(row.profileId, row.profileName));
     });
@@ -7825,7 +7970,7 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
     if (modal) modal.classList.remove('hidden');
     loadProfiles(row.provider || 'sas', row.companyId || 0).then(function (ps) {
       var sel = document.getElementById('sasProfSelect');
-      fillSelect(sel, ps, row.profileId);
+      fillSelect(sel, ps, row.profileId, row.profileName || '');
       if (sel && row.profileName) {
         var matched = false;
         Array.prototype.forEach.call(sel.options, function (o) {
@@ -7969,6 +8114,7 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
     actProf.addEventListener('change', function () {
       if (!actUser) return;
       loadCards(actUser.id, actProf.value, selectedProfileName(actProf)).then(renderCards);
+      if (window.syncActPriceAsk) window.syncActPriceAsk();
     });
   }
   var actWa = document.getElementById('sasActSendWa');
@@ -8175,8 +8321,48 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
         if (e.target === actFab) hideActFab();
       });
     }
+    function syncActPriceAsk() {
+      var box = document.getElementById('sasActPriceBox');
+      var inp = document.getElementById('sasActPrice');
+      var sel = document.getElementById('sasActProfile');
+      if (!box || !sel) return;
+      box.hidden = true;
+      if (inp) inp.value = '';
+      var pid = sel.value || '0';
+      var pname = selectedProfileName(sel) || '';
+      if (!pname) return;
+      fetch('sas.php?ajax=act_price&profile_id=' + encodeURIComponent(pid) + '&profile_name=' + encodeURIComponent(pname), { credentials: 'same-origin', cache: 'no-store' })
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          if (!d || !d.ok || !d.ask) return;
+          box.hidden = false;
+        })
+        .catch(function () {});
+    }
+    window.syncActPriceAsk = syncActPriceAsk;
+    var actPriceSaved = false;
     function runActivateNow() {
       if (!actUser) return;
+      var priceBox = document.getElementById('sasActPriceBox');
+      var priceInp = document.getElementById('sasActPrice');
+      var priceVal = priceInp ? parseFloat(priceInp.value) : 0;
+      if (!actPriceSaved && priceBox && !priceBox.hidden && priceVal > 0) {
+        var profileSel0 = document.getElementById('sasActProfile');
+        actPriceSaved = true;
+        postSas('sas_save_act_price', {
+          profile_id: profileSel0 ? profileSel0.value : '0',
+          profile_name: selectedProfileName(profileSel0),
+          price: String(Math.round(priceVal))
+        }).then(function () {
+          actPriceSaved = false;
+          runActivateNow();
+        }).catch(function () {
+          actPriceSaved = false;
+          runActivateNow();
+        });
+        return;
+      }
+      actPriceSaved = false;
       hideActFab();
       var err = document.getElementById('sasActErr');
       if (err) err.textContent = '';
@@ -8569,9 +8755,9 @@ $pingModeNow = ($pingHasReseller && function_exists('sas_ping_mode_for_account')
         if (!actUser || actRefresh.disabled) return;
         setCardsLoad(true);
         softRefreshCards(true).then(function () {
-          return loadProfiles();
+          return loadProfiles(actUser.provider || 'sas', actUser.companyId || 0);
         }).then(function (ps) {
-          fillSelect(document.getElementById('sasActProfile'), ps, actUser.profileId);
+          fillSelect(document.getElementById('sasActProfile'), ps, actUser.profileId, actUser.profileName || '');
           refreshActCardsIfOpen();
           setCardsLoad(false);
         }).catch(function () {

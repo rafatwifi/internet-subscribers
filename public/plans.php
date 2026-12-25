@@ -3,9 +3,15 @@
 require_once __DIR__ . '/../includes/bootstrap.php';
 require_once __DIR__ . '/../includes/layout.php';
 require_login();
-require_perm('plans');
+$plansAgentViewer = (function_exists('is_agent_user') && is_agent_user())
+    || (function_exists('is_group_manager_user') && is_group_manager_user());
+if (!$plansAgentViewer) {
+    require_perm('plans');
+}
 $plansFtth = function_exists('tenant_is_ftth') && tenant_is_ftth($pdo, isset($config) ? $config : null);
-$plansLeaf = function_exists('account_viewer_is_leaf_child') && account_viewer_is_leaf_child($pdo);
+$plansLeaf = (function_exists('account_viewer_is_leaf_child') && account_viewer_is_leaf_child($pdo))
+    || (function_exists('is_agent_user') && is_agent_user());
+$plansMayPrice = function_exists('account_viewer_may_open_prices') && account_viewer_may_open_prices($pdo);
 $plansMe = function_exists('current_admin') ? current_admin() : null;
 $plansParent = ($plansMe && function_exists('account_user_boss_id')) ? (int) account_user_boss_id($pdo, (int) $plansMe['id']) : 0;
 if ($plansParent <= 0 && function_exists('account_viewer_parent_id')) {
@@ -51,7 +57,14 @@ function plans_price_floors($pdo)
     $byName = array();
     $byPid = array();
     // أعلى حساب بالبوابة ما فوقه أحد: يسعّر لنفسه وينزل بالسعر. الحد للأدنى يطبق على من أبوه مسعّره.
-    if (!function_exists('account_viewer_parent_id') || account_viewer_parent_id($pdo) <= 0) {
+    $floorParent = (function_exists('account_viewer_parent_id')) ? (int) account_viewer_parent_id($pdo) : 0;
+    if ($floorParent <= 0 && function_exists('current_admin') && function_exists('account_user_boss_id')) {
+        $floorMe = current_admin();
+        if ($floorMe) {
+            $floorParent = (int) account_user_boss_id($pdo, (int) $floorMe['id']);
+        }
+    }
+    if ($floorParent <= 0) {
         return array($byName, $byPid);
     }
     $uid = plans_priced_user_id($pdo);
@@ -167,6 +180,79 @@ $editId = isset($_GET['edit']) ? (int) $_GET['edit'] : 0;
 $editPlan = null;
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $plansPostAction = post('action');
+    if ($plansPostAction === 'grant_price') {
+        if (!verify_csrf(post('csrf'))) {
+            flash('error', 'طلب غير صالح');
+            redirect('plans.php');
+        }
+        $grantMe = function_exists('current_admin') ? current_admin() : null;
+        $grantUid = $grantMe ? (int) $grantMe['id'] : 0;
+        $grantChild = (int) post('child_id', '0');
+        $grantOn = post('grant_on', '0') === '1';
+        $grantBoss = ($grantChild > 0 && function_exists('account_user_boss_id')) ? (int) account_user_boss_id($pdo, $grantChild) : 0;
+        $grantAllowed = $grantUid > 0 && $grantChild > 0 && $grantBoss === $grantUid
+            && function_exists('account_price_page_granted') && account_price_page_granted($pdo, $grantUid);
+        if ($grantAllowed && function_exists('account_price_page_grant_set')) {
+            account_price_page_grant_set($pdo, $grantChild, $grantOn);
+        }
+        redirect('plans.php');
+    }
+    if ($plansPostAction === 'save_prices') {
+        if (!verify_csrf(post('csrf'))) {
+            flash('error', 'طلب غير صالح');
+            redirect('plans.php');
+        }
+        $meSave = function_exists('current_admin') ? current_admin() : null;
+        $uidSave = $meSave ? (int) $meSave['id'] : 0;
+        $rowsIn = isset($_POST['rows']) && is_array($_POST['rows']) ? $_POST['rows'] : array();
+        $nSave = 0;
+        $byAgent = (function_exists('is_agent_user') && is_agent_user())
+            || (function_exists('account_viewer_is_leaf_child') && account_viewer_is_leaf_child($pdo));
+        foreach ($rowsIn as $row) {
+            if (!is_array($row) || $uidSave <= 0) {
+                continue;
+            }
+            $profileName = isset($row['profile_name']) ? trim((string) $row['profile_name']) : '';
+            if ($profileName === '') {
+                continue;
+            }
+            $profileId = isset($row['profile_id']) ? (int) $row['profile_id'] : 0;
+            $companyId = isset($row['company_id']) ? (int) $row['company_id'] : 0;
+            if ($companyId <= 0 && function_exists('account_package_company_id')) {
+                $companyId = (int) account_package_company_id($pdo, $profileName, $profileId);
+            }
+            $selfOn = ($companyId > 0 && function_exists('account_agent_company_price_self_on'))
+                ? account_agent_company_price_self_on($pdo, $uidSave, $companyId)
+                : true;
+            $topAdmin = function_exists('is_admin_user') && is_admin_user()
+                && !(function_exists('account_viewer_is_leaf_child') && account_viewer_is_leaf_child($pdo))
+                && !(function_exists('is_agent_user') && is_agent_user())
+                && $plansParent <= 0;
+            if (!$topAdmin && !$selfOn) {
+                continue;
+            }
+            $cost = isset($row['wholesale_price']) ? (float) $row['wholesale_price'] : 0;
+            $retail = isset($row['retail_price']) ? (float) $row['retail_price'] : $cost;
+            $agentP = isset($row['agent_price']) ? (float) $row['agent_price'] : $cost;
+            if ($cost < 0) {
+                $cost = 0;
+            }
+            if ($retail < 0) {
+                $retail = 0;
+            }
+            if (function_exists('agent_card_price_save') && agent_card_price_save($pdo, $uidSave, $profileId, $profileName, $cost, $agentP, $retail)) {
+                $nSave++;
+                try {
+                    $pdo->prepare('UPDATE agent_card_prices SET price_by_agent = :b WHERE agent_user_id = :a AND profile_name = :n')
+                        ->execute(array(':b' => $byAgent ? 1 : 0, ':a' => $uidSave, ':n' => $profileName));
+                } catch (Exception $eBy) {
+                }
+            }
+        }
+        flash('success', $nSave > 0 ? ('تم حفظ أسعار ' . $nSave . ' باقات') : 'ماكو أسعار للحفظ');
+        redirect('plans.php');
+    }
     if ($plansLeaf) {
         flash('error', 'الباقات للعرض فقط');
         redirect('plans.php');
@@ -355,7 +441,8 @@ $ftthPlanRows = array();
 $elPlanRows = array();
 $plansHasEarthlink = function_exists('tenant_has_earthlink_account')
     && tenant_has_earthlink_account($pdo, function_exists('current_tenant_id') ? (int) current_tenant_id() : 0);
-if ($plansFtth) {
+$plansUseGroups = function_exists('agent_price_package_groups');
+if (!$plansUseGroups && $plansFtth) {
     $ftthSrc = function_exists('sas_tenant_profile_rows')
         ? sas_tenant_profile_rows($pdo, isset($config) ? $config : null)
         : array();
@@ -374,10 +461,10 @@ if ($plansFtth) {
             'from_ftth_sas' => 1,
         );
     }
-} else {
+} elseif (!$plansUseGroups) {
     $plans = $pdo->query('SELECT * FROM service_plans ORDER BY sort_order ASC, monthly_price ASC, id ASC')->fetchAll();
 }
-if ($plansHasEarthlink && function_exists('earthlink_packages_for_ui')) {
+if (!$plansUseGroups && $plansHasEarthlink && function_exists('earthlink_packages_for_ui')) {
     $elSrc = earthlink_packages_for_ui($pdo, isset($config) ? $config : null, 0);
     foreach ($elSrc as $ep) {
         if (!is_array($ep)) {
@@ -387,7 +474,50 @@ if ($plansHasEarthlink && function_exists('earthlink_packages_for_ui')) {
             'name' => isset($ep['name']) ? (string) $ep['name'] : '',
             'users' => isset($ep['users']) ? (int) $ep['users'] : 0,
             'id' => isset($ep['id']) ? (string) $ep['id'] : '',
+            'price' => isset($ep['price']) ? (float) $ep['price'] : 0,
         );
+    }
+}
+$plansCoSas = null;
+$plansCoEl = null;
+$plansTid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 0;
+if ($plansTid > 0 && function_exists('tenant_sas_accounts_list') && function_exists('platform_company_row')) {
+    foreach (tenant_sas_accounts_list($pdo, $plansTid) as $plansAcc) {
+        $plansCid = !empty($plansAcc['company_id']) ? (int) $plansAcc['company_id'] : 0;
+        if ($plansCid <= 0) {
+            continue;
+        }
+        $plansCo = platform_company_row($pdo, $plansCid);
+        if (!$plansCo) {
+            continue;
+        }
+        $plansProv = function_exists('platform_company_normalize_provider')
+            ? platform_company_normalize_provider(isset($plansCo['provider_type']) ? $plansCo['provider_type'] : 'sas')
+            : 'sas';
+        if ($plansProv === 'earthlink' || (function_exists('tenant_sas_account_is_earthlink') && tenant_sas_account_is_earthlink($pdo, $plansAcc))) {
+            if (!$plansCoEl) {
+                $plansCoEl = $plansCo;
+            }
+        } elseif (!$plansCoSas) {
+            $plansCoSas = $plansCo;
+        }
+    }
+}
+$plansPriceEdit = false;
+$plansFallback = function_exists('sas_tenant_profile_rows')
+    ? sas_tenant_profile_rows($pdo, isset($config) ? $config : null)
+    : array();
+$plansPriceGroups = function_exists('agent_price_package_groups')
+    ? agent_price_package_groups($pdo, isset($config) ? $config : array(), $plansFallback)
+    : array();
+$plansPriceUid = ($plansMe) ? (int) $plansMe['id'] : 0;
+$plansSavedMap = array();
+if ($plansPriceUid > 0 && function_exists('agent_card_prices_list')) {
+    foreach (agent_card_prices_list($pdo, $plansPriceUid) as $spRow) {
+        $nkSp = strtolower(trim(isset($spRow['profile_name']) ? (string) $spRow['profile_name'] : ''));
+        if ($nkSp !== '') {
+            $plansSavedMap[$nkSp] = $spRow;
+        }
     }
 }
 $priceBook = plans_account_book($pdo);
@@ -439,6 +569,20 @@ render_header(t('plans'), 'plans');
 }
 .plans-add-btn:hover { background: #166534; color: #fff !important; }
 .plans-add-panel[hidden] { display: none !important; }
+.plans-co-head {
+  margin: 16px 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 800;
+  color: #0f172a;
+}
+.plans-co-head img {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+}
 </style>
 
 <div class="panel">
@@ -449,19 +593,210 @@ render_header(t('plans'), 'plans');
             <p style="color:#6b7a88;margin:4px 0 0;font-weight:600"><?php echo e(t('drag_hint')); ?></p>
             <?php endif; ?>
         </div>
-        <?php if (!$plansLeaf && !$plansFtth): ?>
+        <?php if ((!$plansLeaf && !$plansFtth) || !empty($plansMayPrice)): ?>
         <div class="actions" style="margin:0;gap:8px;align-items:center">
-            <a class="btn secondary sm" href="agent_prices.php"><?php echo e($lang === 'en' ? 'Price table' : 'جدول الأسعار'); ?></a>
+            <?php if (!$plansLeaf && !$plansFtth): ?>
             <a class="plans-add-btn" href="plans.php?add=1" title="<?php echo e($lang === 'en' ? 'Add package' : 'إضافة باقة'); ?>" aria-label="<?php echo e($lang === 'en' ? 'Add package' : 'إضافة باقة'); ?>">+</a>
-        </div>
-        <?php elseif ($plansFtth): ?>
-        <div class="actions" style="margin:0;gap:8px;align-items:center">
-            <a class="btn secondary sm" href="agent_prices.php"><?php echo e($lang === 'en' ? 'Price table' : 'جدول الأسعار'); ?></a>
+            <?php endif; ?>
         </div>
         <?php endif; ?>
     </div>
 
-    <?php if ($plansFtth || $elPlanRows || $plansHasEarthlink): ?>
+    <?php
+    $plansGrantKids = array();
+    $plansCanGrant = $plansMe && function_exists('account_price_page_granted') && account_price_page_granted($pdo, (int) $plansMe['id']);
+    if ($plansCanGrant && function_exists('account_price_direct_children')) {
+        $plansGrantKids = account_price_direct_children($pdo, (int) $plansMe['id']);
+    }
+    ?>
+    <?php if ($plansGrantKids): ?>
+    <style>
+    .plans-grant { margin: 0 0 16px; padding: 12px; border: 1px solid #e2e8f0; border-radius: 14px; background: #f8fafc; }
+    .plans-grant h3 { margin: 0 0 10px; font-size: 15px; }
+    .plans-grant-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 0; border-top: 1px solid #e2e8f0; }
+    .plans-grant-row:first-of-type { border-top: 0; }
+    .plans-grant-row strong { font-size: 14px; }
+    </style>
+    <div class="plans-grant">
+        <h3><?php echo e($lang === 'en' ? 'Grant pricing' : 'منح التسعير'); ?></h3>
+        <?php foreach ($plansGrantKids as $grantKid): ?>
+            <?php
+            $grantKidId = (int) $grantKid['id'];
+            $grantKidOn = function_exists('account_price_page_granted') && account_price_page_granted($pdo, $grantKidId);
+            $grantKidName = !empty($grantKid['display_name']) ? (string) $grantKid['display_name'] : (string) $grantKid['username'];
+            ?>
+            <form method="post" class="plans-grant-row js-grant-form">
+                <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
+                <input type="hidden" name="action" value="grant_price">
+                <input type="hidden" name="child_id" value="<?php echo $grantKidId; ?>">
+                <input type="hidden" name="grant_on" class="js-grant-on" value="<?php echo $grantKidOn ? '1' : '0'; ?>">
+                <strong><?php echo e($grantKidName); ?></strong>
+                <label class="toggle">
+                    <input type="checkbox" class="js-grant-chk" <?php echo $grantKidOn ? 'checked' : ''; ?>>
+                    <span class="toggle-ui"></span>
+                    <span class="toggle-text"><?php echo e($lang === 'en' ? 'Grant pricing' : 'منح التسعير'); ?></span>
+                </label>
+            </form>
+        <?php endforeach; ?>
+    </div>
+    <?php endif; ?>
+    <?php if ($plansCanGrant && !$plansLeaf): ?>
+    <div class="plans-grant" style="margin-bottom:16px">
+        <a class="btn" href="agent_prices.php"><?php echo e($lang === 'en' ? 'Price agents' : 'تسعير الوكلاء'); ?></a>
+    </div>
+    <?php endif; ?>
+
+    <?php if ($plansPriceGroups): ?>
+    <style>
+    .plans-price-co { margin-top: 16px; }
+    .plans-price-co h3 { margin: 0 0 8px; display:flex; align-items:center; gap:8px; font-size:15px; }
+    .plans-price-co h3 img { width:28px; height:28px; max-width:28px; max-height:28px; object-fit:contain; }
+    .plans-price-table { width:100%; border-collapse:collapse; table-layout:fixed; }
+    .plans-price-table th, .plans-price-table td { padding:10px 12px; border-bottom:1px solid #eef2f7; text-align:right; }
+    .plans-price-table th:nth-child(2),
+    .plans-price-table th:nth-child(3),
+    .plans-price-table td:nth-child(2),
+    .plans-price-table td:nth-child(3) { width: 28%; }
+    .plans-price-table input[type="number"],
+    .plans-price-table input.js-plan-input {
+      width: 128px;
+      max-width: 100%;
+      height: 36px;
+      display: inline-block;
+      text-align: left;
+      direction: ltr;
+    }
+    @media (max-width: 700px) {
+      .plans-price-co .table-wrap { overflow-x: hidden; }
+      .plans-price-table th, .plans-price-table td { padding: 8px 6px; }
+      .plans-price-table input[type="number"],
+      .plans-price-table input.js-plan-input {
+        width: 100%;
+        height: 34px;
+        padding: 0 6px;
+        font-size: 13px;
+      }
+    }
+    .plans-price-lock { color:#64748b; font-size:12px; font-weight:700; }
+    #plansPriceSave[hidden] { display: none !important; }
+    </style>
+    <form method="post" id="plansPriceForm">
+        <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
+        <input type="hidden" name="action" value="save_prices">
+        <?php $plansRowI = 0; ?>
+        <?php foreach ($plansPriceGroups as $grp): ?>
+            <?php
+            $grpCo = isset($grp['company_id']) ? (int) $grp['company_id'] : 0;
+            $grpSelf = ($grpCo > 0 && $plansPriceUid > 0 && function_exists('account_agent_company_price_self_on'))
+                ? account_agent_company_price_self_on($pdo, $plansPriceUid, $grpCo)
+                : true;
+            $grpGranted = ($plansParent <= 0)
+                || ($grpCo > 0 && $plansPriceUid > 0 && function_exists('account_viewer_price_granted')
+                    && account_viewer_price_granted($pdo, $plansPriceUid, $grpCo));
+            $grpCanEdit = !empty($grpGranted) && ($plansParent <= 0 || !empty($plansMayPrice) || $grpSelf);
+            if ($plansParent <= 0 && $plansCanToggle && !$plansLeaf) {
+                $grpCanEdit = true;
+            }
+            ?>
+            <div class="plans-price-co">
+                <h3>
+                    <?php if (!empty($grp['logo'])): ?><img src="<?php echo e($grp['logo']); ?>" alt=""><?php endif; ?>
+                    <span><?php echo e(!empty($grp['name']) ? $grp['name'] : ($lang === 'en' ? 'Packages' : 'الباقات')); ?></span>
+                    <?php if (!$grpSelf && ($plansLeaf || (function_exists('is_agent_user') && is_agent_user()))): ?>
+                    <span class="plans-price-lock"><?php echo e($lang === 'en' ? 'Priced by the parent' : 'مسعّرة من الأب'); ?></span>
+                    <?php endif; ?>
+                </h3>
+                <div class="table-wrap">
+                    <table class="plans-price-table">
+                        <thead>
+                        <tr>
+                            <th><?php echo e($lang === 'en' ? 'Package' : 'الباقة'); ?></th>
+                            <th><?php echo e($lang === 'en' ? 'Cost' : 'التكلفة'); ?></th>
+                            <th><?php echo e($lang === 'en' ? 'Final' : 'النهائي'); ?></th>
+                        </tr>
+                        </thead>
+                        <tbody>
+                        <?php foreach ($grp['profiles'] as $pf): ?>
+                            <?php
+                            $pfName = isset($pf['name']) ? (string) $pf['name'] : '';
+                            $pfId = isset($pf['id']) ? (int) $pf['id'] : 0;
+                            $pfKey = strtolower(trim($pfName));
+                            $savedPf = isset($plansSavedMap[$pfKey]) ? $plansSavedMap[$pfKey] : null;
+                            $grpProv = isset($grp['provider']) ? (string) $grp['provider'] : '';
+                            $elCatalog = ($grpProv === 'earthlink' && isset($pf['price'])) ? (float) $pf['price'] : 0;
+                            $costShow = function_exists('account_viewer_package_price')
+                                ? (float) account_viewer_package_price($pdo, $pfName, $pfId, isset($pf['price']) ? (float) $pf['price'] : 0)
+                                : 0;
+                            $retailShow = function_exists('account_viewer_package_retail')
+                                ? (float) account_viewer_package_retail($pdo, $pfName, $pfId, $costShow)
+                                : $costShow;
+                            if ($savedPf && !empty($savedPf['price_by_agent'])) {
+                                if (isset($savedPf['wholesale_price']) && (float) $savedPf['wholesale_price'] > 0) {
+                                    $costShow = (float) $savedPf['wholesale_price'];
+                                }
+                                if (isset($savedPf['retail_price']) && (float) $savedPf['retail_price'] > 0) {
+                                    $retailShow = (float) $savedPf['retail_price'];
+                                }
+                            } elseif (($plansLeaf || (function_exists('is_agent_user') && is_agent_user())) && $grpSelf) {
+                                $costShow = ($savedPf && !empty($savedPf['price_by_agent']) && isset($savedPf['wholesale_price'])) ? (float) $savedPf['wholesale_price'] : 0;
+                                $retailShow = ($savedPf && !empty($savedPf['price_by_agent']) && isset($savedPf['retail_price'])) ? (float) $savedPf['retail_price'] : 0;
+                            }
+                            if (!$grpSelf && function_exists('account_parent_assigned_price')) {
+                                $forcedShow = (float) account_parent_assigned_price($pdo, $plansPriceUid, $pfName, $pfId);
+                                if ($forcedShow > 0) {
+                                    $costShow = $forcedShow;
+                                }
+                            }
+                            if ($elCatalog > 0) {
+                                if ($costShow <= 0) {
+                                    $costShow = $elCatalog;
+                                }
+                                if ($retailShow <= 0) {
+                                    $retailShow = $elCatalog;
+                                }
+                            }
+                            ?>
+                            <tr>
+                                <td>
+                                    <strong><?php echo e($pfName); ?></strong>
+                                    <?php if ($grpCanEdit): ?>
+                                    <input type="hidden" name="rows[<?php echo (int) $plansRowI; ?>][profile_name]" value="<?php echo e($pfName); ?>">
+                                    <input type="hidden" name="rows[<?php echo (int) $plansRowI; ?>][profile_id]" value="<?php echo (int) $pfId; ?>">
+                                    <input type="hidden" name="rows[<?php echo (int) $plansRowI; ?>][company_id]" value="<?php echo (int) $grpCo; ?>">
+                                    <input type="hidden" name="rows[<?php echo (int) $plansRowI; ?>][agent_price]" value="<?php echo (int) $costShow; ?>">
+                                    <?php endif; ?>
+                                </td>
+                                <td>
+                                    <?php if ($grpCanEdit): ?>
+                                    <input class="ltr js-plan-input" type="number" min="0" step="1" inputmode="numeric" name="rows[<?php echo (int) $plansRowI; ?>][wholesale_price]" value="<?php echo (int) $costShow; ?>">
+                                    <?php else: ?>
+                                    <?php echo e(money_format_iqd($costShow, isset($config['currency']) ? $config['currency'] : 'د.ع')); ?>
+                                    <?php endif; ?>
+                                </td>
+                                <td>
+                                    <?php if ($grpCanEdit): ?>
+                                    <input class="ltr js-plan-input" type="number" min="0" step="1" inputmode="numeric" name="rows[<?php echo (int) $plansRowI; ?>][retail_price]" value="<?php echo (int) $retailShow; ?>">
+                                    <?php else: ?>
+                                    <?php echo e(money_format_iqd($retailShow, isset($config['currency']) ? $config['currency'] : 'د.ع')); ?>
+                                    <?php endif; ?>
+                                </td>
+                            </tr>
+                            <?php $plansRowI++; ?>
+                        <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        <?php endforeach; ?>
+        <?php if (($plansParent <= 0 && ($plansCanToggle && !$plansLeaf)) || !empty($plansMayPrice)): ?>
+        <div class="actions" id="plansPriceSave" style="margin-top:14px">
+            <button class="btn" type="submit"><?php echo e($lang === 'en' ? 'Save prices' : 'حفظ الأسعار'); ?></button>
+        </div>
+        <?php endif; ?>
+    </form>
+    <?php endif; ?>
+
+    <?php if (!$plansPriceGroups && ($plansFtth || $elPlanRows || $plansHasEarthlink)): ?>
     <style>
     .ftth-plans-wrap {
       margin-top: 10px;
@@ -527,10 +862,36 @@ render_header(t('plans'), 'plans');
       font-size: 15px;
       font-weight: 800;
       color: #0f172a;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .el-plans-head img,
+    .plans-co-head img {
+      width: 28px;
+      height: 28px;
+      object-fit: contain;
+    }
+    .plans-co-head {
+      margin: 16px 0 8px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 15px;
+      font-weight: 800;
+      color: #0f172a;
     }
     </style>
     <?php endif; ?>
-    <?php if ($plansFtth): ?>
+    <?php if (!$plansPriceGroups && $plansFtth): ?>
+    <div class="plans-co-head">
+        <?php
+        $ftthLogo = ($plansCoSas && function_exists('platform_company_logo_url')) ? platform_company_logo_url($plansCoSas) : '';
+        $ftthCoName = ($plansCoSas && !empty($plansCoSas['name'])) ? (string) $plansCoSas['name'] : ($lang === 'en' ? 'Packages' : 'الباقات');
+        ?>
+        <?php if ($ftthLogo !== ''): ?><img src="<?php echo e($ftthLogo); ?>" alt=""><?php endif; ?>
+        <span><?php echo e($ftthCoName); ?></span>
+    </div>
     <div class="ftth-plans-wrap">
         <table class="ftth-plans-table">
             <thead>
@@ -559,25 +920,39 @@ render_header(t('plans'), 'plans');
         </table>
     </div>
     <?php endif; ?>
-    <?php if ($plansHasEarthlink): ?>
-    <div class="el-plans-head"><?php echo e($lang === 'en' ? 'Earthlink packages' : 'باقات إيرث لنك'); ?></div>
+    <?php if (!$plansPriceGroups && $plansHasEarthlink): ?>
+    <div class="el-plans-head">
+        <?php
+        $elLogo = ($plansCoEl && function_exists('platform_company_logo_url')) ? platform_company_logo_url($plansCoEl) : '';
+        $elCoName = ($plansCoEl && !empty($plansCoEl['name'])) ? (string) $plansCoEl['name'] : ($lang === 'en' ? 'Earthlink packages' : 'باقات إيرث لنك');
+        ?>
+        <?php if ($elLogo !== ''): ?><img src="<?php echo e($elLogo); ?>" alt=""><?php endif; ?>
+        <span><?php echo e($elCoName); ?></span>
+    </div>
     <div class="ftth-plans-wrap">
         <table class="ftth-plans-table">
             <thead>
             <tr>
                 <th class="col-name"><?php echo e($lang === 'en' ? 'Package' : 'الباقة'); ?></th>
+                <th class="col-id"><?php echo e($lang === 'en' ? 'Price' : 'السعر'); ?></th>
                 <th class="col-id"><?php echo e($lang === 'en' ? 'Subscribers' : 'المشتركين'); ?></th>
             </tr>
             </thead>
             <tbody>
             <?php foreach ($elPlanRows as $elRow): ?>
+                <?php
+                $elPrice = function_exists('account_viewer_package_price')
+                    ? (float) account_viewer_package_price($pdo, isset($elRow['name']) ? $elRow['name'] : '', 0, 0)
+                    : 0;
+                ?>
                 <tr>
                     <td class="col-name"><?php echo e($elRow['name']); ?></td>
+                    <td class="col-id"><?php echo e(money_format_iqd($elPrice, isset($config['currency']) ? $config['currency'] : 'د.ع')); ?></td>
                     <td class="col-id"><span class="ftth-id-pill"><?php echo (int) $elRow['users']; ?></span></td>
                 </tr>
             <?php endforeach; ?>
             <?php if (!$elPlanRows): ?>
-                <tr><td class="ftth-plans-empty" colspan="2"><?php echo e($lang === 'en' ? 'No Earthlink packages in cache yet — sync subscribers first' : 'ماكو باقات إيرث بالكاش بعد — زامن المشتركين أولاً'); ?></td></tr>
+                <tr><td class="ftth-plans-empty" colspan="3"><?php echo e($lang === 'en' ? 'No Earthlink packages in cache yet — sync subscribers first' : 'ماكو باقات إيرث بالكاش بعد — زامن المشتركين أولاً'); ?></td></tr>
             <?php endif; ?>
             </tbody>
         </table>
@@ -602,9 +977,6 @@ render_header(t('plans'), 'plans');
                     <label>السعر</label>
                     <input type="number" name="cost_price" min="<?php echo $editFloor > 0 ? (int) $editFloor : 0; ?>" step="any" required
                            value="<?php echo e($editPlan ? (string) $editCostShown : '0'); ?>">
-                    <?php if ($editFloor > 0): ?>
-                    <p class="meta" style="margin:6px 0 0">ما ينزل عن <?php echo (int) $editFloor; ?> — سعر الصفحة اللي فوق.</p>
-                    <?php endif; ?>
                 </div>
                 <div>
                     <label><?php echo e(t('sort_order')); ?></label>
@@ -626,7 +998,14 @@ render_header(t('plans'), 'plans');
     </div>
     <?php endif; ?>
 
-    <?php if (!$plansFtth): ?>
+    <?php if (!$plansPriceGroups && !$plansFtth): ?>
+    <?php if ($plansCoSas): ?>
+    <div class="plans-co-head">
+        <?php $sasLogo = function_exists('platform_company_logo_url') ? platform_company_logo_url($plansCoSas) : ''; ?>
+        <?php if ($sasLogo !== ''): ?><img src="<?php echo e($sasLogo); ?>" alt=""><?php endif; ?>
+        <span><?php echo e(!empty($plansCoSas['name']) ? $plansCoSas['name'] : ($lang === 'en' ? 'Packages' : 'الباقات')); ?></span>
+    </div>
+    <?php endif; ?>
     <div class="table-wrap" style="margin-top:14px">
         <table>
             <thead>
@@ -682,7 +1061,7 @@ render_header(t('plans'), 'plans');
                 <?php if ($plansLeaf): ?>
                 <tr>
                     <td><strong><?php echo e($p['name']); ?></strong></td>
-                    <td><?php echo $unpriced ? '—' : e(money_format_iqd($cost, $config['currency'])); ?></td>
+                    <td><?php echo e(money_format_iqd($cost, $config['currency'])); ?></td>
                     <td><?php echo e(money_format_iqd($retailShown, $config['currency'])); ?></td>
                 </tr>
                 <?php else: ?>
@@ -691,7 +1070,7 @@ render_header(t('plans'), 'plans');
                     <td class="row-num"></td>
                     <td><strong><?php echo (int) $p['sort_order']; ?></strong></td>
                     <td><strong><?php echo e($p['name']); ?></strong></td>
-                    <td><?php if ($unpriced): ?><span class="meta">غير مسعر</span><?php else: ?><?php echo e(money_format_iqd($cost, $config['currency'])); ?><?php endif; ?><?php if ($rowFloor > 0 && $cost + 0.001 < $rowFloor): ?><div class="meta">الحد <?php echo (int) $rowFloor; ?></div><?php endif; ?></td>
+                    <td><?php echo e(money_format_iqd($cost, $config['currency'])); ?></td>
                     <td><?php echo !empty($p['sas_profile_id']) ? ('#' . (int) $p['sas_profile_id']) : '—'; ?></td>
                     <td>
                         <span class="badge <?php echo ((int) $p['is_active'] === 1) ? 'active' : 'expired'; ?>">
@@ -783,6 +1162,35 @@ render_header(t('plans'), 'plans');
   });
 
   renumber();
+})();
+</script>
+<script>
+(function () {
+  var grantForms = document.querySelectorAll('.js-grant-form');
+  for (var gi = 0; gi < grantForms.length; gi++) {
+    (function (form) {
+      var chk = form.querySelector('.js-grant-chk');
+      var val = form.querySelector('.js-grant-on');
+      if (!chk || !val) return;
+      chk.addEventListener('change', function () {
+        val.value = chk.checked ? '1' : '0';
+        form.submit();
+      });
+    })(grantForms[gi]);
+  }
+  var form = document.getElementById('plansPriceForm');
+  var save = document.getElementById('plansPriceSave');
+  if (!form) return;
+  form.addEventListener('input', function (e) {
+    var input = e.target;
+    if (!input || !input.classList || !input.classList.contains('js-plan-input')) return;
+    if (input.name && input.name.indexOf('[wholesale_price]') !== -1) {
+      var row = input.closest('tr');
+      var agent = row ? row.querySelector('input[name*="[agent_price]"]') : null;
+      if (agent) agent.value = input.value;
+    }
+    if (save) save.hidden = false;
+  });
 })();
 </script>
 <?php render_footer(); ?>

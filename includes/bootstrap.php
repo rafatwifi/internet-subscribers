@@ -235,6 +235,10 @@ $cardAccountingFile = __DIR__ . '/card_accounting.php';
 if (is_file($cardAccountingFile)) {
     require_once $cardAccountingFile;
 }
+$packageGroupsFile = __DIR__ . '/package_groups.php';
+if (is_file($packageGroupsFile)) {
+    require_once $packageGroupsFile;
+}
 
 $pdo = db_connect($config);
 $tenantsFile = __DIR__ . '/tenants.php';
@@ -310,10 +314,8 @@ if (!empty($_SESSION['admin_logged_in'])
                                     ? $_POST['setup_cpe_pass_extra'] : array();
                                 cpe_agency_pass_extra_save($pdo, $cpeTid, $cpeExtra);
                             }
-                            cpe_watch_set($pdo, $cpeTid, true);
-                        } else {
-                            cpe_watch_set($pdo, $cpeTid, false);
                         }
+                        cpe_watch_set($pdo, $cpeTid, $cpeOn);
                     }
                 }
                 $setupPass = isset($_POST['setup_pass']) ? (string) $_POST['setup_pass'] : '';
@@ -402,6 +404,7 @@ require_once __DIR__ . '/activity.php';
 require_once __DIR__ . '/rental.php';
 require_once __DIR__ . '/cabinets.php';
 require_once __DIR__ . '/devices.php';
+require_once __DIR__ . '/earthlink_vpn.php';
 require_once __DIR__ . '/dash_layout.php';
 $sasServiceFile = __DIR__ . '/sas_service.php';
 if (is_file($sasServiceFile)) {

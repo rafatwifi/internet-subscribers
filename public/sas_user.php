@@ -2109,6 +2109,9 @@ render_header($pageTitle, 'sas', $isNew ? '' : $username);
     }
     if (function_exists('cpe_agency_creds')) {
         list($wizCpeUser, $wizCpePass) = cpe_agency_creds($pdo, $wizTid, isset($config) ? $config : null);
+        if ($wizCpeUser === '') {
+            $wizCpeUser = 'ubnt';
+        }
     }
 ?>
 <section class="su-card su-panel" id="su-edit">

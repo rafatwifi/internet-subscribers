@@ -18,6 +18,11 @@ if (!$row) {
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && empty($_POST['setup_wizard'])) {
     if (!verify_csrf(post('csrf'))) {
+        if (post('ajax') === '1') {
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(array('ok' => false, 'error' => 'csrf'));
+            exit;
+        }
         flash('error', $lang === 'en' ? 'Invalid request' : 'طلب غير صالح');
         redirect('profile.php');
     }
@@ -77,10 +82,44 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && empty($_POST['setup_wizard'])) {
         redirect('profile.php');
     }
 
+    if ($action === 'tower_watch') {
+        $cpeFile = __DIR__ . '/../includes/cpe_check.php';
+        if (is_file($cpeFile)) {
+            require_once $cpeFile;
+        }
+        $cpeTid = !empty($me['tenant_id']) ? (int) $me['tenant_id'] : 1;
+        $on = post('on') === '1';
+        $okSet = $cpeTid > 1 && function_exists('cpe_watch_set') && cpe_watch_set($pdo, $cpeTid, $on);
+        if (post('ajax') === '1') {
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(array('ok' => (bool) $okSet, 'on' => $on ? 1 : 0));
+            exit;
+        }
+        flash($okSet ? 'success' : 'error', $okSet
+            ? ($on
+                ? ($lang === 'en' ? 'Subscriber watch is on' : 'تم تفعيل متابعة المشتركين')
+                : ($lang === 'en' ? 'Subscriber watch is off' : 'تم إيقاف متابعة المشتركين'))
+            : ($lang === 'en' ? 'Save failed' : 'فشل الحفظ'));
+        redirect('profile.php');
+    }
+
     if ($action === 'tower') {
         $cpeFile = __DIR__ . '/../includes/cpe_check.php';
         if (is_file($cpeFile)) {
             require_once $cpeFile;
+        }
+        $cpeTid = !empty($me['tenant_id']) ? (int) $me['tenant_id'] : 1;
+        if ($cpeTid <= 1) {
+            flash('error', $lang === 'en' ? 'Tower login belongs to the agency only' : 'باسورد البرج يخص الوكالة فقط');
+            redirect('profile.php');
+        }
+        $watchOnSave = post('cpe_watch_on') === '1';
+        if (!$watchOnSave) {
+            $okOff = function_exists('cpe_watch_set') && cpe_watch_set($pdo, $cpeTid, false);
+            flash($okOff ? 'success' : 'error', $okOff
+                ? ($lang === 'en' ? 'Subscriber watch is off' : 'تم إيقاف متابعة المشتركين')
+                : ($lang === 'en' ? 'Save failed' : 'فشل الحفظ'));
+            redirect('profile.php');
         }
         $cpeUser = trim((string) post('cpe_user', ''));
         $cpePass = (string) post('cpe_pass', '');
@@ -91,15 +130,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && empty($_POST['setup_wizard'])) {
         if ($cpeUser === '') {
             $cpeUser = 'ubnt';
         }
-        $cpeTid = !empty($me['tenant_id']) ? (int) $me['tenant_id'] : 1;
-        if ($cpeTid <= 1) {
-            flash('error', $lang === 'en' ? 'Tower login belongs to the agency only' : 'باسورد البرج يخص الوكالة فقط');
-            redirect('profile.php');
-        }
         $okTower = function_exists('cpe_agency_creds_save') && cpe_agency_creds_save($pdo, $cpeTid, $cpeUser, $cpePass);
         if ($okTower && function_exists('cpe_agency_pass_extra_save')) {
             $extraSave = isset($_POST['cpe_pass_extra']) && is_array($_POST['cpe_pass_extra']) ? $_POST['cpe_pass_extra'] : array();
             cpe_agency_pass_extra_save($pdo, $cpeTid, $extraSave);
+        }
+        if ($okTower && function_exists('cpe_watch_set')) {
+            cpe_watch_set($pdo, $cpeTid, true);
         }
         flash($okTower ? 'success' : 'error', $okTower
             ? ($lang === 'en' ? 'Tower login saved' : 'تم حفظ يوزر وباسورد البرج')
@@ -114,6 +151,7 @@ $role = normalize_admin_role(isset($row['role']) ? $row['role'] : $me['role']);
 $cpeUserNow = 'ubnt';
 $cpePassNow = '';
 $cpeExtraNow = array();
+$cpeWatchOnNow = false;
 $cpeFileView = __DIR__ . '/../includes/cpe_check.php';
 if (is_file($cpeFileView)) {
     require_once $cpeFileView;
@@ -123,6 +161,9 @@ if (is_file($cpeFileView)) {
     }
     if ($cpeTidView > 1 && function_exists('cpe_agency_pass_extra')) {
         $cpeExtraNow = cpe_agency_pass_extra($pdo, $cpeTidView);
+    }
+    if ($cpeTidView > 1 && function_exists('cpe_watch_flag')) {
+        $cpeWatchOnNow = cpe_watch_flag($pdo, $cpeTidView);
     }
 }
 $waveOuter = '';
@@ -211,7 +252,9 @@ render_header($lang === 'en' ? 'My profile' : 'بروفايلي', 'profile');
 .me-box p { margin:0; color:#64748b; font-size:13px; font-weight:700; }
 .me-box label { font-weight:800; font-size:13px; }
 .me-box input { width:100%; box-sizing:border-box; }
-.me-pass[hidden] { display:none !important; }
+.me-box .toggle { margin:2px 0 4px; }
+.me-box .toggle input { width:1px; height:1px; }
+.me-tower-cred[hidden], .me-pass[hidden] { display:none !important; }
 @media (max-width:980px) {
   .me-edit-grid { grid-template-columns:1fr 1fr; }
 }
@@ -305,25 +348,32 @@ $infoBlank = '******';
             <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
             <input type="hidden" name="action" value="tower">
             <h3><?php echo e($lang === 'en' ? 'Tower login' : 'باسورد البرج'); ?></h3>
-            <p><?php echo e($lang === 'en' ? 'Shared user and password for subscriber radios.' : 'اليوزر والباسورد الموحّد لأجهزة المشتركين.'); ?></p>
-            <label><?php echo e($lang === 'en' ? 'User' : 'اليوزر'); ?></label>
-            <input class="ltr" name="cpe_user" value="<?php echo e($cpeUserNow); ?>" autocomplete="off">
-            <label><?php echo e($lang === 'en' ? 'Password' : 'الباسورد'); ?></label>
-            <input class="ltr" name="cpe_pass" value="<?php echo e($cpePassNow); ?>" autocomplete="off">
-            <div id="meTowerExtra">
-                <?php
-                if (!$cpeExtraNow) {
-                    $cpeExtraNow = array('');
-                }
-                foreach ($cpeExtraNow as $cpeExtraOne):
-                ?>
-                <label><?php echo e($lang === 'en' ? 'Another password' : 'باسورد ثاني'); ?></label>
-                <input class="ltr" name="cpe_pass_extra[]" value="<?php echo e($cpeExtraOne); ?>" autocomplete="off">
-                <?php endforeach; ?>
-            </div>
-            <div class="me-actions">
-                <button class="btn ghost" type="button" id="meTowerAddPass">+</button>
-                <button class="btn" type="submit"><?php echo e($lang === 'en' ? 'Save tower login' : 'حفظ باسورد البرج'); ?></button>
+            <p><?php echo e($lang === 'en' ? 'Turn watch on, then enter the shared user and password for subscriber radios.' : 'فعّل المتابعة، ثم أدخل اليوزر والباسورد الموحّد لأجهزة المشتركين.'); ?></p>
+            <label class="toggle" for="meTowerWatch">
+                <input type="checkbox" name="cpe_watch_on" id="meTowerWatch" value="1" <?php echo $cpeWatchOnNow ? 'checked' : ''; ?>>
+                <span class="toggle-ui" aria-hidden="true"></span>
+                <span class="toggle-text"><?php echo e($lang === 'en' ? 'Watch subscribers' : 'تفعيل متابعة المشتركين'); ?></span>
+            </label>
+            <div class="me-tower-cred" id="meTowerCred" <?php echo $cpeWatchOnNow ? '' : 'hidden'; ?>>
+                <label><?php echo e($lang === 'en' ? 'User' : 'اليوزر'); ?></label>
+                <input class="ltr" name="cpe_user" value="<?php echo e($cpeUserNow !== '' ? $cpeUserNow : 'ubnt'); ?>" autocomplete="off">
+                <label><?php echo e($lang === 'en' ? 'Password' : 'الباسورد'); ?></label>
+                <input class="ltr" name="cpe_pass" value="<?php echo e($cpePassNow); ?>" autocomplete="off">
+                <div id="meTowerExtra">
+                    <?php
+                    if (!$cpeExtraNow) {
+                        $cpeExtraNow = array('');
+                    }
+                    foreach ($cpeExtraNow as $cpeExtraOne):
+                    ?>
+                    <label><?php echo e($lang === 'en' ? 'Another password' : 'باسورد ثاني'); ?></label>
+                    <input class="ltr" name="cpe_pass_extra[]" value="<?php echo e($cpeExtraOne); ?>" autocomplete="off">
+                    <?php endforeach; ?>
+                </div>
+                <div class="me-actions">
+                    <button class="btn ghost" type="button" id="meTowerAddPass">+</button>
+                    <button class="btn" type="submit"><?php echo e($lang === 'en' ? 'Save tower login' : 'حفظ باسورد البرج'); ?></button>
+                </div>
             </div>
         </form>
         <?php endif; ?>
@@ -379,6 +429,46 @@ $infoBlank = '******';
       extraBox.appendChild(lab);
       extraBox.appendChild(inp);
       inp.focus();
+    });
+  }
+  var towerWatch = document.getElementById('meTowerWatch');
+  var towerCred = document.getElementById('meTowerCred');
+  var towerForm = towerWatch ? towerWatch.form : null;
+  function paintTowerWatch(on) {
+    if (towerCred) towerCred.hidden = !on;
+  }
+  if (towerWatch) {
+    paintTowerWatch(!!towerWatch.checked);
+    towerWatch.addEventListener('change', function () {
+      var on = !!towerWatch.checked;
+      paintTowerWatch(on);
+      var fd = new FormData();
+      var csrfInp = towerForm ? towerForm.querySelector('input[name="csrf"]') : null;
+      fd.set('csrf', csrfInp ? csrfInp.value : '');
+      fd.set('action', 'tower_watch');
+      fd.set('on', on ? '1' : '0');
+      fd.set('ajax', '1');
+      fetch('profile.php', { method: 'POST', body: fd, credentials: 'same-origin' })
+        .then(function (r) { return r.json(); })
+        .then(function (j) {
+          if (!j || !j.ok) {
+            towerWatch.checked = !on;
+            paintTowerWatch(!on);
+            return;
+          }
+          if (window.showCornerToast) {
+            window.showCornerToast(
+              on
+                ? <?php echo json_encode($lang === 'en' ? 'Watch is on' : 'تم تفعيل المتابعة'); ?>
+                : <?php echo json_encode($lang === 'en' ? 'Watch is off' : 'توقفت المتابعة'); ?>,
+              on ? 'info' : 'success'
+            );
+          }
+        })
+        .catch(function () {
+          towerWatch.checked = !on;
+          paintTowerWatch(!on);
+        });
     });
   }
   var btn = document.getElementById('mePassBtn');

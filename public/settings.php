@@ -63,6 +63,9 @@ $tab = isset($_GET['tab']) ? (string) $_GET['tab'] : 'general';
 if ($tab === 'templates') {
     redirect('messages.php?mode=templates');
 }
+if ($tab === 'earthlink_vpn') {
+    redirect(function_exists('earthlink_vpn_companies_url') ? earthlink_vpn_companies_url($pdo) : 'companies.php');
+}
 // POST لربط الساس من الوكالة: احسب التبويب من القسم حتى ما تنرفض الصلاحية
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && post('section') === 'sas') {
     $tab = 'sas';
@@ -309,8 +312,21 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'sas_otp' && $_SERVER['REQUEST_MET
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!verify_csrf(post('csrf'))) {
+        if (post('ajax') === '1') {
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(array('ok' => false, 'error' => 'csrf'));
+            exit;
+        }
         flash('error', t('saved') === 'Saved' ? 'Invalid request' : 'طلب غير صالح');
         redirect('settings.php?tab=' . $tab);
+    }
+    if (post('action') === 'watch_set' && post('ajax') === '1') {
+        $tidWatch = function_exists('current_tenant_id') ? (int) current_tenant_id() : 1;
+        $onWatch = post('on') === '1';
+        $okWatch = $tidWatch > 1 && function_exists('cpe_watch_set') && cpe_watch_set($pdo, $tidWatch, $onWatch);
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode(array('ok' => (bool) $okWatch, 'on' => $onWatch ? 1 : 0));
+        exit;
     }
     if ((string) post('section') === 'invoice_send') {
         require_once __DIR__ . '/../includes/invoice_studio.php';
@@ -1590,15 +1606,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             flash('error', $lang === 'en' ? 'Tower login belongs to the agency only' : 'باسورد البرج يخص الوكالة فقط');
             redirect('settings.php?tab=rental');
         }
+        $cpeWatchSave = post('cpe_watch_on') === '1';
         $cpeUserSave = trim((string) post('cpe_http_user', 'ubnt'));
-        $cpePassSave = (string) post('cpe_http_pass', 'ubnt');
-        if (function_exists('cpe_agency_creds_save') && function_exists('current_tenant_id')) {
+        $cpePassSave = (string) post('cpe_http_pass', '');
+        if ($cpeWatchSave && trim($cpePassSave) !== '' && function_exists('cpe_agency_creds_save') && function_exists('current_tenant_id')) {
             cpe_agency_creds_save($pdo, $cpeSaveTid, $cpeUserSave, $cpePassSave);
             if (function_exists('cpe_agency_pass_extra_save')) {
                 $extraSave = isset($_POST['cpe_http_pass_extra']) && is_array($_POST['cpe_http_pass_extra'])
                     ? $_POST['cpe_http_pass_extra'] : array();
                 cpe_agency_pass_extra_save($pdo, (int) current_tenant_id(), $extraSave);
             }
+        }
+        if (function_exists('cpe_watch_set')) {
+            cpe_watch_set($pdo, $cpeSaveTid, $cpeWatchSave);
         }
         // HTTPS تفضيل عام؛ اليوزر/الباسورد صاروا لكل وكالة في جدول tenants
         $data = array(
@@ -3160,6 +3180,7 @@ $brandIconUrl = function_exists('brand_icon_url') ? brand_icon_url($s) : '';
     </p>
     <?php
     $cpeSetTid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 1;
+    $cpeSetOn = function_exists('cpe_watch_flag') && cpe_watch_flag($pdo, $cpeSetTid);
     list($cpeSetUser, $cpeSetPass) = cpe_agency_creds(
         $pdo,
         $cpeSetTid,
@@ -3173,7 +3194,12 @@ $brandIconUrl = function_exists('brand_icon_url') ? brand_icon_url($s) : '';
     <form method="post">
         <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
         <input type="hidden" name="section" value="cpe">
-        <div class="form-grid cols-3">
+        <label class="toggle" style="display:flex;align-items:center;gap:10px;margin:0 0 12px">
+            <input type="checkbox" name="cpe_watch_on" id="cpeSetWatchOn" value="1" <?php echo $cpeSetOn ? 'checked' : ''; ?>>
+            <span class="toggle-ui"></span>
+            <span><?php echo e($lang === 'en' ? 'Watch subscriber devices' : 'تفعيل متابعة المشتركين'); ?></span>
+        </label>
+        <div class="form-grid cols-3" id="cpeSetCredBox" <?php echo $cpeSetOn ? '' : 'hidden'; ?>>
             <div>
                 <label><?php echo e($lang === 'en' ? 'Device username' : 'يوزر الجهاز'); ?></label>
                 <input class="ltr" name="cpe_http_user"
@@ -3211,6 +3237,42 @@ $brandIconUrl = function_exists('brand_icon_url') ? brand_icon_url($s) : '';
     </form>
     <script>
     (function () {
+      var watch = document.getElementById('cpeSetWatchOn');
+      var cred = document.getElementById('cpeSetCredBox');
+      if (watch && cred) {
+        watch.addEventListener('change', function () {
+          var on = !!watch.checked;
+          cred.hidden = !on;
+          var form = watch.form;
+          var fd = new FormData();
+          var csrfInp = form ? form.querySelector('input[name="csrf"]') : null;
+          fd.set('csrf', csrfInp ? csrfInp.value : '');
+          fd.set('action', 'watch_set');
+          fd.set('on', on ? '1' : '0');
+          fd.set('ajax', '1');
+          fetch('settings.php?tab=rental', { method: 'POST', body: fd, credentials: 'same-origin' })
+            .then(function (r) { return r.json(); })
+            .then(function (j) {
+              if (!j || !j.ok) {
+                watch.checked = !on;
+                cred.hidden = on;
+                return;
+              }
+              if (window.showCornerToast) {
+                window.showCornerToast(
+                  on
+                    ? <?php echo json_encode($lang === 'en' ? 'Watch is on' : 'تم تفعيل المتابعة'); ?>
+                    : <?php echo json_encode($lang === 'en' ? 'Watch is off' : 'توقفت المتابعة'); ?>,
+                  on ? 'info' : 'success'
+                );
+              }
+            })
+            .catch(function () {
+              watch.checked = !on;
+              cred.hidden = on;
+            });
+        });
+      }
       var btn = document.getElementById('cpeAddPass');
       var box = document.getElementById('cpeExtraPassBox');
       if (!btn || !box) return;

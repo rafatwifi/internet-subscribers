@@ -1,0 +1,209 @@
+#!/bin/bash
+# Earthlink OpenVPN helper. Run as root via sudo from the portal.
+set -u
+
+DIR="/var/www/html/internet-subscribers/storage/earthlink-vpn"
+CONF="$DIR/client.ovpn"
+AUTH="$DIR/auth.txt"
+LOG="$DIR/openvpn.log"
+PIDF="$DIR/openvpn.pid"
+ROUTES="$DIR/routes.txt"
+ENABLED="$DIR/enabled"
+ACTION="${1:-status}"
+
+json_escape() {
+  printf '%s' "$1" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read())[1:-1])' 2>/dev/null || printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+emit() {
+  local ok="$1" connected="$2" error="$3" ip="$4"
+  printf '{"ok":%s,"connected":%s,"error":"%s","tun_ip":"%s"}\n' "$ok" "$connected" "$(json_escape "$error")" "$(json_escape "$ip")"
+}
+
+tun_ip() {
+  ip -4 -o addr show dev tun0 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n 1
+}
+
+is_running() {
+  if [ -f "$PIDF" ]; then
+    local pid
+    pid=$(cat "$PIDF" 2>/dev/null || true)
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+mask_to_prefix() {
+  local mask="$1" bits=0 o
+  local IFS=.
+  set -- $mask
+  for o in "${1:-0}" "${2:-0}" "${3:-0}" "${4:-0}"; do
+    case "$o" in
+      255) bits=$((bits+8));;
+      254) bits=$((bits+7));;
+      252) bits=$((bits+6));;
+      248) bits=$((bits+5));;
+      240) bits=$((bits+4));;
+      224) bits=$((bits+3));;
+      192) bits=$((bits+2));;
+      128) bits=$((bits+1));;
+      0) ;;
+    esac
+  done
+  printf '%s' "$bits"
+}
+
+norm_cidr() {
+  local net="$1" prefix="$2"
+  python3 -c 'import ipaddress,sys; print(ipaddress.IPv4Network(sys.argv[1], strict=False))' "$net/$prefix" 2>/dev/null || printf '%s/%s' "$net" "$prefix"
+}
+
+clear_routes() {
+  if [ -f "$ROUTES" ]; then
+    while read -r cidr; do
+      [ -n "$cidr" ] || continue
+      ip route del "$cidr" 2>/dev/null || true
+      # توافق مع الصيغة القديمة: net mask
+      set -- $cidr
+      if [ -n "${1:-}" ]; then
+        ip route del "$1" 2>/dev/null || true
+      fi
+    done < "$ROUTES"
+    rm -f "$ROUTES"
+  fi
+}
+
+apply_routes() {
+  local do_clear="${1:-1}"
+  [ "$do_clear" = "1" ] && clear_routes
+  [ -f "$LOG" ] || return 0
+  local gw="" line item net mask prefix cidr
+  gw=$(grep "PUSH_REPLY" "$LOG" 2>/dev/null | sed -n 's/.*route-gateway \([0-9.]*\).*/\1/p' | tail -n 1)
+  [ -n "$gw" ] || gw=$(tun_ip)
+  [ -n "$gw" ] || return 0
+  : > "$ROUTES"
+  grep "PUSH_REPLY" "$LOG" 2>/dev/null | while read -r line; do
+    printf '%s' "$line" | tr ',' '\n' | while read -r item; do
+      item=$(printf '%s' "$item" | sed 's/^ *//; s/ *$//; s/'\''$//')
+      case "$item" in
+        route\ *)
+          set -- $item
+          net="${2:-}"
+          mask="${3:-255.255.255.255}"
+          [ -n "$net" ] || continue
+          [ "$net" = "0.0.0.0" ] && continue
+          prefix=$(mask_to_prefix "$mask")
+          cidr=$(norm_cidr "$net" "$prefix")
+          [ -n "$cidr" ] || continue
+          # مسارات 10/8 العريضة تسحب راديوات SAS بعناوين 10.x إلى نفق إيرثلنك
+          if python3 -c 'import ipaddress,sys; n=ipaddress.IPv4Network(sys.argv[1], strict=False); raise SystemExit(0 if (n.network_address in ipaddress.IPv4Network("10.0.0.0/8") and n.prefixlen < 16) else 1)' "$cidr"; then
+            continue
+          fi
+          ip route replace "$cidr" via "$gw" dev tun0 2>/dev/null || true
+          echo "$cidr" >> "$ROUTES"
+          ;;
+      esac
+    done
+  done
+}
+
+stop_vpn() {
+  if [ -f "$PIDF" ]; then
+    local pid
+    pid=$(cat "$PIDF" 2>/dev/null || true)
+    if [ -n "$pid" ]; then
+      kill "$pid" 2>/dev/null || true
+      sleep 1
+      kill -9 "$pid" 2>/dev/null || true
+    fi
+    rm -f "$PIDF"
+  fi
+  clear_routes
+}
+
+start_vpn() {
+  if [ ! -f "$CONF" ] || [ ! -f "$AUTH" ]; then
+    emit false false "missing_config" ""
+    return 1
+  fi
+  if is_running && [ -n "$(tun_ip)" ]; then
+    apply_routes 0
+    emit true true "" "$(tun_ip)"
+    return 0
+  fi
+  stop_vpn
+  mkdir -p "$DIR"
+  : > "$LOG"
+  /usr/sbin/openvpn \
+    --config "$CONF" \
+    --auth-user-pass "$AUTH" \
+    --auth-nocache \
+    --route-nopull \
+    --daemon isp-earthlink-vpn \
+    --writepid "$PIDF" \
+    --log "$LOG" \
+    --verb 3
+  local i
+  for i in $(seq 1 25); do
+    if grep -q "Initialization Sequence Completed" "$LOG" 2>/dev/null; then
+      apply_routes 1
+      touch "$ENABLED"
+      emit true true "" "$(tun_ip)"
+      return 0
+    fi
+    if grep -q "AUTH_FAILED" "$LOG" 2>/dev/null; then
+      stop_vpn
+      rm -f "$ENABLED"
+      emit false false "auth_failed" ""
+      return 1
+    fi
+    sleep 1
+  done
+  stop_vpn
+  emit false false "timeout" ""
+  return 1
+}
+
+status_vpn() {
+  if is_running && grep -q "Initialization Sequence Completed" "$LOG" 2>/dev/null; then
+    emit true true "" "$(tun_ip)"
+  else
+    local err=""
+    if grep -q "AUTH_FAILED" "$LOG" 2>/dev/null; then
+      err="auth_failed"
+    fi
+    emit true false "$err" ""
+  fi
+}
+
+case "$ACTION" in
+  start) start_vpn ;;
+  stop)
+    rm -f "$ENABLED"
+    stop_vpn
+    emit true false "" ""
+    ;;
+  status) status_vpn ;;
+  routes)
+    if is_running; then
+      apply_routes 1
+    fi
+    status_vpn
+    ;;
+  watchdog)
+    if [ -f "$ENABLED" ] && ! is_running; then
+      start_vpn >/dev/null
+    elif is_running; then
+      apply_routes 0 >/dev/null
+      status_vpn >/dev/null
+    else
+      status_vpn >/dev/null
+    fi
+    ;;
+  *)
+    emit false false "bad_action" ""
+    exit 1
+    ;;
+esac

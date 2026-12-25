@@ -451,7 +451,14 @@ function portal_drop_duplicate_agents($pdo)
             if ((int) $o['id'] === (int) $r['id'] || isset($drop[(int) $o['id']])) {
                 continue;
             }
-            if (!sas_ownership_names_same(isset($r['username']) ? $r['username'] : '', isset($o['username']) ? $o['username'] : '')) {
+            $rSid = !empty($r['sas_manager_id']) ? (int) $r['sas_manager_id'] : 0;
+            $oSid = !empty($o['sas_manager_id']) ? (int) $o['sas_manager_id'] : 0;
+            if ($rSid > 0 && $oSid > 0 && $rSid !== $oSid) {
+                continue;
+            }
+            $rFold = sas_ownership_fold(isset($r['username']) ? $r['username'] : '');
+            $oFold = sas_ownership_fold(isset($o['username']) ? $o['username'] : '');
+            if ($rFold === '' || $rFold !== $oFold) {
                 continue;
             }
             if ($o['role'] === 'admin' || (int) $o['id'] < (int) $r['id']) {

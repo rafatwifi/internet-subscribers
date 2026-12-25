@@ -4,11 +4,9 @@
  * Earthlink Reseller client (PHP 7.0).
  *
  * مساران:
- *  1) REST: POST /token ثم user/all (يعمل على الشبكة الخاصة admin.earthlink.iq / VPN)
+ *  1) REST/بوابة خاصة: https://admin.earthlink.iq عبر OpenVPN على السيرفر
  *  2) بوابة ASP.NET عبر البروكسي العام:
- *     https://api.spicywifi-iq.com/earthlink-api  (بدون VPN على سيرفرنا)
- *
- * admin.earthlink.iq يحل إلى IP خاص — يُحوَّل تلقائياً إلى البروكسي العام.
+ *     https://api.spicywifi-iq.com/earthlink-api  (احتياطي إذا الـ VPN واكف)
  */
 
 function earthlink_normalize_host($host)
@@ -90,6 +88,22 @@ function earthlink_host_candidates($host, $altHost = '')
         if (!in_array($alt, $out, true)) {
             $out[] = $alt;
         }
+    }
+    $vpnUp = function_exists('earthlink_vpn_is_up') && earthlink_vpn_is_up();
+    if ($vpnUp && !in_array('admin.earthlink.iq', $out, true)) {
+        array_unshift($out, 'admin.earthlink.iq');
+    }
+    if (count($out) > 1) {
+        $priv = array();
+        $pub = array();
+        foreach ($out as $h) {
+            if (earthlink_is_private_host($h)) {
+                $priv[] = $h;
+            } else {
+                $pub[] = $h;
+            }
+        }
+        $out = $vpnUp ? array_merge($priv, $pub) : array_merge($pub, $priv);
     }
     return $out;
 }
@@ -251,8 +265,12 @@ function earthlink_auth_rest($host, $username, $password)
  * تسجيل دخول بوابة ASP.NET (Login.aspx) — يعمل عبر البروكسي العام بدون VPN.
  * @return array
  */
-function earthlink_auth_portal($host, $username, $password)
+function earthlink_auth_portal($host, $username, $password, $timeout = 20)
 {
+    $timeout = (int) $timeout;
+    if ($timeout < 4) {
+        $timeout = 4;
+    }
     $base = earthlink_base_url($host);
     $cookie = earthlink_cookie_file($host, $username);
     @unlink($cookie);
@@ -260,7 +278,7 @@ function earthlink_auth_portal($host, $username, $password)
     list($html, $code, $err) = earthlink_http('GET', $base . '/Login.aspx', null, array(
         'Accept: text/html,application/xhtml+xml',
         'User-Agent: ' . earthlink_ua(),
-    ), 20, $cookie);
+    ), $timeout, $cookie);
     if ($html === false) {
         return array('ok' => false, 'error' => $err !== '' ? $err : 'تعذر فتح بوابة Earthlink');
     }
@@ -292,7 +310,7 @@ function earthlink_auth_portal($host, $username, $password)
         'Accept: text/html,application/xhtml+xml',
         'User-Agent: ' . earthlink_ua(),
         'Referer: ' . $base . '/Login.aspx',
-    ), 25, $cookie);
+    ), max($timeout, 8), $cookie);
 
     if ($after === false) {
         return array('ok' => false, 'error' => $err2 !== '' ? $err2 : 'فشل إرسال تسجيل الدخول');
@@ -422,9 +440,10 @@ function earthlink_http($method, $url, $body, $headers, $timeout = 25, $cookieFi
     // مهلة اتصال قصيرة للهوست الخاص حتى ننتقل للبديل بسرعة
     $connectTo = 10;
     if (is_string($url) && (stripos($url, 'admin.earthlink.iq') !== false || stripos($url, '192.168.222.') !== false)) {
-        $connectTo = 3;
-        // لايف خفيف: سقف 12ث — المزامنة الكاملة تحتاج مهلة أطول
-        if ((int) $timeout > 20) {
+        $vpnUp = function_exists('earthlink_vpn_is_up') && earthlink_vpn_is_up();
+        $connectTo = $vpnUp ? 8 : 3;
+        // بدون VPN الهوست الخاص يفشل بسرعة حتى ننتقل للاحتياطي
+        if (!$vpnUp && (int) $timeout > 20) {
             $timeout = 20;
         }
     }
@@ -1690,6 +1709,140 @@ function earthlink_lookup_user_meta($host, $loginUser, $loginPass, $uid, $altHos
 }
 
 /**
+ * صفوف المتصلين من OnlineUsers.aspx — يوزر + آيبي الجلسة.
+ * @return array
+ */
+function earthlink_parse_online_users($html)
+{
+    $out = array();
+    if (!is_string($html) || $html === '') {
+        return $out;
+    }
+    if (!preg_match_all('/<tr([^>]*)>(.*?)<\/tr>/is', $html, $trs)) {
+        return $out;
+    }
+    $n = count($trs[0]);
+    for ($i = 0; $i < $n; $i++) {
+        $body = $trs[2][$i];
+        if (stripos($body, 'useridlink') === false && stripos($body, 'UserEdit.aspx') === false) {
+            continue;
+        }
+        $username = '';
+        if (preg_match('/id="[^"]*useridlink"[^>]*>([^<]+)</i', $body, $m)) {
+            $username = trim(html_entity_decode($m[1], ENT_QUOTES, 'UTF-8'));
+        }
+        if ($username === '' && preg_match('/UserEdit\.aspx[^"\']*uid=([^"\'&\s]+)/i', $body, $m)) {
+            $username = urldecode(html_entity_decode($m[1], ENT_QUOTES, 'UTF-8'));
+        }
+        if ($username === '') {
+            continue;
+        }
+        $ip = '';
+        if (preg_match('/id="[^"]*iplink"[^>]*>([^<]+)</i', $body, $m)) {
+            $ip = trim(html_entity_decode($m[1], ENT_QUOTES, 'UTF-8'));
+        }
+        if ($ip !== '' && !filter_var($ip, FILTER_VALIDATE_IP)) {
+            $ip = '';
+        }
+        $out[strtolower($username)] = array(
+            'username' => $username,
+            'framed_ip' => $ip,
+        );
+    }
+    return $out;
+}
+
+/**
+ * جلب جلسات إيرث المتصلة من صفحة Online Users.
+ * @return array{ok:bool,rows?:array,error?:string}
+ */
+function earthlink_online_host_cache_file($username)
+{
+    $key = md5(strtolower(trim((string) $username)));
+    return dirname(__DIR__) . '/storage/cache/el_okhost_' . $key . '.txt';
+}
+
+function earthlink_online_host_order($host, $altHost, $username)
+{
+    $cands = earthlink_host_candidates($host, $altHost);
+    if (!$cands) {
+        return array();
+    }
+    $prefer = '';
+    $cacheFile = earthlink_online_host_cache_file($username);
+    if (is_file($cacheFile)) {
+        $prefer = earthlink_normalize_host((string) @file_get_contents($cacheFile));
+    }
+    $ordered = array();
+    $vpnUp = function_exists('earthlink_vpn_is_up') && earthlink_vpn_is_up();
+    if ($prefer !== '' && in_array($prefer, $cands, true)) {
+        $preferPriv = earthlink_is_private_host($prefer);
+        if (($vpnUp && $preferPriv) || (!$vpnUp && !$preferPriv)) {
+            $ordered[] = $prefer;
+        }
+    }
+    foreach ($cands as $one) {
+        if (!in_array($one, $ordered, true)) {
+            $ordered[] = $one;
+        }
+    }
+    return $ordered;
+}
+
+function earthlink_fetch_online_sessions($host, $username, $password, $altHost = '')
+{
+    $username = trim((string) $username);
+    $password = (string) $password;
+    $cands = earthlink_online_host_order($host, $altHost, $username);
+    if (!$cands || $username === '' || $password === '') {
+        return array('ok' => false, 'error' => 'بيانات Earthlink ناقصة');
+    }
+    $lastErr = 'تعذر فتح المتصلين';
+    $cacheFile = earthlink_online_host_cache_file($username);
+    foreach ($cands as $tryHost) {
+        $cookie = earthlink_cookie_file($tryHost, $username);
+        $base = earthlink_base_url($tryHost);
+        $html = '';
+        $err = '';
+        if (is_file($cookie) && (time() - (int) @filemtime($cookie)) < 1200) {
+            list($html, $code, $err) = earthlink_http(
+                'GET',
+                $base . '/OnlineUsers.aspx',
+                null,
+                array('Accept: text/html', 'User-Agent: ' . earthlink_ua()),
+                8,
+                $cookie
+            );
+            if (is_string($html) && $html !== '' && !earthlink_portal_looks_like_login($html)) {
+                @file_put_contents($cacheFile, $tryHost);
+                return array('ok' => true, 'rows' => earthlink_parse_online_users($html));
+            }
+        }
+        $portal = earthlink_auth_portal($tryHost, $username, $password, 8);
+        if (empty($portal['ok'])) {
+            $lastErr = isset($portal['error']) ? (string) $portal['error'] : $lastErr;
+            continue;
+        }
+        $cookie = isset($portal['cookie_file']) ? $portal['cookie_file'] : $cookie;
+        list($html, $code, $err) = earthlink_http(
+            'GET',
+            $base . '/OnlineUsers.aspx',
+            null,
+            array('Accept: text/html', 'User-Agent: ' . earthlink_ua()),
+            10,
+            $cookie
+        );
+        if (!is_string($html) || $html === '' || earthlink_portal_looks_like_login($html)) {
+            $lastErr = $err !== '' ? $err : 'تعذر فتح المتصلين';
+            continue;
+        }
+        @file_put_contents($cacheFile, $tryHost);
+        return array('ok' => true, 'rows' => earthlink_parse_online_users($html));
+    }
+    return array('ok' => false, 'error' => $lastErr);
+}
+
+/**
  * تحديث حي لحالة إيرث (متصل/فاصل + IP) بدون مسح صفوف ساس.
  * يُستدعى من لايف الجدول حتى ما تبقى بيانات ميتة.
  */
@@ -1710,19 +1863,51 @@ function earthlink_refresh_online_for_tenant($pdo, $tenantId, $minInterval = 25)
         if (!function_exists('tenant_sas_account_is_earthlink') || !tenant_sas_account_is_earthlink($pdo, $acc)) {
             continue;
         }
-        $GLOBALS['sas_force_account'] = $acc;
-        $el = earthlink_sync_to_cache(
-            $pdo,
-            $tenantId,
+        $accId = isset($acc['id']) ? (int) $acc['id'] : 0;
+        $alt = '';
+        if (!empty($acc['company_id']) && function_exists('earthlink_company_alt_host')) {
+            $alt = earthlink_company_alt_host($pdo, (int) $acc['company_id']);
+        }
+        $live = earthlink_fetch_online_sessions(
             isset($acc['sas_host']) ? $acc['sas_host'] : '',
             isset($acc['sas_username']) ? $acc['sas_username'] : '',
             isset($acc['sas_password']) ? $acc['sas_password'] : '',
-            !empty($acc['company_id']) ? (int) $acc['company_id'] : 0,
-            '',
-            isset($acc['id']) ? (int) $acc['id'] : 0
+            $alt
         );
-        if (!empty($el['ok'])) {
-            $n += isset($el['count']) ? (int) $el['count'] : 0;
+        if (!empty($live['ok']) && isset($live['rows']) && is_array($live['rows'])) {
+            try {
+                $sqlOff = "UPDATE sas_users_cache
+                     SET is_online = 0
+                     WHERE tenant_id = :t AND provider = 'earthlink'";
+                $bindOff = array(':t' => $tenantId);
+                if ($accId > 0 && earthlink_cache_has_column($pdo, 'sas_account_id')) {
+                    $sqlOff .= ' AND sas_account_id = :a';
+                    $bindOff[':a'] = $accId;
+                }
+                $pdo->prepare($sqlOff)->execute($bindOff);
+                $sqlOn = "UPDATE sas_users_cache
+                     SET is_online = 1, last_online = NOW(), framed_ip = :ip
+                     WHERE tenant_id = :t AND provider = 'earthlink'
+                       AND LOWER(username) = LOWER(:u)";
+                if ($accId > 0 && earthlink_cache_has_column($pdo, 'sas_account_id')) {
+                    $sqlOn .= ' AND sas_account_id = :a';
+                }
+                $stOn = $pdo->prepare($sqlOn);
+                foreach ($live['rows'] as $one) {
+                    $bindOn = array(
+                        ':ip' => isset($one['framed_ip']) ? (string) $one['framed_ip'] : '',
+                        ':t' => $tenantId,
+                        ':u' => isset($one['username']) ? (string) $one['username'] : '',
+                    );
+                    if ($accId > 0 && earthlink_cache_has_column($pdo, 'sas_account_id')) {
+                        $bindOn[':a'] = $accId;
+                    }
+                    $stOn->execute($bindOn);
+                    $n++;
+                }
+            } catch (Exception $eLive) {
+            }
+            continue;
         }
     }
     return $n;
@@ -1851,6 +2036,207 @@ function earthlink_packages_merge_user_counts($rows, $pdo, $tenantId, $companyId
  * باقات إيرث للواجهة: بوابة كاملة أولاً، ثم كاش الملف، ثم أسماء المشتركين فقط.
  * @return array
  */
+function earthlink_package_prices_file($tenantId, $companyId = 0)
+{
+    $dir = dirname(__DIR__) . '/storage/cache';
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0775, true);
+    }
+    $companyId = (int) $companyId;
+    $suffix = $companyId > 0 ? ('_c' . $companyId) : '';
+    return $dir . '/el_prices_t' . (int) $tenantId . $suffix . '.json';
+}
+
+function earthlink_parse_cards_prices_html($html)
+{
+    $out = array();
+    if (!is_string($html) || $html === '') {
+        return $out;
+    }
+    if (!preg_match_all('/<tr[^>]*>(.*?)<\/tr>/is', $html, $trs)) {
+        return $out;
+    }
+    foreach ($trs[1] as $tr) {
+        if (!preg_match_all('/<t[dh][^>]*>(.*?)<\/t[dh]>/is', $tr, $cells)) {
+            continue;
+        }
+        if (count($cells[1]) < 2) {
+            continue;
+        }
+        $name = trim(html_entity_decode(strip_tags($cells[1][0]), ENT_QUOTES, 'UTF-8'));
+        $priceRaw = trim(html_entity_decode(strip_tags($cells[1][1]), ENT_QUOTES, 'UTF-8'));
+        if ($name === '' || stripos($name, 'نوع الاشتراك') !== false) {
+            continue;
+        }
+        if (!preg_match('/([\d][\d,]*)/', $priceRaw, $m)) {
+            continue;
+        }
+        $price = (float) str_replace(',', '', $m[1]);
+        if ($price <= 0 || $price >= 100000000) {
+            continue;
+        }
+        $key = strtolower($name);
+        if (!isset($out[$key])) {
+            $out[$key] = array('name' => $name, 'price' => $price);
+        }
+    }
+    return $out;
+}
+
+function earthlink_fetch_package_prices($host, $username, $password, $altHost = '')
+{
+    $auth = earthlink_auth($host, $username, $password, false, $altHost);
+    if (empty($auth['ok'])) {
+        return array();
+    }
+    $usedHost = isset($auth['host']) ? $auth['host'] : earthlink_normalize_host($host);
+    $cookie = isset($auth['cookie_file']) ? $auth['cookie_file'] : '';
+    if ($cookie === '' || (isset($auth['mode']) && $auth['mode'] !== 'portal')) {
+        $portal = earthlink_auth_portal($usedHost, $username, $password);
+        if (empty($portal['ok'])) {
+            return array();
+        }
+        $cookie = isset($portal['cookie_file']) ? $portal['cookie_file'] : '';
+        $usedHost = isset($portal['host']) ? $portal['host'] : $usedHost;
+    }
+    if ($cookie === '') {
+        return array();
+    }
+    $base = earthlink_base_url($usedHost);
+    list($html, $code, $err) = earthlink_http(
+        'GET',
+        $base . '/PrepayCard/CardsPrices.aspx',
+        null,
+        array('Accept: text/html', 'User-Agent: ' . earthlink_ua()),
+        25,
+        $cookie
+    );
+    if (!is_string($html) || $html === '' || earthlink_portal_looks_like_login($html)) {
+        return array();
+    }
+    return earthlink_parse_cards_prices_html($html);
+}
+
+function earthlink_package_prices_for_ui($pdo, $companyId = 0)
+{
+    $tid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 0;
+    $companyId = (int) $companyId;
+    $file = earthlink_package_prices_file($tid, $companyId);
+    $staleRows = array();
+    if (is_file($file)) {
+        $raw = json_decode((string) @file_get_contents($file), true);
+        if (is_array($raw) && !empty($raw['rows']) && is_array($raw['rows'])) {
+            $staleRows = $raw['rows'];
+            if (!empty($raw['at']) && (time() - (int) $raw['at']) < 900) {
+                return $raw['rows'];
+            }
+        }
+    }
+    $accs = array();
+    if ($pdo && function_exists('tenant_sas_accounts_list') && $tid > 0) {
+        $accs = tenant_sas_accounts_list($pdo, $tid);
+    }
+    if (!$accs && $pdo) {
+        try {
+            $accs = $pdo->query(
+                'SELECT * FROM tenant_sas_accounts WHERE sas_enabled = 1 ORDER BY id ASC'
+            )->fetchAll(PDO::FETCH_ASSOC);
+        } catch (Exception $eAcc) {
+            $accs = array();
+        }
+    }
+    foreach ($accs as $acc) {
+        if (!function_exists('tenant_sas_account_is_earthlink') || !tenant_sas_account_is_earthlink($pdo, $acc)) {
+            continue;
+        }
+        $accCo = !empty($acc['company_id']) ? (int) $acc['company_id'] : 0;
+        if ($companyId > 0 && $accCo > 0 && $accCo !== $companyId) {
+            continue;
+        }
+        $host = isset($acc['sas_host']) ? $acc['sas_host'] : '';
+        $user = isset($acc['sas_username']) ? $acc['sas_username'] : '';
+        $pass = isset($acc['sas_password']) ? $acc['sas_password'] : '';
+        $alt = ($accCo > 0 && function_exists('earthlink_company_alt_host'))
+            ? earthlink_company_alt_host($pdo, $accCo) : '';
+        $rows = earthlink_fetch_package_prices($host, $user, $pass, $alt);
+        if ($rows) {
+            @file_put_contents($file, json_encode(array(
+                'at' => time(),
+                'rows' => $rows,
+            )));
+            return $rows;
+        }
+    }
+    return $staleRows;
+}
+
+function earthlink_catalog_prices_cached($companyId = 0)
+{
+    $tid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 0;
+    $companyId = (int) $companyId;
+    $files = array();
+    if ($tid > 0) {
+        $files[] = earthlink_package_prices_file($tid, $companyId);
+        if ($companyId > 0) {
+            $files[] = earthlink_package_prices_file($tid, 0);
+        }
+    }
+    foreach ($files as $file) {
+        if (!is_file($file)) {
+            continue;
+        }
+        $raw = json_decode((string) @file_get_contents($file), true);
+        if (is_array($raw) && !empty($raw['rows']) && is_array($raw['rows'])) {
+            return $raw['rows'];
+        }
+    }
+    return array();
+}
+
+function earthlink_catalog_price_cached($name, $companyId = 0)
+{
+    $name = strtolower(trim((string) $name));
+    if ($name === '') {
+        return 0.0;
+    }
+    $prices = earthlink_catalog_prices_cached($companyId);
+    if (isset($prices[$name]['price']) && (float) $prices[$name]['price'] > 0) {
+        return (float) $prices[$name]['price'];
+    }
+    $soft = function_exists('card_price_soft_key') ? card_price_soft_key($name) : '';
+    if ($soft === '') {
+        return 0.0;
+    }
+    foreach ($prices as $pk => $pr) {
+        $rowName = isset($pr['name']) ? (string) $pr['name'] : (string) $pk;
+        if (function_exists('card_price_soft_key') && card_price_soft_key($rowName) === $soft) {
+            $p = isset($pr['price']) ? (float) $pr['price'] : 0;
+            if ($p > 0) {
+                return $p;
+            }
+        }
+    }
+    return 0.0;
+}
+
+function earthlink_packages_apply_prices($rows, $pdo, $companyId = 0)
+{
+    if (!is_array($rows) || !$rows) {
+        return $rows;
+    }
+    $prices = earthlink_package_prices_for_ui($pdo, $companyId);
+    if (!$prices) {
+        return $rows;
+    }
+    foreach ($rows as $i => $row) {
+        $name = isset($row['name']) ? strtolower(trim((string) $row['name'])) : '';
+        if ($name !== '' && isset($prices[$name]['price'])) {
+            $rows[$i]['price'] = (float) $prices[$name]['price'];
+        }
+    }
+    return $rows;
+}
+
 function earthlink_packages_for_ui($pdo, $config = null, $companyId = 0)
 {
     $tid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 0;
@@ -1864,7 +2250,11 @@ function earthlink_packages_for_ui($pdo, $config = null, $companyId = 0)
             && count($raw['rows']) >= 4
             && !empty($raw['source']) && $raw['source'] === 'portal'
         ) {
-            return earthlink_packages_merge_user_counts($raw['rows'], $pdo, $tid, $companyId);
+            return earthlink_packages_apply_prices(
+                earthlink_packages_merge_user_counts($raw['rows'], $pdo, $tid, $companyId),
+                $pdo,
+                $companyId
+            );
         }
     }
     // اجلب من حساب إيرث (بوابة AddUser = كل أنواع الحساب)
@@ -1897,6 +2287,7 @@ function earthlink_packages_for_ui($pdo, $config = null, $companyId = 0)
                         'provider' => 'earthlink',
                         'account_index' => isset($r['id']) ? (string) $r['id'] : '',
                     );
+                    $rows[count($rows) - 1]['company_id'] = $companyId > 0 ? $companyId : $accCo;
                 }
                 if ($rows) {
                     $rows = earthlink_packages_merge_user_counts($rows, $pdo, $tid, $companyId > 0 ? $companyId : $accCo);
@@ -1905,7 +2296,7 @@ function earthlink_packages_for_ui($pdo, $config = null, $companyId = 0)
                         'source' => 'portal',
                         'rows' => $rows,
                     )));
-                    return $rows;
+                    return earthlink_packages_apply_prices($rows, $pdo, $companyId > 0 ? $companyId : $accCo);
                 }
             }
         }
@@ -1914,7 +2305,7 @@ function earthlink_packages_for_ui($pdo, $config = null, $companyId = 0)
     $fromDb = earthlink_packages_from_cache($pdo, $tid, $companyId);
     if ($fromDb) {
         earthlink_packages_persist_from_cache($pdo, $tid, $companyId);
-        return $fromDb;
+        return earthlink_packages_apply_prices($fromDb, $pdo, $companyId);
     }
     return array();
 }

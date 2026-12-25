@@ -17,12 +17,57 @@ if (function_exists('ensure_tenant_sas_accounts_schema')) {
     ensure_tenant_sas_accounts_schema($pdo);
 }
 
+if (isset($_GET['ajax']) && $_GET['ajax'] === 'earthlink_vpn_status') {
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode(function_exists('earthlink_vpn_status') ? earthlink_vpn_status() : array('ok' => false, 'connected' => false));
+    exit;
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!verify_csrf(post('csrf'))) {
         flash('error', $isEn ? 'Invalid request' : 'طلب غير صالح');
         redirect('companies.php');
     }
     $action = post('action');
+    if ($action === 'earthlink_vpn') {
+        $back = function_exists('earthlink_vpn_companies_url')
+            ? earthlink_vpn_companies_url($pdo)
+            : 'companies.php';
+        $vpnAction = (string) post('vpn_action', 'save');
+        if (!empty($_FILES['ovpn_file']['tmp_name'])) {
+            list($upOk, $upErr) = earthlink_vpn_save_upload($_FILES['ovpn_file']['tmp_name']);
+            if (!$upOk) {
+                flash('error', $upErr !== '' ? $upErr : ($isEn ? 'Upload failed' : 'فشل رفع الملف'));
+                redirect($back);
+            }
+        }
+        $vpnUser = trim((string) post('vpn_username', ''));
+        $vpnPass = (string) post('vpn_password', '');
+        if ($vpnUser !== '' && $vpnPass !== '') {
+            earthlink_vpn_save_auth($vpnUser, $vpnPass);
+        } elseif ($vpnUser !== '' && function_exists('earthlink_vpn_username')) {
+            $meta = earthlink_vpn_read_meta();
+            $meta['username'] = $vpnUser;
+            earthlink_vpn_write_meta($meta);
+        }
+        if ($vpnAction === 'connect') {
+            $stVpn = earthlink_vpn_helper('start');
+            if (!empty($stVpn['connected'])) {
+                flash('success', $isEn ? 'Earthlink VPN connected' : 'تم الاتصال بشبكة إيرثلنك');
+            } else {
+                $errVpn = isset($stVpn['error']) ? (string) $stVpn['error'] : '';
+                flash('error', $errVpn === 'auth_failed'
+                    ? ($isEn ? 'VPN username or password was rejected' : 'يوزر أو باسورد الـ VPN مرفوض')
+                    : ($isEn ? 'VPN connection failed' : 'فشل الاتصال بشبكة إيرثلنك'));
+            }
+        } elseif ($vpnAction === 'disconnect') {
+            earthlink_vpn_helper('stop');
+            flash('success', $isEn ? 'Earthlink VPN disconnected' : 'تم قطع اتصال إيرثلنك');
+        } else {
+            flash('success', $isEn ? 'Saved' : 'تم الحفظ');
+        }
+        redirect($back);
+    }
     if ($action === 'create' || $action === 'save') {
         $id = $action === 'save' ? (int) post('id', '0') : 0;
         $provider = post('provider_type', 'sas');
@@ -114,6 +159,18 @@ if (function_exists('dash_platform_company_pings')) {
 $subsByCompany = function_exists('platform_company_subscriber_counts')
     ? platform_company_subscriber_counts($pdo)
     : array();
+$vpnSt = function_exists('earthlink_vpn_status') ? earthlink_vpn_status() : array();
+$vpnOn = !empty($vpnSt['connected']);
+$vpnErr = isset($vpnSt['error']) ? (string) $vpnSt['error'] : '';
+$vpnIp = isset($vpnSt['tun_ip']) ? (string) $vpnSt['tun_ip'] : '';
+$vpnUserNow = isset($vpnSt['username']) ? (string) $vpnSt['username'] : '';
+$hasEarthlinkCo = false;
+foreach ($list as $coRow) {
+    if (platform_company_normalize_provider(isset($coRow['provider_type']) ? $coRow['provider_type'] : 'sas') === 'earthlink') {
+        $hasEarthlinkCo = true;
+        break;
+    }
+}
 
 render_header($isEn ? 'Companies' : 'الشركات', 'companies');
 ?>
@@ -175,7 +232,16 @@ render_header($isEn ? 'Companies' : 'الشركات', 'companies');
                         <?php endif; ?>
                     </td>
                     <td class="ltr" style="font-weight:800"><?php echo number_format($userN); ?></td>
-                    <td><?php echo e($prov === 'earthlink' ? 'Earthlink' : 'SAS'); ?></td>
+                    <td>
+                        <?php echo e($prov === 'earthlink' ? 'Earthlink' : 'SAS'); ?>
+                        <?php if ($prov === 'earthlink'): ?>
+                            <div id="earthlinkVpnRow" style="font-size:12px;font-weight:800;margin-top:2px;color:<?php echo $vpnOn ? '#15803d' : '#b91c1c'; ?>">
+                                <?php echo e($vpnOn
+                                    ? (($isEn ? 'VPN connected' : 'VPN متصل') . ($vpnIp !== '' ? ' — ' . $vpnIp : ''))
+                                    : ($isEn ? 'VPN disconnected' : 'VPN غير متصل')); ?>
+                            </div>
+                        <?php endif; ?>
+                    </td>
                     <td class="ltr"><?php echo e($t['sas_host']); ?></td>
                     <td>
                         <span class="co-ping <?php echo e($pingTone); ?>" data-co-ping="<?php echo $cid; ?>">
@@ -212,7 +278,7 @@ render_header($isEn ? 'Companies' : 'الشركات', 'companies');
             </div>
             <div>
                 <label><?php echo e($isEn ? 'Type' : 'النوع'); ?></label>
-                <select name="provider_type">
+                <select name="provider_type" id="coProviderType">
                     <option value="sas" <?php echo $editProvider === 'sas' ? 'selected' : ''; ?>>SAS</option>
                     <option value="earthlink" <?php echo $editProvider === 'earthlink' ? 'selected' : ''; ?>>Earthlink</option>
                 </select>
@@ -225,16 +291,20 @@ render_header($isEn ? 'Companies' : 'الشركات', 'companies');
                 </select>
             </div>
             <div style="grid-column:1/-1">
-                <label><?php echo e($isEn ? 'Primary API' : 'API الأساسي'); ?></label>
-                <input class="ltr" name="sas_host" required
+                <label id="coPrimaryApiLabel"><?php echo e($editProvider === 'earthlink'
+                    ? ($isEn ? 'Primary API (via VPN)' : 'API الأساسي (عبر VPN)')
+                    : ($isEn ? 'Primary API' : 'API الأساسي')); ?></label>
+                <input class="ltr" name="sas_host" id="coPrimaryApi" required
                        value="<?php echo e($edit ? $edit['sas_host'] : ''); ?>"
-                       placeholder="net.reseller.com">
+                       placeholder="<?php echo e($editProvider === 'earthlink' ? 'admin.earthlink.iq' : 'net.reseller.com'); ?>">
             </div>
             <div style="grid-column:1/-1" id="coAltHostWrap">
-                <label><?php echo e($isEn ? 'Backup API (optional)' : 'API الاحتياطي (اختياري)'); ?></label>
-                <input class="ltr" name="api_alt_host"
+                <label id="coAltApiLabel"><?php echo e($editProvider === 'earthlink'
+                    ? ($isEn ? 'Backup API (optional)' : 'API الاحتياطي (اختياري)')
+                    : ($isEn ? 'Backup API (optional)' : 'API الاحتياطي (اختياري)')); ?></label>
+                <input class="ltr" name="api_alt_host" id="coAltApi"
                        value="<?php echo e($edit && !empty($edit['api_alt_host']) ? $edit['api_alt_host'] : ''); ?>"
-                       placeholder="net.reseller.com">
+                       placeholder="<?php echo e($editProvider === 'earthlink' ? 'api.spicywifi-iq.com/earthlink-api' : 'net.reseller.com'); ?>">
             </div>
             <div style="grid-column:1/-1">
                 <label><?php echo e($isEn ? 'Company logo (optional)' : 'لوكو الشركة (اختياري)'); ?></label>
@@ -259,6 +329,59 @@ render_header($isEn ? 'Companies' : 'الشركات', 'companies');
             <?php endif; ?>
         </div>
     </form>
+
+    <?php if ($hasEarthlinkCo || $editProvider === 'earthlink'): ?>
+    <div class="panel" id="earthlinkVpnBox" style="padding:14px;max-width:560px;margin-top:16px">
+        <h3 style="margin:0 0 6px"><?php echo e($isEn ? 'Earthlink network' : 'شبكة إيرثلنك'); ?></h3>
+        <p class="meta" style="margin-top:0">
+            <?php echo e($isEn
+                ? 'Connect the Earthlink VPN so the portal can use admin.earthlink.iq and reach subscriber radios.'
+                : 'اتصل بشبكة إيرثلنك حتى تستخدم البوابة admin.earthlink.iq وتصل لراديوات المشتركين.'); ?>
+        </p>
+        <p id="earthlinkVpnState" style="font-weight:800;margin:10px 0;color:<?php echo $vpnOn ? '#15803d' : '#b91c1c'; ?>">
+            <?php
+            if ($vpnOn) {
+                echo e(($isEn ? 'Connected' : 'متصل') . ($vpnIp !== '' ? ' — ' . $vpnIp : ''));
+            } else {
+                echo e($isEn ? 'Disconnected' : 'غير متصل');
+                if ($vpnErr === 'auth_failed') {
+                    echo e($isEn ? ' — login rejected' : ' — اليوزر أو الباسورد مرفوض');
+                }
+            }
+            ?>
+        </p>
+        <p class="meta">
+            <?php echo e(!empty($vpnSt['has_config'])
+                ? ($isEn ? 'OVPN file is saved.' : 'ملف OVPN محفوظ.')
+                : ($isEn ? 'No OVPN file yet.' : 'ماكو ملف OVPN بعد.')); ?>
+            <?php if (!empty($vpnSt['config_at'])): ?>
+                <?php echo e(' — ' . $vpnSt['config_at']); ?>
+            <?php endif; ?>
+        </p>
+        <form method="post" enctype="multipart/form-data">
+            <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
+            <input type="hidden" name="action" value="earthlink_vpn">
+            <div class="form-grid cols-2">
+                <div>
+                    <label><?php echo e($isEn ? 'VPN username' : 'يوزر OVPN'); ?></label>
+                    <input class="ltr" name="vpn_username" value="<?php echo e($vpnUserNow); ?>" autocomplete="off">
+                </div>
+                <div>
+                    <label><?php echo e($isEn ? 'VPN password' : 'باسورد OVPN'); ?></label>
+                    <input class="ltr" type="password" name="vpn_password" value="" autocomplete="new-password" placeholder="<?php echo e(!empty($vpnSt['has_auth']) ? ($isEn ? 'Leave blank to keep' : 'اتركه فارغ للإبقاء') : ''); ?>">
+                </div>
+            </div>
+            <label style="display:block;margin-top:10px"><?php echo e($isEn ? 'OVPN file' : 'ملف OVPN'); ?>
+                <input type="file" name="ovpn_file" accept=".ovpn,.conf,application/x-openvpn-profile">
+            </label>
+            <div class="actions" style="margin-top:12px">
+                <button class="btn" type="submit" name="vpn_action" value="save"><?php echo e($isEn ? 'Save' : 'حفظ'); ?></button>
+                <button class="btn" type="submit" name="vpn_action" value="connect"><?php echo e($isEn ? 'Connect' : 'اتصال'); ?></button>
+                <button class="btn ghost" type="submit" name="vpn_action" value="disconnect"><?php echo e($isEn ? 'Disconnect' : 'قطع الاتصال'); ?></button>
+            </div>
+        </form>
+    </div>
+    <?php endif; ?>
 </div>
 <style>
 .co-logo { width:28px; height:28px; object-fit:contain; vertical-align:middle; background:transparent; }
@@ -307,6 +430,50 @@ render_header($isEn ? 'Companies' : 'الشركات', 'companies');
       });
     })
     .catch(function () {});
+  var prov = document.getElementById('coProviderType');
+  var primary = document.getElementById('coPrimaryApi');
+  var alt = document.getElementById('coAltApi');
+  var primaryLbl = document.getElementById('coPrimaryApiLabel');
+  function paintApiFields() {
+    if (!prov || !primary) return;
+    var el = prov.value === 'earthlink';
+    primary.placeholder = el ? 'admin.earthlink.iq' : 'net.reseller.com';
+    if (alt) alt.placeholder = el ? 'api.spicywifi-iq.com/earthlink-api' : 'net.reseller.com';
+    if (primaryLbl) primaryLbl.textContent = el
+      ? <?php echo json_encode($isEn ? 'Primary API (via VPN)' : 'API الأساسي (عبر VPN)'); ?>
+      : <?php echo json_encode($isEn ? 'Primary API' : 'API الأساسي'); ?>;
+    if (el && !primary.value) primary.value = 'admin.earthlink.iq';
+    if (el && alt && !alt.value) alt.value = 'api.spicywifi-iq.com/earthlink-api';
+  }
+  if (prov) {
+    prov.addEventListener('change', paintApiFields);
+  }
+  var vpnBox = document.getElementById('earthlinkVpnState');
+  var vpnRow = document.getElementById('earthlinkVpnRow');
+  if (vpnBox || vpnRow) {
+    setInterval(function () {
+      fetch('companies.php?ajax=earthlink_vpn_status', { credentials: 'same-origin' })
+        .then(function (r) { return r.json(); })
+        .then(function (j) {
+          if (!j) return;
+          var on = !!j.connected;
+          var ip = j.tun_ip ? (' — ' + j.tun_ip) : '';
+          if (vpnBox) {
+            vpnBox.style.color = on ? '#15803d' : '#b91c1c';
+            vpnBox.textContent = (on
+              ? <?php echo json_encode($isEn ? 'Connected' : 'متصل'); ?>
+              : <?php echo json_encode($isEn ? 'Disconnected' : 'غير متصل'); ?>) + (on ? ip : '');
+          }
+          if (vpnRow) {
+            vpnRow.style.color = on ? '#15803d' : '#b91c1c';
+            vpnRow.textContent = (on
+              ? <?php echo json_encode($isEn ? 'VPN connected' : 'VPN متصل'); ?>
+              : <?php echo json_encode($isEn ? 'VPN disconnected' : 'VPN غير متصل'); ?>) + (on ? ip : '');
+          }
+        })
+        .catch(function () {});
+    }, 5000);
+  }
 })();
 </script>
 <?php render_footer(); ?>

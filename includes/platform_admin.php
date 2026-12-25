@@ -435,7 +435,7 @@ function platform_company_row($pdo, $id)
 }
 
 /**
- * هوست قياس البنغ: لإيرث الخاص استخدم الاحتياطي (أو سبايسي الافتراضي) بدل admin.earthlink.iq.
+ * هوست قياس البنغ: لإيرث استخدم admin.earthlink.iq إذا الـ VPN متصل، وإلا الاحتياطي.
  */
 function platform_company_ping_target($co)
 {
@@ -451,6 +451,10 @@ function platform_company_ping_target($co)
     );
     if ($prov === 'earthlink') {
         $private = function_exists('earthlink_is_private_host') && $host !== '' && earthlink_is_private_host($host);
+        $vpnUp = function_exists('earthlink_vpn_is_up') && earthlink_vpn_is_up();
+        if ($vpnUp && $host !== '') {
+            return $host;
+        }
         if ($private || $host === '') {
             if ($alt !== '') {
                 return $alt;

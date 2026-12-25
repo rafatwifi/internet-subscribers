@@ -3837,6 +3837,9 @@ function devices_fill_missing_ccq($pdo, $device, &$stations)
     $cpeUser = 'ubnt';
     if (function_exists('cpe_agency_creds')) {
         list($cpeUser) = cpe_agency_creds($pdo, $tid);
+        if ($cpeUser === '') {
+            $cpeUser = 'ubnt';
+        }
     }
     $fetched = 0;
     foreach ($stations as $i => $s) {
@@ -3916,9 +3919,15 @@ function devices_fill_missing_ccq($pdo, $device, &$stations)
                     }
                 }
             }
+            if (!$passes) {
+                continue;
+            }
             $tryUser = $cpeUser;
             if (function_exists('cpe_agency_creds')) {
                 list($tryUser) = cpe_agency_creds($pdo, $subTid);
+                if ($tryUser === '') {
+                    $tryUser = $cpeUser !== '' ? $cpeUser : 'ubnt';
+                }
             }
             $ccq = devices_cpe_read_ccq($ip, $tryUser, $passes);
             if ($ccq !== null) {

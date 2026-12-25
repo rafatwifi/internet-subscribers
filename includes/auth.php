@@ -1387,6 +1387,13 @@ function sas_agent_scope_sql($alias = 'c', $forSearch = false)
     if (!is_agent_user() && !is_group_manager_user()) {
         global $pdo;
         if ($pdo && function_exists('account_viewer_is_leaf_child') && account_viewer_is_leaf_child($pdo)) {
+            $scopeMe = function_exists('current_admin') ? current_admin() : null;
+            $scopeRole = ($scopeMe && isset($scopeMe['role'])) ? (string) $scopeMe['role'] : '';
+            $scopeTid = ($scopeMe && isset($scopeMe['tenant_id'])) ? (int) $scopeMe['tenant_id'] : 0;
+            // أدمن الوكالة يشوف كل مشتركي وكالته، بما فيهم إيرث اللي parent_id عندهم فاضي
+            if ($scopeRole === 'admin' && $scopeTid > 1) {
+                return $tenantSql;
+            }
             $mid = function_exists('account_viewer_sas_scope_id') ? (int) account_viewer_sas_scope_id($pdo) : 0;
             $fit = function_exists('sas_leaf_scope_fit') ? sas_leaf_scope_fit($pdo, $mid) : ($mid > 0 ? 'parent' : 'none');
             if ($fit === 'parent') {

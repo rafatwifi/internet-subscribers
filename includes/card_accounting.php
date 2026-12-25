@@ -2443,7 +2443,7 @@ function card_transfer_error_message($code, $lang = 'ar')
 
 function ensure_agent_card_prices_table($pdo)
 {
-    if (function_exists('app_schema_fresh') && app_schema_fresh('agent_prices')) {
+    if (function_exists('app_schema_fresh') && app_schema_fresh('agent_prices_v3')) {
         return;
     }
     if (function_exists('ensure_tenants_schema')) {
@@ -2471,9 +2471,22 @@ function ensure_agent_card_prices_table($pdo)
         if (function_exists('tenants_ensure_column')) {
             tenants_ensure_column($pdo, 'agent_card_prices', 'retail_price', 'DECIMAL(12,2) NOT NULL DEFAULT 0');
             tenants_ensure_column($pdo, 'agent_card_prices', 'subagent_price', 'DECIMAL(12,2) NOT NULL DEFAULT 0');
+            tenants_ensure_column($pdo, 'agent_card_prices', 'price_by_agent', 'TINYINT(1) NOT NULL DEFAULT 0');
+            tenants_ensure_column($pdo, 'admin_users', 'agent_price_self', 'TINYINT(1) NOT NULL DEFAULT 1');
+        }
+        try {
+            $pdo->exec(
+                'CREATE TABLE IF NOT EXISTS agent_company_price_self (
+                    agent_user_id INT UNSIGNED NOT NULL,
+                    company_id INT UNSIGNED NOT NULL,
+                    price_self TINYINT(1) NOT NULL DEFAULT 1,
+                    PRIMARY KEY (agent_user_id, company_id)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4'
+            );
+        } catch (Exception $eCoSelf) {
         }
         if (function_exists('app_schema_touch')) {
-            app_schema_touch('agent_prices');
+            app_schema_touch('agent_prices_v3');
         }
     } catch (Exception $e) {
     }
@@ -2574,6 +2587,9 @@ function account_user_is_open($pdo, $userId)
     }
     $tid = isset($row['tenant_id']) ? (int) $row['tenant_id'] : 1;
     $parent = isset($row['reports_to_user_id']) ? (int) $row['reports_to_user_id'] : 0;
+    if ($parent <= 0 && function_exists('account_user_boss_id')) {
+        $parent = (int) account_user_boss_id($pdo, $userId);
+    }
     return ($tid > 1 && $parent <= 0);
 }
 
@@ -2620,18 +2636,394 @@ function account_user_price_positive($pdo, $userId, $profileId, $profileName)
 
 function account_open_price_block($pdo, $profileId, $profileName)
 {
+    return '';
+}
+
+function account_agent_price_self_flag($pdo, $userId)
+{
+    $userId = (int) $userId;
+    if ($userId <= 0 || !$pdo) {
+        return true;
+    }
+    if (function_exists('tenants_ensure_column')) {
+        tenants_ensure_column($pdo, 'admin_users', 'agent_price_self', 'TINYINT(1) NOT NULL DEFAULT 1');
+    }
+    try {
+        $st = $pdo->prepare('SELECT agent_price_self FROM admin_users WHERE id = :id LIMIT 1');
+        $st->execute(array(':id' => $userId));
+        $v = $st->fetchColumn();
+        if ($v === false || $v === null) {
+            return true;
+        }
+        return ((int) $v) === 1;
+    } catch (Exception $e) {
+        return true;
+    }
+}
+
+function account_viewer_may_open_prices($pdo)
+{
     $me = function_exists('current_admin') ? current_admin() : null;
-    $uid = $me ? (int) $me['id'] : 0;
-    if (!account_user_is_open($pdo, $uid)) {
-        return '';
+    if (!$me || !$pdo) {
+        return false;
     }
-    if (account_user_price_positive($pdo, $uid, (int) $profileId, (string) $profileName)) {
-        return '';
+    $uid = (int) $me['id'];
+    $boss = function_exists('account_user_boss_id') ? (int) account_user_boss_id($pdo, $uid) : 0;
+    if ($boss > 0) {
+        return function_exists('account_viewer_price_granted') && account_viewer_price_granted($pdo, $uid, 0);
     }
-    if ((int) $profileId <= 0 && trim((string) $profileName) === '') {
-        return 'سعّر الباقات أولاً. الأسعار تبدأ من صفر، وما يكتمل المشترك قبل الحفظ.';
+    $isAgent = function_exists('is_agent_user') && is_agent_user($me);
+    $leaf = function_exists('account_viewer_is_leaf_child') && account_viewer_is_leaf_child($pdo);
+    if ($isAgent || $leaf) {
+        $tid = function_exists('current_tenant_id') ? (int) current_tenant_id() : 0;
+        $seen = false;
+        if ($tid > 1 && function_exists('tenant_sas_accounts_list')) {
+            foreach (tenant_sas_accounts_list($pdo, $tid) as $acc) {
+                $cid = !empty($acc['company_id']) ? (int) $acc['company_id'] : 0;
+                if ($cid <= 0) {
+                    continue;
+                }
+                $seen = true;
+                if (function_exists('account_agent_company_price_self_on') && account_agent_company_price_self_on($pdo, $uid, $cid)) {
+                    return true;
+                }
+            }
+        }
+        if ($seen) {
+            return false;
+        }
+        return !function_exists('account_agent_price_self_on') || account_agent_price_self_on($pdo, $uid);
     }
-    return 'سعّر هالباقة أولاً من صفحة الأسعار. السعر يبدأ من صفر.';
+    if (function_exists('is_accountant_user') && is_accountant_user($me)) {
+        return function_exists('user_may_price_cards') && user_may_price_cards($pdo);
+    }
+    if (function_exists('is_admin_user') && is_admin_user($me)) {
+        return true;
+    }
+    if (function_exists('is_group_manager_user') && is_group_manager_user($me)) {
+        return true;
+    }
+    return false;
+}
+
+function account_price_company_explicit($pdo, $userId, $companyId)
+{
+    $userId = (int) $userId;
+    $companyId = (int) $companyId;
+    if ($userId <= 0 || $companyId <= 0 || !$pdo) {
+        return null;
+    }
+    if (function_exists('ensure_agent_card_prices_table')) {
+        ensure_agent_card_prices_table($pdo);
+    }
+    try {
+        $st = $pdo->prepare(
+            'SELECT price_self FROM agent_company_price_self
+             WHERE agent_user_id = :a AND company_id = :c LIMIT 1'
+        );
+        $st->execute(array(':a' => $userId, ':c' => $companyId));
+        $v = $st->fetchColumn();
+        if ($v === false || $v === null) {
+            return null;
+        }
+        return ((int) $v) === 1;
+    } catch (Exception $e) {
+        return null;
+    }
+}
+
+function account_agent_company_price_self_flag($pdo, $userId, $companyId)
+{
+    if (!isset($GLOBALS['account_price_flag_memo']) || !is_array($GLOBALS['account_price_flag_memo'])) {
+        $GLOBALS['account_price_flag_memo'] = array();
+    }
+    if (!isset($GLOBALS['account_price_flag_walk']) || !is_array($GLOBALS['account_price_flag_walk'])) {
+        $GLOBALS['account_price_flag_walk'] = array();
+    }
+    $userId = (int) $userId;
+    $companyId = (int) $companyId;
+    if ($userId <= 0 || !$pdo) {
+        return true;
+    }
+    if ($companyId <= 0) {
+        return account_agent_price_self_flag($pdo, $userId);
+    }
+    $memoKey = $userId . ':' . $companyId;
+    if (isset($GLOBALS['account_price_flag_memo'][$memoKey])) {
+        return $GLOBALS['account_price_flag_memo'][$memoKey];
+    }
+    if (!empty($GLOBALS['account_price_flag_walk'][$memoKey])) {
+        return false;
+    }
+    $GLOBALS['account_price_flag_walk'][$memoKey] = true;
+    $explicit = account_price_company_explicit($pdo, $userId, $companyId);
+    $boss = function_exists('account_user_boss_id') ? (int) account_user_boss_id($pdo, $userId) : 0;
+    $ok = false;
+    if ($boss <= 0) {
+        $ok = ($explicit === null) ? true : (bool) $explicit;
+    } else {
+        $parentOk = account_agent_company_price_self_flag($pdo, $boss, $companyId);
+        if (!$parentOk) {
+            $ok = false;
+        } elseif ($explicit !== null) {
+            $ok = (bool) $explicit;
+        } else {
+            $parentBoss = function_exists('account_user_boss_id') ? (int) account_user_boss_id($pdo, $boss) : 0;
+            $ok = ($parentBoss > 0);
+        }
+    }
+    unset($GLOBALS['account_price_flag_walk'][$memoKey]);
+    $GLOBALS['account_price_flag_memo'][$memoKey] = $ok;
+    return $ok;
+}
+
+function account_price_user_company_ids($pdo, $userId)
+{
+    $ids = array();
+    $userId = (int) $userId;
+    if ($userId <= 0 || !$pdo) {
+        return $ids;
+    }
+    $tid = 0;
+    try {
+        $st = $pdo->prepare('SELECT tenant_id FROM admin_users WHERE id = :id LIMIT 1');
+        $st->execute(array(':id' => $userId));
+        $tid = (int) $st->fetchColumn();
+    } catch (Exception $eTid) {
+        $tid = 0;
+    }
+    if ($tid > 1 && function_exists('tenant_sas_accounts_list')) {
+        foreach (tenant_sas_accounts_list($pdo, $tid) as $acc) {
+            $cid = !empty($acc['company_id']) ? (int) $acc['company_id'] : 0;
+            if ($cid > 0) {
+                $ids[$cid] = true;
+            }
+        }
+    }
+    return array_keys($ids);
+}
+
+function account_price_page_granted($pdo, $userId)
+{
+    $userId = (int) $userId;
+    if ($userId <= 0 || !$pdo) {
+        return false;
+    }
+    $boss = function_exists('account_user_boss_id') ? (int) account_user_boss_id($pdo, $userId) : 0;
+    if ($boss <= 0) {
+        return true;
+    }
+    $cos = account_price_user_company_ids($pdo, $userId);
+    if (!$cos) {
+        return account_agent_company_price_self_flag($pdo, $userId, 1);
+    }
+    foreach ($cos as $cid) {
+        if (account_agent_company_price_self_flag($pdo, $userId, (int) $cid)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function account_price_page_grant_set($pdo, $userId, $on)
+{
+    $userId = (int) $userId;
+    if ($userId <= 0 || !$pdo || !function_exists('account_agent_company_price_self_set')) {
+        return false;
+    }
+    $cos = account_price_user_company_ids($pdo, $userId);
+    if (!$cos) {
+        $cos = array(1);
+    }
+    $ok = true;
+    foreach ($cos as $cid) {
+        if (!account_agent_company_price_self_set($pdo, $userId, (int) $cid, $on)) {
+            $ok = false;
+        }
+    }
+    if (function_exists('account_viewer_twin_agent_id')) {
+        $twin = (int) account_viewer_twin_agent_id($pdo, $userId);
+        if ($twin > 0 && $twin !== $userId) {
+            foreach ($cos as $cid) {
+                account_agent_company_price_self_set($pdo, $twin, (int) $cid, $on);
+            }
+        }
+    }
+    return $ok;
+}
+
+function account_price_direct_children($pdo, $userId)
+{
+    $out = array();
+    $userId = (int) $userId;
+    if ($userId <= 0 || !$pdo || !function_exists('account_user_boss_id')) {
+        return $out;
+    }
+    try {
+        $rows = $pdo->query(
+            'SELECT id, username, display_name, role, tenant_id
+             FROM admin_users
+             WHERE is_active = 1 AND role IN ("admin", "agent", "group_manager")
+             ORDER BY username ASC'
+        )->fetchAll();
+    } catch (Exception $e) {
+        return $out;
+    }
+    foreach ($rows as $row) {
+        $id = isset($row['id']) ? (int) $row['id'] : 0;
+        if ($id <= 0 || $id === $userId) {
+            continue;
+        }
+        if ((int) account_user_boss_id($pdo, $id) === $userId) {
+            $out[] = $row;
+        }
+    }
+    return $out;
+}
+
+function account_viewer_price_granted($pdo, $userId, $companyId = 0)
+{
+    $userId = (int) $userId;
+    $companyId = (int) $companyId;
+    if ($userId <= 0 || !$pdo) {
+        return false;
+    }
+    $boss = function_exists('account_user_boss_id') ? (int) account_user_boss_id($pdo, $userId) : 0;
+    if ($boss <= 0) {
+        return true;
+    }
+    if ($companyId > 0) {
+        return account_agent_company_price_self_on($pdo, $userId, $companyId);
+    }
+    $tid = 0;
+    try {
+        $st = $pdo->prepare('SELECT tenant_id FROM admin_users WHERE id = :id LIMIT 1');
+        $st->execute(array(':id' => $userId));
+        $tid = (int) $st->fetchColumn();
+    } catch (Exception $eTid) {
+        $tid = 0;
+    }
+    if ($tid > 1 && function_exists('tenant_sas_accounts_list')) {
+        $seen = false;
+        foreach (tenant_sas_accounts_list($pdo, $tid) as $acc) {
+            $cid = !empty($acc['company_id']) ? (int) $acc['company_id'] : 0;
+            if ($cid <= 0) {
+                continue;
+            }
+            $seen = true;
+            if (account_agent_company_price_self_on($pdo, $userId, $cid)) {
+                return true;
+            }
+        }
+        if ($seen) {
+            return false;
+        }
+    }
+    return account_agent_price_self_on($pdo, $userId);
+}
+
+function account_agent_company_price_self_on($pdo, $userId, $companyId)
+{
+    $userId = (int) $userId;
+    $companyId = (int) $companyId;
+    if (!account_agent_company_price_self_flag($pdo, $userId, $companyId)) {
+        return false;
+    }
+    if (function_exists('account_viewer_twin_agent_id')) {
+        $twinId = (int) account_viewer_twin_agent_id($pdo, $userId);
+        if ($twinId > 0 && $twinId !== $userId && !account_agent_company_price_self_flag($pdo, $twinId, $companyId)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function account_agent_company_price_self_set($pdo, $userId, $companyId, $on)
+{
+    $userId = (int) $userId;
+    $companyId = (int) $companyId;
+    if ($userId <= 0 || $companyId <= 0 || !$pdo) {
+        return false;
+    }
+    if (function_exists('ensure_agent_card_prices_table')) {
+        ensure_agent_card_prices_table($pdo);
+    }
+    try {
+        $st = $pdo->prepare(
+            'INSERT INTO agent_company_price_self (agent_user_id, company_id, price_self)
+             VALUES (:a, :c, :v)
+             ON DUPLICATE KEY UPDATE price_self = VALUES(price_self)'
+        );
+        $st->execute(array(':a' => $userId, ':c' => $companyId, ':v' => $on ? 1 : 0));
+        $GLOBALS['account_price_flag_memo'] = array();
+        return true;
+    } catch (Exception $e) {
+        return false;
+    }
+}
+
+function account_agent_price_self_on($pdo, $userId)
+{
+    $userId = (int) $userId;
+    if (!account_agent_price_self_flag($pdo, $userId)) {
+        return false;
+    }
+    if (function_exists('account_viewer_twin_agent_id')) {
+        $twinId = (int) account_viewer_twin_agent_id($pdo, $userId);
+        if ($twinId > 0 && $twinId !== $userId && !account_agent_price_self_flag($pdo, $twinId)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function account_agent_price_self_set($pdo, $userId, $on)
+{
+    $userId = (int) $userId;
+    if ($userId <= 0 || !$pdo) {
+        return false;
+    }
+    if (function_exists('tenants_ensure_column')) {
+        tenants_ensure_column($pdo, 'admin_users', 'agent_price_self', 'TINYINT(1) NOT NULL DEFAULT 1');
+    }
+    try {
+        $st = $pdo->prepare('UPDATE admin_users SET agent_price_self = :v WHERE id = :id');
+        $st->execute(array(':v' => $on ? 1 : 0, ':id' => $userId));
+        return true;
+    } catch (Exception $e) {
+        return false;
+    }
+}
+
+function account_parent_assigned_price($pdo, $userId, $name, $sasId)
+{
+    $userId = (int) $userId;
+    if ($userId <= 0 || !$pdo) {
+        return 0;
+    }
+    $companyId = function_exists('account_package_company_id')
+        ? (int) account_package_company_id($pdo, $name, $sasId)
+        : 0;
+    $selfOn = ($companyId > 0 && function_exists('account_agent_company_price_self_on'))
+        ? account_agent_company_price_self_on($pdo, $userId, $companyId)
+        : (!function_exists('account_agent_price_self_on') || account_agent_price_self_on($pdo, $userId));
+    if ($selfOn) {
+        return 0;
+    }
+    $forced = account_saved_purchase_price($pdo, $userId, $name, $sasId);
+    if ($forced > 0) {
+        return $forced;
+    }
+    if (function_exists('account_viewer_twin_agent_id')) {
+        $twinForce = (int) account_viewer_twin_agent_id($pdo, $userId);
+        if ($twinForce > 0) {
+            $forcedTwin = account_saved_purchase_price($pdo, $twinForce, $name, $sasId);
+            if ($forcedTwin > 0) {
+                return $forcedTwin;
+            }
+        }
+    }
+    return 0;
 }
 
 function account_viewer_parent_id($pdo)
@@ -2726,8 +3118,13 @@ function account_manager_parent_user_id($pdo, $sasName, $selfId)
 
 function account_user_boss_id($pdo, $userId)
 {
+    static $memoBoss = array();
     $userId = (int) $userId;
+    if (isset($memoBoss[$userId])) {
+        return $memoBoss[$userId];
+    }
     if ($userId <= 0 || !$pdo) {
+        $memoBoss[$userId] = 0;
         return 0;
     }
     $row = null;
@@ -2739,10 +3136,12 @@ function account_user_boss_id($pdo, $userId)
         $row = null;
     }
     if (!$row) {
+        $memoBoss[$userId] = 0;
         return 0;
     }
     $rep = isset($row['reports_to_user_id']) ? (int) $row['reports_to_user_id'] : 0;
     if ($rep > 0 && $rep !== $userId) {
+        $memoBoss[$userId] = $rep;
         return $rep;
     }
     $sasName = '';
@@ -2761,12 +3160,15 @@ function account_user_boss_id($pdo, $userId)
     }
     $boss = account_manager_parent_user_id($pdo, $sasName, $userId);
     if ($boss > 0 && $boss !== $userId) {
+        $memoBoss[$userId] = $boss;
         return $boss;
     }
     $by = isset($row['created_by_user_id']) ? (int) $row['created_by_user_id'] : 0;
     if ($by > 0 && $by !== $userId) {
+        $memoBoss[$userId] = $by;
         return $by;
     }
+    $memoBoss[$userId] = 0;
     return 0;
 }
 
@@ -2902,11 +3304,14 @@ function account_viewer_twin_agent_id($pdo, $userId)
     $tid = ($me && isset($me['tenant_id'])) ? (int) $me['tenant_id'] : 0;
     if ($tid > 0) {
         try {
-            $stT = $pdo->prepare('SELECT name FROM tenants WHERE id = :id LIMIT 1');
+            $stT = $pdo->prepare('SELECT name, sas_username FROM tenants WHERE id = :id LIMIT 1');
             $stT->execute(array(':id' => $tid));
-            $tn = $stT->fetchColumn();
-            if ($tn) {
-                $bag[] = (string) $tn;
+            $tn = $stT->fetch();
+            if ($tn && !empty($tn['name'])) {
+                $bag[] = (string) $tn['name'];
+            }
+            if ($tn && !empty($tn['sas_username'])) {
+                $bag[] = (string) $tn['sas_username'];
             }
         } catch (Exception $e) {
         }
@@ -3080,6 +3485,51 @@ function account_twin_parent_price($pdo, $userId, $name, $sasId)
     return 0;
 }
 
+function account_package_is_earthlink($pdo, $name, $sasId = 0)
+{
+    $sasIdRaw = $sasId;
+    if (is_string($sasIdRaw) && stripos($sasIdRaw, 'el:') === 0) {
+        return true;
+    }
+    $cid = 0;
+    if (function_exists('account_package_company_id')) {
+        $cid = (int) account_package_company_id($pdo, $name, (int) $sasId);
+    }
+    if ($cid > 0 && function_exists('platform_company_row')) {
+        $co = platform_company_row($pdo, $cid);
+        if ($co && function_exists('platform_company_normalize_provider')) {
+            return platform_company_normalize_provider(isset($co['provider_type']) ? $co['provider_type'] : 'sas') === 'earthlink';
+        }
+    }
+    return false;
+}
+
+function account_earthlink_default_price($pdo, $name, $sasId = 0)
+{
+    $name = trim((string) $name);
+    if ($name === '' && is_string($sasId) && function_exists('earthlink_package_name_from_ui_id')) {
+        $name = earthlink_package_name_from_ui_id($sasId);
+    }
+    if ($name === '' || !function_exists('earthlink_catalog_price_cached')) {
+        return 0.0;
+    }
+    if (!account_package_is_earthlink($pdo, $name, $sasId)) {
+        $probe = (float) earthlink_catalog_price_cached($name, 0);
+        if ($probe <= 0) {
+            return 0.0;
+        }
+    }
+    $cid = 0;
+    if (function_exists('account_package_company_id')) {
+        $cid = (int) account_package_company_id($pdo, $name, (int) $sasId);
+    }
+    $price = (float) earthlink_catalog_price_cached($name, $cid);
+    if ($price <= 0 && $cid > 0) {
+        $price = (float) earthlink_catalog_price_cached($name, 0);
+    }
+    return $price > 0 ? $price : 0.0;
+}
+
 function account_viewer_package_retail($pdo, $name, $sasId, $monthly)
 {
     $monthly = (float) $monthly;
@@ -3098,6 +3548,12 @@ function account_viewer_package_retail($pdo, $name, $sasId, $monthly)
             }
         }
     }
+    if ($monthly <= 0) {
+        $el = account_earthlink_default_price($pdo, $name, $sasId);
+        if ($el > 0) {
+            return $el;
+        }
+    }
     return $monthly;
 }
 
@@ -3112,10 +3568,50 @@ function account_priced_charge($rates)
     return $cost > 0 ? $cost : 0;
 }
 
+function account_saved_purchase_price($pdo, $userId, $name, $sasId)
+{
+    $userId = (int) $userId;
+    if ($userId <= 0 || !$pdo || !function_exists('agent_card_prices_list')) {
+        return 0;
+    }
+    $want = strtolower(trim((string) $name));
+    $wantSoft = function_exists('card_price_soft_key') ? card_price_soft_key($name) : '';
+    $sasId = (int) $sasId;
+    foreach (agent_card_prices_list($pdo, $userId) as $row) {
+        $rowName = isset($row['profile_name']) ? (string) $row['profile_name'] : '';
+        $hit = ($want !== '' && strtolower(trim($rowName)) === $want);
+        if (!$hit && $sasId > 0 && isset($row['profile_id']) && (int) $row['profile_id'] === $sasId) {
+            $hit = true;
+        }
+        if (!$hit && $wantSoft !== '' && function_exists('card_price_soft_key') && card_price_soft_key($rowName) === $wantSoft) {
+            $hit = true;
+        }
+        if (!$hit) {
+            continue;
+        }
+        $paid = isset($row['wholesale_price']) ? (float) $row['wholesale_price'] : 0;
+        if ($paid > 0) {
+            return $paid;
+        }
+        $agent = isset($row['agent_price']) ? (float) $row['agent_price'] : 0;
+        return $agent > 0 ? $agent : 0;
+    }
+    return 0;
+}
+
+function account_parent_charge_price($pdo, $parentId, $name, $sasId)
+{
+    $parentId = (int) $parentId;
+    if ($parentId <= 0 || !$pdo || !function_exists('account_package_rates')) {
+        return 0;
+    }
+    $rates = account_package_rates($pdo, $parentId, $name, (int) $sasId);
+    return function_exists('account_priced_charge') ? (float) account_priced_charge($rates) : 0;
+}
+
 /**
- * سعر الباقة للحساب الحالي.
- * الأدمن اللي عنده وكلاء يشوف سعره المحفوظ إذا كان أعلى من سعر الساس.
- * الوكيل أو الوكالة اللي أبوها مسعّرها: سعر الأب. إذا ما مسعّر: سعر الساس.
+ * سعر التكلفة الظاهر للحساب الحالي.
+ * المستقل يسعّر لنفسه. الابن يتبع سعر الأب، وإذا الأب ما سعّر تظهر 0 بدون كشف سعر الجملة.
  */
 function account_viewer_package_price($pdo, $name, $sasId, $catalogCost)
 {
@@ -3124,36 +3620,37 @@ function account_viewer_package_price($pdo, $name, $sasId, $catalogCost)
     $uid = $me ? (int) $me['id'] : 0;
     $role = ($me && isset($me['role'])) ? (string) $me['role'] : '';
     $parentId = account_viewer_parent_id($pdo);
+    if ($parentId <= 0 && $uid > 0 && function_exists('account_user_boss_id')) {
+        $parentId = (int) account_user_boss_id($pdo, $uid);
+    }
     $rates = ($uid > 0 && function_exists('account_package_rates'))
         ? account_package_rates($pdo, $uid, $name, (int) $sasId)
         : array('found' => false, 'cost' => 0);
     $own = (!empty($rates['found']) && (float) $rates['cost'] > 0) ? (float) $rates['cost'] : 0;
+    $ownPaid = ($uid > 0) ? account_saved_purchase_price($pdo, $uid, $name, $sasId) : 0;
     $ownIsList = ($own > 0 && abs($own - $catalogCost) < 0.5);
     $tid = ($me && isset($me['tenant_id'])) ? (int) $me['tenant_id'] : 1;
-    if ($parentId <= 0 && $tid > 1) {
-        if ($own > 0) {
-            return $own;
-        }
-        if (!empty($rates['retail']) && (float) $rates['retail'] > 0) {
-            return (float) $rates['retail'];
-        }
-        return 0;
+
+    $assigned = ($uid > 0) ? account_parent_assigned_price($pdo, $uid, $name, $sasId) : 0;
+    if ($assigned > 0) {
+        return $assigned;
     }
 
-    if ($parentId > 0) {
-        $parentRates = account_package_rates($pdo, $parentId, $name, (int) $sasId);
-        $charge = account_priced_charge($parentRates);
-        if ($charge > 0 && $charge > $own + 0.5) {
-            return $charge;
+    if ($tid > 1 || $role === 'agent' || $role === 'group_manager' || $parentId > 0) {
+        if ($ownPaid > 0) {
+            return $ownPaid;
         }
         if ($own > 0) {
             return $own;
         }
-        $sas = account_sas_list_price($name, $sasId);
-        if ($sas > 0) {
-            return $sas;
+        $elDefault = account_earthlink_default_price($pdo, $name, $sasId);
+        if ($elDefault > 0) {
+            return $elDefault;
         }
-        return $catalogCost;
+        if ($catalogCost > 0 && account_package_is_earthlink($pdo, $name, $sasId)) {
+            return $catalogCost;
+        }
+        return 0;
     }
 
     if ($role !== 'agent' && $role !== 'group_manager' && account_viewer_has_downline($pdo, $uid)) {
@@ -3180,6 +3677,10 @@ function account_viewer_package_price($pdo, $name, $sasId, $catalogCost)
     $sas = account_sas_list_price($name, $sasId);
     if ($sas > 0) {
         return $sas;
+    }
+    $elDefault = account_earthlink_default_price($pdo, $name, $sasId);
+    if ($elDefault > 0) {
+        return $elDefault;
     }
     return $catalogCost;
 }
@@ -3372,7 +3873,10 @@ function account_customer_sell_price($pdo, $serviceName, $sasProfileId = 0, $use
         $userId = $me ? (int) $me['id'] : 0;
     }
     if ($userId <= 0 || !$pdo || !function_exists('agent_card_prices_list')) {
-        return 0.0;
+        $elDefault = function_exists('account_earthlink_default_price')
+            ? account_earthlink_default_price($pdo, $serviceName, $sasProfileId)
+            : 0;
+        return $elDefault > 0 ? (float) $elDefault : 0.0;
     }
     $want = strtolower(trim((string) $serviceName));
     $wantSoft = function_exists('card_price_soft_key') ? card_price_soft_key($serviceName) : '';
@@ -3404,7 +3908,11 @@ function account_customer_sell_price($pdo, $serviceName, $sasProfileId = 0, $use
     if ($soft > 0) {
         return $soft;
     }
-    return $byPid;
+    if ($byPid > 0) {
+        return $byPid;
+    }
+    $elDefault = account_earthlink_default_price($pdo, $serviceName, $sasProfileId);
+    return $elDefault > 0 ? $elDefault : 0.0;
 }
 
 function agent_card_price_save($pdo, $agentUserId, $profileId, $profileName, $wholesale, $agentPrice, $retailPrice = null, $subagentPrice = null)

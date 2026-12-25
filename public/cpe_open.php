@@ -15,8 +15,8 @@ if ($ip === '' || (!filter_var($ip, FILTER_VALIDATE_IP) && !filter_var($ip, FILT
     exit;
 }
 
-$user = 'ubnt';
-$pass = 'ubnt';
+$user = '';
+$pass = '';
 if (!function_exists('cpe_agency_creds')) {
     require_once __DIR__ . '/../includes/cpe_check.php';
 }
@@ -25,6 +25,9 @@ if (isset($_GET['tenant_id'])) {
     $tidOpen = max(1, (int) $_GET['tenant_id']);
 }
 list($user, $pass) = cpe_agency_creds(isset($pdo) ? $pdo : null, $tidOpen, isset($config) ? $config : null);
+if ($user === '') {
+    $user = 'ubnt';
+}
 $openUser = isset($_GET['u']) ? trim((string) $_GET['u']) : '';
 $openRow = array();
 if ($openUser !== '' && isset($pdo) && function_exists('cpe_check_get')) {
@@ -38,7 +41,7 @@ $passList = function_exists('cpe_open_passwords')
     : (function_exists('cpe_agency_pass_list')
         ? cpe_agency_pass_list(isset($pdo) ? $pdo : null, $tidOpen, isset($config) ? $config : null)
         : array($pass));
-if (!$passList) {
+if (!$passList && $pass !== '') {
     $passList = array($pass);
 }
 if (!empty($passList[0])) {
@@ -50,9 +53,12 @@ $isEn = (isset($lang) && $lang === 'en');
 // محاولة سريعة جداً من السيرفر (إن كان على نفس الشبكة) — بدون انتظار طويل
 $ticket = '';
 $ticketScheme = $preferHttps ? 'https' : 'http';
-if (function_exists('curl_init')) {
+if ($passList && function_exists('curl_init')) {
     $schemes = $preferHttps ? array('https', 'http') : array('http', 'https');
     foreach ($passList as $tryPass) {
+        if ((string) $tryPass === '') {
+            continue;
+        }
         foreach ($schemes as $sch) {
             $ch = curl_init();
             if ($ch === false) {
@@ -214,8 +220,13 @@ small{opacity:.7}
   }
 
   (async function () {
-    var tries = (passList && passList.length) ? passList : [pass];
+    var tries = (passList && passList.length) ? passList : [];
+    if (!tries.length) {
+      location.replace(schemes[0] + '://' + ip + '/');
+      return;
+    }
     for (var p = 0; p < tries.length; p++) {
+      if (!tries[p]) continue;
       pass = tries[p];
       for (var i = 0; i < schemes.length; i++) {
         if (await tryFetchAuth(schemes[i])) return;
