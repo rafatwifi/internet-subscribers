@@ -50,6 +50,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ? $_POST['cpe_http_pass_extra'] : array();
             cpe_agency_pass_extra_save($pdo, $tidSave, $extraSave);
         }
+        if ($okSave && function_exists('cpe_agency_user_extra_save')) {
+            $extraUsers = isset($_POST['cpe_http_user_extra']) && is_array($_POST['cpe_http_user_extra'])
+                ? $_POST['cpe_http_user_extra'] : array();
+            cpe_agency_user_extra_save($pdo, $tidSave, $extraUsers);
+        }
         if ($okSave && trim((string) post('cpe_http_pass', '')) !== '' && function_exists('cpe_watch_set')) {
             cpe_watch_set($pdo, $tidSave, true);
         }
@@ -108,6 +113,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             post('cpe_pass', ''),
             $userSave
         );
+        if ($okSave) {
+            try {
+                $stSess = $pdo->prepare('SELECT online_since FROM sas_users_cache WHERE tenant_id = :t AND username = :u LIMIT 1');
+                $stSess->execute(array(':t' => $rowTid, ':u' => $wantUser));
+                $sessSave = trim((string) $stSess->fetchColumn());
+                $pdo->prepare('UPDATE subscriber_cpe SET kind_session = :s WHERE tenant_id = :t AND username = :u')
+                    ->execute(array(':s' => $sessSave, ':t' => $rowTid, ':u' => $wantUser));
+            } catch (Exception $eSess) {
+            }
+        }
         if (function_exists('app_session_close')) {
             app_session_close();
         }
@@ -580,6 +595,21 @@ td.cpe-ip, th.cpe-ip {
                         <input type="hidden" name="action" value="save_pass">
                         <label><?php echo e($isEn ? 'Shared user' : 'اليوزر الموحّد'); ?></label>
                         <input class="ltr" name="cpe_http_user" value="<?php echo e($cpeUser); ?>" autocomplete="off">
+                        <div id="cpeExtraUserBox">
+                            <?php
+                            $cpeExtraUsers = function_exists('cpe_agency_user_extra')
+                                ? cpe_agency_user_extra($pdo, function_exists('current_tenant_id') ? (int) current_tenant_id() : 1)
+                                : array();
+                            if (!$cpeExtraUsers) {
+                                $cpeExtraUsers = array('');
+                            }
+                            foreach ($cpeExtraUsers as $cpeExtraUserOne):
+                            ?>
+                            <label><?php echo e($isEn ? 'Another user' : 'يوزر ثاني'); ?></label>
+                            <input class="ltr" name="cpe_http_user_extra[]" type="text" value="<?php echo e($cpeExtraUserOne); ?>" autocomplete="off">
+                            <?php endforeach; ?>
+                        </div>
+                        <button class="btn ghost sm" type="button" id="cpeAddUser">+</button>
                         <label><?php echo e($isEn ? 'Shared password' : 'الباسورد الموحّد'); ?></label>
                         <input class="ltr" name="cpe_http_pass" type="text" value="<?php echo e($cpePass); ?>" autocomplete="off">
                         <div id="cpeExtraPassBox">
@@ -865,6 +895,22 @@ td.cpe-ip, th.cpe-ip {
           }
         })
         .catch(function () {});
+    });
+  }
+  var cpeAddUser = document.getElementById('cpeAddUser');
+  var cpeExtraUserBox = document.getElementById('cpeExtraUserBox');
+  if (cpeAddUser && cpeExtraUserBox) {
+    cpeAddUser.addEventListener('click', function () {
+      var lab = document.createElement('label');
+      lab.textContent = <?php echo json_encode($isEn ? 'Another user' : 'يوزر ثاني'); ?>;
+      var inp = document.createElement('input');
+      inp.className = 'ltr';
+      inp.name = 'cpe_http_user_extra[]';
+      inp.type = 'text';
+      inp.autocomplete = 'off';
+      cpeExtraUserBox.appendChild(lab);
+      cpeExtraUserBox.appendChild(inp);
+      inp.focus();
     });
   }
   var cpeAddPass = document.getElementById('cpeAddPass');

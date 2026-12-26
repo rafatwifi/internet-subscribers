@@ -134,6 +134,11 @@ function render_header($title, $active = '', $subtitle = '', $titleAfter = '', $
                                     ? $_POST['setup_cpe_pass_extra'] : array();
                                 cpe_agency_pass_extra_save($pdo, $cpeTid, $cpeExtra);
                             }
+                            if (function_exists('cpe_agency_user_extra_save')) {
+                                $cpeExtraUsers = isset($_POST['setup_cpe_user_extra']) && is_array($_POST['setup_cpe_user_extra'])
+                                    ? $_POST['setup_cpe_user_extra'] : array();
+                                cpe_agency_user_extra_save($pdo, $cpeTid, $cpeExtraUsers);
+                            }
                         }
                         cpe_watch_set($pdo, $cpeTid, $cpeOn);
                     }
@@ -1271,6 +1276,7 @@ if ($setupOpen):
             $setupCpeUser = 'ubnt';
             $setupCpePass = '';
             $setupCpeExtra = array();
+            $setupCpeUserExtra = array();
             $setupTid = $adminNow && !empty($adminNow['tenant_id']) ? (int) $adminNow['tenant_id'] : 1;
             $setupCpeFile = __DIR__ . '/cpe_check.php';
             if ($setupTid > 1 && is_file($setupCpeFile)) {
@@ -1286,6 +1292,9 @@ if ($setupOpen):
                     if (function_exists('cpe_agency_pass_extra')) {
                         $setupCpeExtra = cpe_agency_pass_extra($pdo, $setupTid);
                     }
+                    if (function_exists('cpe_agency_user_extra')) {
+                        $setupCpeUserExtra = cpe_agency_user_extra($pdo, $setupTid);
+                    }
                 }
             }
             ?>
@@ -1296,6 +1305,18 @@ if ($setupOpen):
                 <p><?php echo e($isEn ? 'One login for all subscriber radios. The portal checks them every hour.' : 'يوزر وباسورد موحّد لأجهزة المشتركين. البوابة تفحصهم كل ساعة.'); ?></p>
                 <label><?php echo e($isEn ? 'User' : 'اليوزر'); ?></label>
                 <input class="ltr" name="setup_cpe_user" id="setupCpeUser" value="<?php echo e($setupCpeUser); ?>" autocomplete="off">
+                <div id="setupCpeUserExtraBox">
+                    <?php
+                    if (!$setupCpeUserExtra) {
+                        $setupCpeUserExtra = array('');
+                    }
+                    foreach ($setupCpeUserExtra as $setupUserExtraOne):
+                    ?>
+                    <label><?php echo e($isEn ? 'Another user' : 'يوزر ثاني'); ?></label>
+                    <input class="ltr" name="setup_cpe_user_extra[]" value="<?php echo e($setupUserExtraOne); ?>" autocomplete="off">
+                    <?php endforeach; ?>
+                </div>
+                <button type="button" class="btn ghost" id="setupCpeAddUser">+</button>
                 <label><?php echo e($isEn ? 'Password' : 'الباسورد'); ?></label>
                 <input class="ltr" name="setup_cpe_pass" id="setupCpePass" value="<?php echo e($setupCpePass); ?>" autocomplete="off">
                 <div id="setupCpeExtraBox">
@@ -1479,6 +1500,21 @@ if ($infoMissing):
   }
   if (master) master.addEventListener('change', syncMaster);
   syncMaster();
+  var cpeAddUser = document.getElementById('setupCpeAddUser');
+  var cpeUserExtraBox = document.getElementById('setupCpeUserExtraBox');
+  if (cpeAddUser && cpeUserExtraBox) {
+    cpeAddUser.addEventListener('click', function () {
+      var lab = document.createElement('label');
+      lab.textContent = <?php echo json_encode($isEn ? 'Another user' : 'يوزر ثاني'); ?>;
+      var inp = document.createElement('input');
+      inp.className = 'ltr';
+      inp.name = 'setup_cpe_user_extra[]';
+      inp.autocomplete = 'off';
+      cpeUserExtraBox.appendChild(lab);
+      cpeUserExtraBox.appendChild(inp);
+      inp.focus();
+    });
+  }
   var cpeAdd = document.getElementById('setupCpeAddPass');
   var cpeExtraBox = document.getElementById('setupCpeExtraBox');
   if (cpeAdd && cpeExtraBox) {

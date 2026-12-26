@@ -3920,9 +3920,24 @@ function sas_cards_server_cache_path()
     return sas_cards_server_cache_dir() . '/dash_cards_page_' . sas_cards_tenant_suffix() . '.json';
 }
 
+function sas_cards_inventory_month($month = null)
+{
+    static $cur = '';
+    if ($month !== null) {
+        $month = trim((string) $month);
+        if (preg_match('/^\d{4}-\d{2}$/', $month)) {
+            $cur = $month;
+        }
+    }
+    if ($cur === '' || !preg_match('/^\d{4}-\d{2}$/', $cur)) {
+        $cur = date('Y-m');
+    }
+    return $cur;
+}
+
 function sas_cards_inventory_cache_path()
 {
-    return sas_cards_server_cache_dir() . '/cards_inventory_own_' . sas_cards_tenant_suffix() . '.json';
+    return sas_cards_server_cache_dir() . '/cards_inventory_own_' . sas_cards_tenant_suffix() . '_' . sas_cards_inventory_month() . '.json';
 }
 
 function sas_dash_cards_build_payload($groups, $source = 'dash')
@@ -4034,6 +4049,11 @@ function sas_cards_inventory_load_persisted($maxAge = 300)
     }
     $data = json_decode($raw, true);
     if (!is_array($data) || !isset($data['groups']) || !is_array($data['groups'])) {
+        return null;
+    }
+    $wantMonth = function_exists('sas_cards_inventory_month') ? sas_cards_inventory_month() : date('Y-m');
+    $haveMonth = isset($data['month']) ? (string) $data['month'] : '';
+    if ($haveMonth !== $wantMonth) {
         return null;
     }
     $at = isset($data['updated_at']) ? (int) $data['updated_at'] : 0;
@@ -4206,6 +4226,7 @@ function sas_cards_inventory_save_persisted($groups)
     $groups = sas_groups_keep_known_pins($groups, $prev);
     $payload = array(
         'updated_at' => time(),
+        'month' => function_exists('sas_cards_inventory_month') ? sas_cards_inventory_month() : date('Y-m'),
         'groups' => array_values($groups),
     );
     $json = json_encode($payload);

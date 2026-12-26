@@ -78,6 +78,13 @@ function cpe_check_ensure($pdo)
         }
     } catch (Exception $e) {
     }
+    try {
+        $cols = $pdo->query('SHOW COLUMNS FROM subscriber_cpe LIKE "kind_session"')->fetchAll();
+        if (!$cols) {
+            $pdo->exec('ALTER TABLE subscriber_cpe ADD COLUMN kind_session VARCHAR(32) NOT NULL DEFAULT "" AFTER kind');
+        }
+    } catch (Exception $e) {
+    }
     // باسورد أجهزة المشتركين يخص كل وكالة (tenant) — مو settings عام
     cpe_agency_creds_ensure($pdo);
 }
@@ -136,6 +143,7 @@ function cpe_agency_creds_ensure($pdo)
         tenants_ensure_column($pdo, 'tenants', 'cpe_http_user', 'VARCHAR(80) NOT NULL DEFAULT ""');
         tenants_ensure_column($pdo, 'tenants', 'cpe_http_pass', 'VARCHAR(120) NOT NULL DEFAULT ""');
         tenants_ensure_column($pdo, 'tenants', 'cpe_http_pass_extra', 'TEXT NULL');
+        tenants_ensure_column($pdo, 'tenants', 'cpe_http_user_extra', 'TEXT NULL');
         tenants_ensure_column($pdo, 'tenants', 'cpe_watch_on', 'TINYINT(1) NOT NULL DEFAULT 0');
     } else {
         try {
@@ -353,6 +361,68 @@ function cpe_agency_pass_extra_save($pdo, $tenantId, $list)
     } catch (Exception $e) {
         return false;
     }
+}
+
+function cpe_agency_user_extra($pdo, $tenantId)
+{
+    $tid = max(1, (int) $tenantId);
+    if (!$pdo) {
+        return array();
+    }
+    cpe_agency_creds_ensure($pdo);
+    try {
+        $st = $pdo->prepare('SELECT cpe_http_user_extra FROM tenants WHERE id = :id LIMIT 1');
+        $st->execute(array(':id' => $tid));
+        $raw = (string) $st->fetchColumn();
+        $decoded = $raw !== '' ? json_decode($raw, true) : array();
+        return cpe_pass_extra_clean(is_array($decoded) ? $decoded : array());
+    } catch (Exception $e) {
+        return array();
+    }
+}
+
+function cpe_agency_user_extra_save($pdo, $tenantId, $list)
+{
+    $tid = (int) $tenantId;
+    if (!$pdo || !cpe_tenant_owns_creds($tid)) {
+        return false;
+    }
+    cpe_agency_creds_ensure($pdo);
+    $clean = cpe_pass_extra_clean($list);
+    try {
+        $st = $pdo->prepare('UPDATE tenants SET cpe_http_user_extra = :x WHERE id = :id');
+        $st->execute(array(
+            ':x' => $clean ? json_encode(array_values($clean)) : null,
+            ':id' => $tid,
+        ));
+        return true;
+    } catch (Exception $e) {
+        return false;
+    }
+}
+
+function cpe_login_users($pdo, $tenantId, $kind, $config = null)
+{
+    list($user, $pass) = cpe_agency_creds($pdo, $tenantId, $config);
+    $list = array();
+    $user = trim((string) $user);
+    if ($user !== '') {
+        $list[] = $user;
+    }
+    foreach (cpe_agency_user_extra($pdo, $tenantId) as $extra) {
+        if ($extra !== '' && !in_array($extra, $list, true)) {
+            $list[] = $extra;
+        }
+    }
+    $kind = cpe_check_kind($kind);
+    $fallback = ($kind === 'tplink' || $kind === 'tenda') ? 'admin' : 'ubnt';
+    if (!in_array($fallback, $list, true)) {
+        $list[] = $fallback;
+    }
+    if ($kind === 'tplink' && !in_array('', $list, true)) {
+        $list[] = '';
+    }
+    return $list;
 }
 
 function cpe_agency_pass_list($pdo, $tenantId, $config = null)
@@ -620,6 +690,67 @@ function cpe_check_credentials($config, $row, $pdo = null, $tenantId = 0)
         $user = 'admin';
     }
     return array($user, $pass, $kind);
+}
+
+function cpe_detect_kind($ip)
+{
+    $ip = trim((string) $ip);
+    if ($ip === '' || !function_exists('devices_http_request')) {
+        return '';
+    }
+    $home = devices_http_request('http://' . $ip . '/', array(
+        'timeout' => 3,
+        'follow' => true,
+    ));
+    $body = isset($home['body']) ? (string) $home['body'] : '';
+    $code = isset($home['code']) ? (int) $home['code'] : 0;
+    if ($code > 0 && $body !== '') {
+        if (stripos($body, 'pcPassword') !== false
+            || stripos($body, 'Base64Encoding') !== false
+            || stripos($body, 'TL-WR') !== false
+            || stripos($body, 'TP-LINK') !== false
+            || stripos($body, 'tplinklogin') !== false
+        ) {
+            return 'tplink';
+        }
+        if (stripos($body, 'Tenda') !== false || stripos($body, 'tenda') !== false) {
+            return 'tenda';
+        }
+    }
+    $login = devices_http_request('https://' . $ip . '/login.cgi', array(
+        'timeout' => 3,
+        'follow' => false,
+    ));
+    $loginBody = isset($login['body']) ? (string) $login['body'] : '';
+    $loginCode = isset($login['code']) ? (int) $login['code'] : 0;
+    if ($loginCode > 0 && (stripos($loginBody, 'login.cgi') !== false || stripos($loginBody, 'Airos') !== false || stripos($loginBody, 'ubnt') !== false)) {
+        return 'ubnt';
+    }
+    $seed = devices_http_request('https://' . $ip . '/', array(
+        'timeout' => 3,
+        'follow' => false,
+    ));
+    $loc = '';
+    if (!empty($seed['headers_raw']) && preg_match('/^Location:\s*([^\r\n]+)/mi', (string) $seed['headers_raw'], $m)) {
+        $loc = strtolower(trim($m[1]));
+    }
+    if (strpos($loc, 'cookiechecker') !== false || strpos($loc, 'login.cgi') !== false) {
+        return 'ubnt';
+    }
+    return '';
+}
+
+function cpe_kind_login_user($kind, $user)
+{
+    $kind = cpe_check_kind($kind);
+    $user = trim((string) $user);
+    if ($kind === 'tplink' || $kind === 'tenda') {
+        if ($user === '' || strtolower($user) === 'ubnt') {
+            return 'admin';
+        }
+        return $user;
+    }
+    return $user !== '' ? $user : 'ubnt';
 }
 
 function cpe_probe_kind($kind, $ip, $user, $pass)
@@ -1305,6 +1436,10 @@ function cpe_probe_tplink($ip, $user, $pass)
                 return $hit;
             }
             if ($classic) {
+                $hit = cpe_tplink_rpm_login($base, $tryUser, $pass);
+                if (is_array($hit) && !empty($hit['ok'])) {
+                    return $hit;
+                }
                 continue;
             }
             $hit = cpe_tplink_json_login($base, $tryUser, $pass);
@@ -1436,10 +1571,61 @@ function cpe_check_one($pdo, $config, $username, $ip, $onlineSince, $tenantId = 
         return false;
     }
     list($user, $pass, $kind) = cpe_check_credentials($config, $row, $pdo, $tid);
-    if (trim((string) $user) === '') {
-        $user = ($kind === 'tplink' || $kind === 'tenda') ? 'admin' : 'ubnt';
+    $sessionKey = trim((string) $onlineSince);
+    $savedKind = isset($row['kind']) ? cpe_check_kind($row['kind']) : '';
+    $savedSession = isset($row['kind_session']) ? trim((string) $row['kind_session']) : '';
+    $kindFresh = ($savedKind !== '' && $sessionKey !== '' && $savedSession === $sessionKey);
+    if ($kindFresh) {
+        $kind = $savedKind;
+    } else {
+        $detected = function_exists('cpe_detect_kind') ? cpe_detect_kind($ip) : '';
+        if ($detected !== '') {
+            $kind = $detected;
+        } elseif ($savedKind !== '') {
+            $kind = $savedKind;
+        }
+        $row['kind'] = $kind;
+        $row['kind_session'] = $sessionKey;
     }
-    $probe = cpe_probe_passwords($kind, $ip, $user, $loginPasses);
+    $customUser = isset($row['user_custom']) ? trim((string) $row['user_custom']) : '';
+    $tryUsers = array();
+    if ($customUser !== '') {
+        $tryUsers[] = $customUser;
+    } else {
+        $tryUsers = cpe_login_users($pdo, $tid, $kind, $config);
+    }
+    $probe = array('ok' => false, 'error' => 'auth');
+    foreach ($tryUsers as $tryUser) {
+        $probe = cpe_probe_passwords($kind, $ip, $tryUser, $loginPasses);
+        if (!empty($probe['ok'])) {
+            $user = $tryUser;
+            break;
+        }
+        $probeErrNow = isset($probe['error']) ? (string) $probe['error'] : '';
+        if ($probeErrNow !== 'auth') {
+            break;
+        }
+    }
+    $probeErr = isset($probe['error']) ? (string) $probe['error'] : '';
+    if (empty($probe['ok']) && ($probeErr === 'auth' || $probeErr === 'status') && !$kindFresh) {
+        foreach (array('ubnt', 'tplink', 'tenda') as $altKind) {
+            if ($altKind === $kind) {
+                continue;
+            }
+            $altUsers = $customUser !== '' ? array($customUser) : cpe_login_users($pdo, $tid, $altKind, $config);
+            foreach ($altUsers as $altUser) {
+                $alt = cpe_probe_passwords($altKind, $ip, $altUser, $loginPasses);
+                if (!empty($alt['ok'])) {
+                    $probe = $alt;
+                    $kind = $altKind;
+                    $row['kind'] = $altKind;
+                    $row['kind_session'] = $sessionKey;
+                    $user = $altUser;
+                    break 2;
+                }
+            }
+        }
+    }
     if (!empty($probe['ok']) && !empty($probe['pass'])) {
         $row['pass_custom'] = (string) $probe['pass'];
     }
@@ -1523,9 +1709,11 @@ function cpe_check_one($pdo, $config, $username, $ip, $onlineSince, $tenantId = 
     try {
         $pdo->prepare(
             'INSERT INTO subscriber_cpe
-                (tenant_id, username, kind, user_custom, pass_custom, eth_mbps, eth_had_10, eth_session, dev_uptime, user_uptime, gap_sec, link_warn, uptime_warn, login_ok, last_error, resolved_at, fix_gap_sec, fix_ratio_bp, last_check_at, updated_at)
-             VALUES (:t, :u, :k, :cu, :p, :eth, :h10, :sess, :du, :uu, :gap, :lw, :uw, :ok, :err, :ra, :fg, :rb, NOW(), NOW())
+                (tenant_id, username, kind, kind_session, user_custom, pass_custom, eth_mbps, eth_had_10, eth_session, dev_uptime, user_uptime, gap_sec, link_warn, uptime_warn, login_ok, last_error, resolved_at, fix_gap_sec, fix_ratio_bp, last_check_at, updated_at)
+             VALUES (:t, :u, :k, :ks, :cu, :p, :eth, :h10, :sess, :du, :uu, :gap, :lw, :uw, :ok, :err, :ra, :fg, :rb, NOW(), NOW())
              ON DUPLICATE KEY UPDATE
+                kind = VALUES(kind),
+                kind_session = VALUES(kind_session),
                 pass_custom = IF(VALUES(login_ok) = 1 AND CHAR_LENGTH(VALUES(pass_custom)) > 0, VALUES(pass_custom), pass_custom),
                 eth_mbps = VALUES(eth_mbps),
                 eth_had_10 = VALUES(eth_had_10),
@@ -1546,6 +1734,7 @@ function cpe_check_one($pdo, $config, $username, $ip, $onlineSince, $tenantId = 
             ':t' => $tid,
             ':u' => $username,
             ':k' => $kind,
+            ':ks' => isset($row['kind_session']) ? (string) $row['kind_session'] : trim((string) $onlineSince),
             ':cu' => isset($row['user_custom']) ? (string) $row['user_custom'] : '',
             ':p' => isset($row['pass_custom']) ? (string) $row['pass_custom'] : '',
             ':eth' => $eth > 0 ? $eth : null,

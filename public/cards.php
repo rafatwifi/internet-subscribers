@@ -25,6 +25,13 @@ if (!user_can('cards') && !user_can('card_accounting')) {
 ensure_card_accounting_tables($pdo);
 
 $isEn = ($lang === 'en');
+$cardsMonth = isset($_REQUEST['month']) ? trim((string) $_REQUEST['month']) : '';
+if (!preg_match('/^\d{4}-\d{2}$/', $cardsMonth)) {
+    $cardsMonth = date('Y-m');
+}
+if (function_exists('sas_cards_inventory_month')) {
+    sas_cards_inventory_month($cardsMonth);
+}
 $me = current_admin();
 $meId = $me ? (int) $me['id'] : 0;
 $accLevel = (function_exists('is_accountant_user') && is_accountant_user() && function_exists('accountant_scope_level'))
@@ -58,7 +65,7 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'inventory') {
         app_session_close();
     }
     try {
-        list($groups, $fromCache) = cards_page_fetch_inventory($config, $force);
+        list($groups, $fromCache) = cards_page_fetch_inventory($config, $force, $cardsMonth);
         $out['groups'] = cards_page_with_all_categories(
             $pdo,
             cards_filter_groups_scope($pdo, cards_enrich_used_by_links($pdo, $groups))
@@ -902,8 +909,11 @@ function cards_xfer_action_html($tr, $canTransfer, $homeId, $isEn, $returnedIds,
     return '';
 }
 
-function cards_page_fetch_inventory($config, $force = false)
+function cards_page_fetch_inventory($config, $force = false, $month = '')
 {
+    if (function_exists('sas_cards_inventory_month')) {
+        sas_cards_inventory_month($month);
+    }
     $groups = array();
     if (!$force && function_exists('sas_cards_inventory_load_persisted')) {
         $cached = sas_cards_inventory_load_persisted(0);
@@ -925,7 +935,7 @@ function cards_page_fetch_inventory($config, $force = false)
         $api->setTimeout(35);
     }
     if (method_exists($api, 'listCardsInventory')) {
-        $groups = $api->listCardsInventory(14);
+        $groups = $api->listCardsInventory(14, function_exists('sas_cards_inventory_month') ? sas_cards_inventory_month() : date('Y-m'));
     } elseif (function_exists('sas_unused_cards_grouped')) {
         $raw = sas_unused_cards_grouped($api);
         foreach ($raw as $g) {
@@ -1468,7 +1478,7 @@ if ($sasReady) {
             $groups = $invOpen['groups'];
             $fromCache = true;
         } else {
-            list($groups, $fromCache) = cards_page_fetch_inventory($config, true);
+            list($groups, $fromCache) = cards_page_fetch_inventory($config, true, $cardsMonth);
         }
     }
     if (!$groups && function_exists('sas_dash_cards_load_persisted')) {
@@ -3155,6 +3165,9 @@ render_header($isEn ? 'Cards' : 'الكارتات', 'cards');
             <span class="sum-pill"><?php echo e($isEn ? 'Total' : 'الكل'); ?>: <span data-sum="total"><?php echo (int) $sumTotal; ?></span></span>
             <span class="sum-pill ok"><?php echo e($isEn ? 'Unused' : 'شاغر'); ?>: <span data-sum="unused"><?php echo (int) $sumUnused; ?></span></span>
             <span class="sum-pill bad"><?php echo e($isEn ? 'Used' : 'مستخدم'); ?>: <span data-sum="used"><?php echo (int) $sumUsed; ?></span></span>
+            <label class="sum-pill"><?php echo e($isEn ? 'Month' : 'الشهر'); ?>
+                <input type="month" id="cardsMonth" value="<?php echo e($cardsMonth); ?>" style="border:0;background:transparent;font:inherit">
+            </label>
         </div>
         <input type="search" id="cardsSearch" class="cards-search" placeholder="<?php echo e($isEn ? 'Search pin / username / name…' : 'بحث برقم الكارت أو اليوزر أو الاسم…'); ?>">
         <div class="filter-row" id="cardsFilter">
@@ -3352,6 +3365,7 @@ render_header($isEn ? 'Cards' : 'الكارتات', 'cards');
     html += '<span class="sum-pill">' + (isEn ? 'Total' : 'الكل') + ': <span data-sum="total">' + sumTotal + '</span></span>';
     html += '<span class="sum-pill ok">' + (isEn ? 'Unused' : 'شاغر') + ': <span data-sum="unused">' + sumUnused + '</span></span>';
     html += '<span class="sum-pill bad">' + (isEn ? 'Used' : 'مستخدم') + ': <span data-sum="used">' + sumUsed + '</span></span>';
+    html += '<label class="sum-pill">' + (isEn ? 'Month' : 'الشهر') + ' <input type="month" id="cardsMonth" value="' + esc(<?php echo json_encode($cardsMonth); ?>) + '" style="border:0;background:transparent;font:inherit"></label>';
     html += '</div>';
     html += '<input type="search" id="cardsSearch" class="cards-search" placeholder="' + (isEn ? 'Search…' : 'بحث…') + '">';
     html += '<div class="filter-row" id="cardsFilter">';
@@ -3825,7 +3839,7 @@ render_header($isEn ? 'Cards' : 'الكارتات', 'cards');
       sync._ac = new AbortController();
       opts.signal = sync._ac.signal;
     }
-    fetch('cards.php?ajax=inventory' + (force ? '&refresh=1' : ''), opts)
+    fetch('cards.php?ajax=inventory&month=' + encodeURIComponent(<?php echo json_encode($cardsMonth); ?>) + (force ? '&refresh=1' : ''), opts)
       .then(function (r) { return r.json(); })
       .then(function (d) {
         if (gen !== syncGen) return;
@@ -3857,6 +3871,7 @@ render_header($isEn ? 'Cards' : 'الكارتات', 'cards');
           if (typeof window.cardXferApplyGroups === 'function') window.cardXferApplyGroups(groups);
         } else {
           renderGroups(groups);
+          bindCardsMonth();
           if (typeof window.cardXferApplyGroups === 'function') window.cardXferApplyGroups(groups);
         }
         if (syncEl) {
@@ -3880,6 +3895,18 @@ render_header($isEn ? 'Cards' : 'الكارتات', 'cards');
         }
       });
   }
+
+  function bindCardsMonth() {
+    var monthEl = document.getElementById('cardsMonth');
+    if (!monthEl || monthEl.getAttribute('data-bound') === '1') return;
+    monthEl.setAttribute('data-bound', '1');
+    monthEl.addEventListener('change', function () {
+      var m = monthEl.value || '';
+      if (!/^\d{4}-\d{2}$/.test(m)) return;
+      window.location.href = 'cards.php?month=' + encodeURIComponent(m);
+    });
+  }
+  bindCardsMonth();
 
   if (!ownStockOnly && sasReady) {
     bindUi();

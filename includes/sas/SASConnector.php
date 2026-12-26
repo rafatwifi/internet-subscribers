@@ -2595,12 +2595,16 @@ class SASConnector
     /**
      * جرد الكروت حسب الفئة: كل كارت مع حالة مستخدم/شاغر.
      */
-    public function listCardsInventory($maxSeries = 14)
+    public function listCardsInventory($maxSeries = 14, $month = '')
     {
         if (!$this->token && !$this->login()) {
             return array();
         }
         $maxSeries = max(1, min(30, (int) $maxSeries));
+        $month = trim((string) $month);
+        if (!preg_match('/^\d{4}-\d{2}$/', $month)) {
+            $month = date('Y-m');
+        }
         // كل سلاسل المالك ضمن الصفحات، مو أول $maxSeries فقط
         $groups = array();
 
@@ -2645,6 +2649,13 @@ class SASConnector
             }
             $sPid = $this->sasCardSeriesProfileId($srow);
             $usedN = (isset($srow['used']) && is_numeric($srow['used'])) ? (int) $srow['used'] : 0;
+            $seriesDate = '';
+            if (!empty($srow['series_date']) && !is_array($srow['series_date'])) {
+                $seriesDate = (string) $srow['series_date'];
+            }
+            if ($seriesDate === '' || strpos($seriesDate, $month) !== 0) {
+                $usedN = 0;
+            }
             $key = strtolower($name);
             if (!isset($groups[$key])) {
                 $groups[$key] = array(
