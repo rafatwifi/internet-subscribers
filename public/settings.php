@@ -1616,6 +1616,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     ? $_POST['cpe_http_pass_extra'] : array();
                 cpe_agency_pass_extra_save($pdo, (int) current_tenant_id(), $extraSave);
             }
+            if (function_exists('cpe_agency_user_extra_save')) {
+                $extraUsers = isset($_POST['cpe_http_user_extra']) && is_array($_POST['cpe_http_user_extra'])
+                    ? $_POST['cpe_http_user_extra'] : array();
+                cpe_agency_user_extra_save($pdo, (int) current_tenant_id(), $extraUsers);
+            }
         }
         if (function_exists('cpe_watch_set')) {
             cpe_watch_set($pdo, $cpeSaveTid, $cpeWatchSave);
@@ -3190,6 +3195,10 @@ $brandIconUrl = function_exists('brand_icon_url') ? brand_icon_url($s) : '';
     if (!$cpeSetExtra) {
         $cpeSetExtra = array('');
     }
+    $cpeSetUserExtra = function_exists('cpe_agency_user_extra') ? cpe_agency_user_extra($pdo, $cpeSetTid) : array();
+    if (!$cpeSetUserExtra) {
+        $cpeSetUserExtra = array('');
+    }
     ?>
     <form method="post">
         <input type="hidden" name="csrf" value="<?php echo e(csrf_token()); ?>">
@@ -3205,6 +3214,17 @@ $brandIconUrl = function_exists('brand_icon_url') ? brand_icon_url($s) : '';
                 <input class="ltr" name="cpe_http_user"
                        value="<?php echo e($cpeSetUser !== '' ? $cpeSetUser : 'ubnt'); ?>"
                        placeholder="ubnt">
+            </div>
+            <div id="cpeExtraUserBox">
+                <?php foreach ($cpeSetUserExtra as $cpeUserExtraOne): ?>
+                <div class="cpe-extra-pass">
+                    <label><?php echo e($lang === 'en' ? 'Another user' : 'يوزر ثاني'); ?></label>
+                    <input class="ltr" name="cpe_http_user_extra[]" value="<?php echo e($cpeUserExtraOne); ?>" autocomplete="off">
+                </div>
+                <?php endforeach; ?>
+            </div>
+            <div>
+                <button class="btn ghost" type="button" id="cpeAddUser">+</button>
             </div>
             <div>
                 <label><?php echo e($lang === 'en' ? 'Agency device password' : 'باسورد أجهزة الوكالة'); ?></label>
@@ -3271,6 +3291,18 @@ $brandIconUrl = function_exists('brand_icon_url') ? brand_icon_url($s) : '';
               watch.checked = !on;
               cred.hidden = on;
             });
+        });
+      }
+      var userBtn = document.getElementById('cpeAddUser');
+      var userBox = document.getElementById('cpeExtraUserBox');
+      if (userBtn && userBox) {
+        userBtn.addEventListener('click', function () {
+          var wrap = document.createElement('div');
+          wrap.className = 'cpe-extra-pass';
+          wrap.innerHTML = '<label><?php echo e($lang === 'en' ? 'Another user' : 'يوزر ثاني'); ?></label><input class="ltr" name="cpe_http_user_extra[]" value="" autocomplete="off">';
+          userBox.appendChild(wrap);
+          var inp = wrap.querySelector('input');
+          if (inp) inp.focus();
         });
       }
       var btn = document.getElementById('cpeAddPass');

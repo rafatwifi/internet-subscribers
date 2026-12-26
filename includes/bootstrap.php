@@ -314,6 +314,11 @@ if (!empty($_SESSION['admin_logged_in'])
                                     ? $_POST['setup_cpe_pass_extra'] : array();
                                 cpe_agency_pass_extra_save($pdo, $cpeTid, $cpeExtra);
                             }
+                            if (function_exists('cpe_agency_user_extra_save')) {
+                                $cpeExtraUsers = isset($_POST['setup_cpe_user_extra']) && is_array($_POST['setup_cpe_user_extra'])
+                                    ? $_POST['setup_cpe_user_extra'] : array();
+                                cpe_agency_user_extra_save($pdo, $cpeTid, $cpeExtraUsers);
+                            }
                         }
                         cpe_watch_set($pdo, $cpeTid, $cpeOn);
                     }

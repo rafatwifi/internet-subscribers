@@ -135,6 +135,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && empty($_POST['setup_wizard'])) {
             $extraSave = isset($_POST['cpe_pass_extra']) && is_array($_POST['cpe_pass_extra']) ? $_POST['cpe_pass_extra'] : array();
             cpe_agency_pass_extra_save($pdo, $cpeTid, $extraSave);
         }
+        if ($okTower && function_exists('cpe_agency_user_extra_save')) {
+            $extraUsers = isset($_POST['cpe_user_extra']) && is_array($_POST['cpe_user_extra']) ? $_POST['cpe_user_extra'] : array();
+            cpe_agency_user_extra_save($pdo, $cpeTid, $extraUsers);
+        }
         if ($okTower && function_exists('cpe_watch_set')) {
             cpe_watch_set($pdo, $cpeTid, true);
         }
@@ -151,6 +155,7 @@ $role = normalize_admin_role(isset($row['role']) ? $row['role'] : $me['role']);
 $cpeUserNow = 'ubnt';
 $cpePassNow = '';
 $cpeExtraNow = array();
+$cpeUserExtraNow = array();
 $cpeWatchOnNow = false;
 $cpeFileView = __DIR__ . '/../includes/cpe_check.php';
 if (is_file($cpeFileView)) {
@@ -161,6 +166,9 @@ if (is_file($cpeFileView)) {
     }
     if ($cpeTidView > 1 && function_exists('cpe_agency_pass_extra')) {
         $cpeExtraNow = cpe_agency_pass_extra($pdo, $cpeTidView);
+    }
+    if ($cpeTidView > 1 && function_exists('cpe_agency_user_extra')) {
+        $cpeUserExtraNow = cpe_agency_user_extra($pdo, $cpeTidView);
     }
     if ($cpeTidView > 1 && function_exists('cpe_watch_flag')) {
         $cpeWatchOnNow = cpe_watch_flag($pdo, $cpeTidView);
@@ -357,6 +365,17 @@ $infoBlank = '******';
             <div class="me-tower-cred" id="meTowerCred" <?php echo $cpeWatchOnNow ? '' : 'hidden'; ?>>
                 <label><?php echo e($lang === 'en' ? 'User' : 'اليوزر'); ?></label>
                 <input class="ltr" name="cpe_user" value="<?php echo e($cpeUserNow !== '' ? $cpeUserNow : 'ubnt'); ?>" autocomplete="off">
+                <div id="meTowerUserExtra">
+                    <?php
+                    if (!$cpeUserExtraNow) {
+                        $cpeUserExtraNow = array('');
+                    }
+                    foreach ($cpeUserExtraNow as $cpeUserExtraOne):
+                    ?>
+                    <label><?php echo e($lang === 'en' ? 'Another user' : 'يوزر ثاني'); ?></label>
+                    <input class="ltr" name="cpe_user_extra[]" value="<?php echo e($cpeUserExtraOne); ?>" autocomplete="off">
+                    <?php endforeach; ?>
+                </div>
                 <label><?php echo e($lang === 'en' ? 'Password' : 'الباسورد'); ?></label>
                 <input class="ltr" name="cpe_pass" value="<?php echo e($cpePassNow); ?>" autocomplete="off">
                 <div id="meTowerExtra">
@@ -371,6 +390,7 @@ $infoBlank = '******';
                     <?php endforeach; ?>
                 </div>
                 <div class="me-actions">
+                    <button class="btn ghost" type="button" id="meTowerAddUser">+</button>
                     <button class="btn ghost" type="button" id="meTowerAddPass">+</button>
                     <button class="btn" type="submit"><?php echo e($lang === 'en' ? 'Save tower login' : 'حفظ باسورد البرج'); ?></button>
                 </div>
@@ -414,6 +434,21 @@ $infoBlank = '******';
   if (file && name) {
     file.addEventListener('change', function () {
       name.textContent = (file.files && file.files[0]) ? file.files[0].name : '';
+    });
+  }
+  var addUser = document.getElementById('meTowerAddUser');
+  var userExtraBox = document.getElementById('meTowerUserExtra');
+  if (addUser && userExtraBox) {
+    addUser.addEventListener('click', function () {
+      var lab = document.createElement('label');
+      lab.textContent = <?php echo json_encode($lang === 'en' ? 'Another user' : 'يوزر ثاني'); ?>;
+      var inp = document.createElement('input');
+      inp.className = 'ltr';
+      inp.name = 'cpe_user_extra[]';
+      inp.autocomplete = 'off';
+      userExtraBox.appendChild(lab);
+      userExtraBox.appendChild(inp);
+      inp.focus();
     });
   }
   var addPass = document.getElementById('meTowerAddPass');
